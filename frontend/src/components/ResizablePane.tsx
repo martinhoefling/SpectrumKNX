@@ -3,6 +3,12 @@ import { getPref, setPref } from '../utils/prefs';
 import { MIN_PANE_WIDTH, clampPaneWidth } from '../utils/paneWidth';
 
 const DEFAULT_WIDTH = 'clamp(260px, 18vw, 340px)';
+/**
+ * The drag handle gets its own gutter at the right edge instead of lying on
+ * top of the content: overlaid, it covered most of the content's scrollbar,
+ * so grabbing the scrollbar resized the pane instead (#533).
+ */
+const HANDLE_WIDTH = 6;
 
 const readWidth = (prefKey: string): number | null => {
   const n = Number(getPref(prefKey));
@@ -24,14 +30,14 @@ interface ResizablePaneProps {
 export const ResizablePane: React.FC<ResizablePaneProps> = ({ open, prefKey, children }) => {
   const [width, setWidth] = useState<number | null>(() => readWidth(prefKey));
   const [dragging, setDragging] = useState(false);
-  const innerRef = useRef<HTMLDivElement>(null);
+  const outerRef = useRef<HTMLDivElement>(null);
 
   const cssWidth = width != null ? `${width}px` : DEFAULT_WIDTH;
 
   const handleResizeStart = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
     const startX = e.clientX;
-    const startWidth = innerRef.current?.getBoundingClientRect().width ?? width ?? MIN_PANE_WIDTH;
+    const startWidth = outerRef.current?.getBoundingClientRect().width ?? width ?? MIN_PANE_WIDTH;
     let latest = startWidth;
     const onMove = (ev: MouseEvent) => {
       latest = clampPaneWidth(startWidth + (ev.clientX - startX), window.innerWidth);
@@ -58,7 +64,7 @@ export const ResizablePane: React.FC<ResizablePaneProps> = ({ open, prefKey, chi
   }, [prefKey]);
 
   return (
-    <div style={{
+    <div ref={outerRef} style={{
       width: open ? cssWidth : '0px',
       overflow: 'hidden',
       // No easing while dragging — the pane has to follow the pointer.
@@ -69,7 +75,7 @@ export const ResizablePane: React.FC<ResizablePaneProps> = ({ open, prefKey, chi
       display: 'flex',
       flexDirection: 'column',
     }}>
-      <div ref={innerRef} style={{ width: cssWidth, flex: 1, overflow: 'hidden' }}>
+      <div style={{ width: `calc(${cssWidth} - ${HANDLE_WIDTH}px)`, flex: 1, overflow: 'hidden' }}>
         {children}
       </div>
       {open && (
@@ -85,7 +91,7 @@ export const ResizablePane: React.FC<ResizablePaneProps> = ({ open, prefKey, chi
           position: absolute;
           top: 0;
           right: 0;
-          width: 6px;
+          width: ${HANDLE_WIDTH}px;
           height: 100%;
           cursor: col-resize;
           z-index: 5;
