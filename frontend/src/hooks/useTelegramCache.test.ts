@@ -792,3 +792,78 @@ describe('useTelegramCache', () => {
     expect(result.current.telegrams.map(t => t.source_address)).toEqual(['1.2.c', '1.2.b']);
   });
 });
+
+describe('useTelegramCache: suspended timers (forum post #277)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** `settle` polls via setInterval, which is faked here; wait on real setTimeout instead. */
+  const settleFake = async (result: { current: { isLoading: boolean } }) => {
+    for (let i = 0; i < 100 && result.current.isLoading; i++) {
+      await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+    }
+    expect(result.current.isLoading).toBe(false);
+  };
+
+  /** Connects, sleeps ten hours without any timer firing, then runs the first tick after waking. */
+  const sleepAndWake = async (result: { current: { isLoading: boolean; setConnected: (c: boolean) => void } }) => {
+    act(() => { result.current.setConnected(true); });
+    act(() => { vi.advanceTimersByTime(2000); }); // a normal flush tick while connected
+    const asleepAt = Date.now();
+    // No timer fires while asleep, and the socket still looks open afterwards.
+    vi.setSystemTime(asleepAt + 10 * 3_600_000);
+    // The first tick after waking runs before the socket reports the disconnect.
+    await act(async () => { vi.advanceTimersByTime(2000); });
+    await settleFake(result);
+    return { asleepAt, midSleep: asleepAt + 5 * 3_600_000 };
+  };
+
+  it('refetches the sleep window instead of assuming it was covered', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'], now: 1_000_000 });
+    const { result } = renderHook(() => useTelegramCache(1000));
+    await settleFake(result);
+    const before = fetchCalls.filter(u => u.includes('/api/telegrams')).length;
+
+    const { asleepAt, midSleep } = await sleepAndWake(result);
+
+    const gapFetches = fetchCalls
+      .filter(u => u.includes('/api/telegrams'))
+      .slice(before)
+      .map(u => new URLSearchParams(u.split('?')[1]));
+    expect(gapFetches.some(p =>
+      Date.parse(p.get('start_time')!) <= asleepAt + 3_600_000 && Date.parse(p.get('end_time')!) >= midSleep,
+    )).toBe(true);
+  });
+
+  it('leaves the sleep window a gap when the refetch fails', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'], now: 1_000_000 });
+    const { result } = renderHook(() => useTelegramCache(1000));
+    await settleFake(result);
+    // The backend is unreachable right after waking (Wi-Fi not back yet).
+    const working = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (String(url).includes('/api/telegrams')) throw new TypeError('Failed to fetch');
+      return working(url, init);
+    });
+
+    const { midSleep } = await sleepAndWake(result);
+
+    // Before the fix the flush tick marked the whole sleep as covered, so no
+    // reconnect, reload or history load ever fetched it.
+    const saved = JSON.parse(localStorage.getItem(COVERAGE_STORAGE_KEY)!) as [number, number][];
+    expect(saved.some(([s, e]) => s <= midSleep && midSleep <= e)).toBe(false);
+  });
+
+  it('keeps extending coverage over regular ticks', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'], now: 1_000_000 });
+    const { result } = renderHook(() => useTelegramCache(1000));
+    await settleFake(result);
+    act(() => { result.current.setConnected(true); });
+    const start = Date.now();
+    act(() => { vi.advanceTimersByTime(20_000); });
+
+    const saved = JSON.parse(localStorage.getItem(COVERAGE_STORAGE_KEY)!) as [number, number][];
+    expect(saved.some(([s, e]) => s <= start && e >= start + 18_000)).toBe(true);
+  });
+});
