@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.0.0-beta.15
+
+### Changed
+
+- **DPT values by name**: 1-, 2- and 4-bit values show the names of their DPT subtype (up/down,
+  true/false, direction and step code) instead of a generic on/off (#545).
+- **Composite DPT values** (e.g. 3.007 dimming, 18.001 scene control, 232.600 RGB) are shown as
+  `red 1, green 2, blue 3` instead of an internal representation (#548).
+- **One look for values and event types** in the table and the overlays (#551).
+- **Smoother live list**: pausing, resuming and scrolling while telegrams arrive feed new rows in
+  a few at a time instead of jumping to the live edge, and the live list keeps up with busy buses
+  (#554, #563).
+- **Storage library `knx-telegram-store` 0.16.0** (#561).
+
+### Fixed
+
+- **Live pill count**: the jump-to-live pill counts only telegrams newer than the newest one on
+  screen and stays hidden while the list follows live (#546).
+
 ## 2.0.0-beta.14
 
 ### Fixed
