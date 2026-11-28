@@ -69,6 +69,7 @@ import { LoginScreen } from './components/LoginScreen';
 import { AuthSettings } from './components/AuthSettings';
 import { useAuthStatus, loginRequired } from './hooks/useAuthStatus';
 import { useUpdateCheck } from './hooks/useUpdateCheck';
+import { saveDeltaContextPref, withStoredDeltaContext } from './utils/deltaContextPref';
 import {
   DEFAULT_FILTERS,
   hasActiveFilters,
@@ -385,7 +386,8 @@ function App() {
   // ── Filter State ────────────────────────────────────────────────────────────
   const [filterOptions, setFilterOptions] = useState<FilterOptions>(EMPTY_FILTER_OPTIONS);
   const [activeFilters, setActiveFilters] = useState<ActiveFilters>(
-    initialView?.filters ?? initialWorkspace?.filters ?? DEFAULT_FILTERS,
+    // A fresh window starts with the last entered Δt window (#530).
+    () => initialView?.filters ?? initialWorkspace?.filters ?? withStoredDeltaContext(DEFAULT_FILTERS),
   );
 
   // The Visualization is independent of the main filter (#361): editing the
@@ -960,13 +962,22 @@ function App() {
 
   // Time-Delta-Context window, now edited from the telegram list's DELTA TIME
   // quick-filter cell rather than the filter pane (#309, #371).
+  // Edits are remembered for the next window (#530).
   const handleDeltaContextChange = useCallback((deltaBeforeMs: number, deltaAfterMs: number) => {
-    handleFiltersChange(prev => ({ ...prev, deltaBeforeMs, deltaAfterMs }));
+    handleFiltersChange(prev => {
+      const next = { ...prev, deltaBeforeMs, deltaAfterMs };
+      saveDeltaContextPref(next);
+      return next;
+    });
   }, [handleFiltersChange]);
 
   // Toggles the window on/off without losing the entered values (#318).
   const handleDeltaContextEnabledChange = useCallback((deltaContextEnabled: boolean) => {
-    handleFiltersChange(prev => ({ ...prev, deltaContextEnabled }));
+    handleFiltersChange(prev => {
+      const next = { ...prev, deltaContextEnabled };
+      saveDeltaContextPref(next);
+      return next;
+    });
   }, [handleFiltersChange]);
 
   // ── In-memory filtering (live view) ────────────────────────────────────────

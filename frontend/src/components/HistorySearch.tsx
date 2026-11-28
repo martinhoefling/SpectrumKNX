@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { saveDeltaContextPref } from '../utils/deltaContextPref';
 import { TelegramTable, type SortConfig, type SortKey } from './TelegramTable';
 import { readSortConfigPref, writeSortConfigPref, toggleSortLevel, sortTelegrams } from '../utils/sortConfig';
 import { expandWithDeltaContext } from '../utils/deltaContextExpansion';
@@ -126,13 +127,18 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
 
   // Time-Delta-Context window, edited from the telegram list's DELTA TIME
   // quick-filter cell rather than the filter pane (#309, #371).
+  // Edits are remembered for the next window (#530).
   const handleDeltaContextChange = (deltaBeforeMs: number, deltaAfterMs: number) => {
-    onFiltersChange({ ...activeFilters, deltaBeforeMs, deltaAfterMs });
+    const next = { ...activeFilters, deltaBeforeMs, deltaAfterMs };
+    saveDeltaContextPref(next);
+    onFiltersChange(next);
   };
 
   // Toggles the window on/off without losing the entered values (#318).
   const handleDeltaContextEnabledChange = (deltaContextEnabled: boolean) => {
-    onFiltersChange({ ...activeFilters, deltaContextEnabled });
+    const next = { ...activeFilters, deltaContextEnabled };
+    saveDeltaContextPref(next);
+    onFiltersChange(next);
   };
 
   const sortedTelegrams = useMemo(
