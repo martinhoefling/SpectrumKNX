@@ -18,6 +18,14 @@ const FLUSH_BATCH_SIZE = 200;
 /** Cache size enforcement cadence (in flush ticks: 30 × 2 s = every minute). */
 const EVICT_EVERY_TICKS = 30;
 /**
+ * A flush tick later than this after the previous one means the timers were
+ * suspended: the computer slept or the browser froze the tab. The socket can
+ * still look open then, so the elapsed time is not known to be covered — it
+ * is refetched instead (forum post #277). Above the once-a-minute timer
+ * throttling of hidden tabs, so a background tab does not refetch every tick.
+ */
+const SUSPEND_THRESHOLD_MS = 90_000;
+/**
  * Telegrams pulled in for the first paint on startup (#284). We hydrate only
  * the newest slice from cache and fetch at most this many from the backend,
  * newest-first; older history stays in IDB and is loaded on demand via the
@@ -164,6 +172,8 @@ export function useTelegramCache(maxSize: number, restoreFromCache = true): Tele
   /** Live telegrams awaiting the next IDB flush. */
   const pendingRef = useRef<TelegramEntry[]>([]);
   const connectedRef = useRef(false);
+  /** When the flush tick last vouched for the live interval, while connected. */
+  const lastLiveTickRef = useRef<number | null>(null);
   const pausedRef = useRef(false);
   /** Bumped by clear() to invalidate any background load still in flight (#339). */
   const loadGenerationRef = useRef(0);
@@ -515,8 +525,23 @@ export function useTelegramCache(maxSize: number, restoreFromCache = true): Tele
           () => { pendingStoreCountRef.current--; },
         );
       }
-      // A quiet-but-connected stream still covers the elapsed time.
-      if (connectedRef.current) coverageRef.current!.extendLive(Date.now());
+      if (connectedRef.current) {
+        const coverage = coverageRef.current!;
+        const now = Date.now();
+        const last = lastLiveTickRef.current;
+        lastLiveTickRef.current = now;
+        if (last !== null && now - last > SUSPEND_THRESHOLD_MS) {
+          // Timers were suspended (sleep, frozen tab): nothing vouches for the
+          // time in between, even if the socket still looks open. Restart the
+          // live interval now and fetch the window from the backend.
+          coverage.closeLive();
+          coverage.extendLive(now);
+          void runLoad(() => fillGaps(last, now));
+        } else {
+          // A quiet-but-connected stream still covers the elapsed time.
+          coverage.extendLive(now);
+        }
+      }
       saveCoverage();
     };
 
@@ -541,7 +566,7 @@ export function useTelegramCache(maxSize: number, restoreFromCache = true): Tele
       window.removeEventListener('pagehide', flush);
       flush();
     };
-  }, [saveCoverage]);
+  }, [saveCoverage, runLoad, fillGaps]);
 
   // Shrink/grow the buffer when the configured load limit changes.
   useEffect(() => {
@@ -596,6 +621,7 @@ export function useTelegramCache(maxSize: number, restoreFromCache = true): Tele
       if (connectedRef.current === connected) return;
       connectedRef.current = connected;
       const coverage = coverageRef.current!;
+      lastLiveTickRef.current = connected ? Date.now() : null;
       if (connected) {
         // Anchor the live interval at the (re)connect instant and pull in
         // whatever happened while the stream was down.

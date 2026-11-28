@@ -213,3 +213,18 @@ describe('coverage persistence', () => {
     expect(svc.gaps(10, 50)).toEqual([[21, 39]]);
   });
 });
+
+describe('coverage storage versioning (forum post #277)', () => {
+  it('drops coverage persisted under the legacy key', () => {
+    localStorage.clear();
+    localStorage.setItem('spectrum-knx-coverage', JSON.stringify([[0, 36_000_000]]));
+    expect(loadCoverageIntervals()).toEqual([]);
+    expect(localStorage.getItem('spectrum-knx-coverage')).toBeNull();
+  });
+
+  it('restores coverage saved under the current key', () => {
+    localStorage.clear();
+    saveCoverageIntervals([[10, 20]]);
+    expect(loadCoverageIntervals()).toEqual([[10, 20]]);
+  });
+});

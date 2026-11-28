@@ -3,8 +3,14 @@
  */
 export type Interval = [number, number];
 
-/** localStorage key for persisted coverage intervals (#246). */
-export const COVERAGE_STORAGE_KEY = 'spectrum-knx-coverage';
+/**
+ * localStorage key for persisted coverage intervals (#246). Versioned: up to
+ * v1 a sleeping computer could mark the whole sleep window as covered (forum
+ * post #277). Those intervals are not trustworthy, so v1 is dropped once and
+ * its windows are refetched from the backend.
+ */
+export const COVERAGE_STORAGE_KEY = 'spectrum-knx-coverage-v2';
+const LEGACY_COVERAGE_STORAGE_KEYS = ['spectrum-knx-coverage'];
 
 /**
  * Tracks which time ranges have been fully loaded into the telegram buffer.
@@ -135,6 +141,7 @@ export class TelegramCoverageService {
  */
 export function loadCoverageIntervals(): Interval[] {
   try {
+    for (const key of LEGACY_COVERAGE_STORAGE_KEYS) localStorage.removeItem(key);
     const raw = localStorage.getItem(COVERAGE_STORAGE_KEY);
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
