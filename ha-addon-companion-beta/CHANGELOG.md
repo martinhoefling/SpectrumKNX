@@ -1,5 +1,36 @@
 # Changelog
 
+## 2.0.0-beta.16
+
+### Added
+
+- **Building structure: folders as in ETS**: communication objects now sit in the channels *and*
+  folders ETS shows, e.g. *Groups → G1, Kitchen → Behaviour* on a DALI gateway, instead of one
+  flat list per channel. A folder has its own target filter button; the search opens the folders
+  down to the match (#296).
+- **Building structure: trades (Gewerke)**: when the ETS project uses trades, a *Locations |
+  Trades* switch shows the trades tree with its devices, plus the devices in no trade. A trade
+  filters its devices as sources, or their group addresses as targets (#420).
+- **History Search: load around a time point**: enter one time, to the second, and an offset
+  before and after it (remembered, default −1 h / +30 min). *Load Around Time Point* loads that
+  window and centers the list on the time (#566).
+
+### Changed
+
+- **Δt context is remembered**: the before/after values of the Time-Delta-Context are kept for
+  new browser windows (#530).
+- **CSV with `;` uses decimal commas**: numbers in the value columns are written as `22,5`, so
+  German Excel no longer reads them as dates (#537).
+
+### Fixed
+
+- **Gap in the telegram list after the computer slept**: closing a laptop's lid could mark the
+  whole sleep as already loaded, so neither reconnecting nor loading history filled the gap. The
+  time is now fetched from the database; windows wrongly marked by earlier versions are refetched
+  once.
+- **Filter pane scrollbar**: the resize handle no longer covers the scrollbar, so the scrollbar
+  can be grabbed again (#533).
+
 ## 2.0.0-beta.15
 
 ### Changed
