@@ -1,5 +1,54 @@
 # Changelog
 
+## 2.0.0-beta.15
+
+### Added
+
+- **Send panel: one scheduled job per row**: every row of the Write-to-Bus panel runs its own
+  delayed or cyclic job, and several rows can run at the same time. A job can also be a
+  GroupValueRead; Ctrl/Cmd-click on *Read* switches a row to GroupValueResponse. Each row has its
+  own status column with countdown, send counter, cancel and a jump to the telegram; *Cancel all*
+  sits in the header. Ctrl/Cmd-click on *+* duplicates a row, on *−* resets only that row (#550,
+  #557).
+- **Send popover in the telegram list**: the send icon of a row opens a popover with value,
+  `delay` and `every`, linked to a panel row, including the status of a running job. The icon is
+  blue while the group address is in the panel and green while a job runs (#557).
+- **DPT field with designations**: the send panel resolves a group address and its name against
+  each other and shows the DPT with its name (`9.001 Temperature`). DPTs with few values get named
+  buttons instead of a value field; date and time DPTs get their own picker (#544, #557).
+- **No bus connection (Docker / Kubernetes)**: `KNX_CONNECTION_TYPE=NONE` runs Spectrum KNX as a
+  pure viewer without any KNX/IP connection: no gateway discovery, no retries. Meant for
+  `STORE_MODE=postgres-readonly` installs that read Home Assistant's database from a network
+  without access to the bus. The settings page shows *KNX Connection: Disabled*, and
+  `/health/readiness` stays OK. See DEPLOYMENT.md, section 3.1 (#569).
+
+### Changed
+
+- **DPT values by name**: 1-, 2- and 4-bit values show the names of their DPT subtype (up/down,
+  true/false, direction and step code) instead of a generic on/off, also on the write buttons
+  (#545).
+- **Composite DPT values** (e.g. 3.007 dimming, 18.001 scene control, 232.600 RGB) are stored as
+  structured values and shown as `red 1, green 2, blue 3`. Telegrams already stored keep their old
+  text (#548).
+- **One look for values and event types**: value, Write/Response/Read and the read phase use the
+  same display in the table, the overlays, the panel and the popover (#551, #557).
+- **Smoother live list**: pausing, resuming and scrolling while telegrams arrive feed new rows in
+  a few at a time instead of jumping to the live edge, and the live list keeps up with busy buses
+  (#554, #563).
+- **Storage library `knx-telegram-store` 0.16.0**: live updates for `postgres-readonly` now come
+  from a row-level trigger (the statement-level one stayed silent for one Home Assistant writer),
+  unstorable telegrams are dropped instead of blocking the buffer, and the SQLite startup passes
+  check free disk space first (#561).
+- The Docker image runs on Python 3.15 (#541).
+
+### Fixed
+
+- **Live pill count**: the jump-to-live pill counts only telegrams newer than the newest one on
+  screen and stays hidden while the list follows live (#546).
+- **TimescaleDB packages in the add-on image**: the TimescaleDB loader is pinned to the
+  extension version. A newer loader would point the extension at a version that isn't installed
+  (#562).
+
 ## 2.0.0-beta.14
 
 ### Fixed
