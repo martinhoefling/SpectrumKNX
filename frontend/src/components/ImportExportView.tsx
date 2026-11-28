@@ -347,7 +347,7 @@ export function ImportExportView() {
                 <Field label="CSV delimiter">
                   <select value={csvDelimiter} onChange={(e) => setCsvDelimiter(e.target.value as 'comma' | 'semicolon')}
                     aria-label="CSV delimiter" className="glass-input" style={{ padding: '0.5rem', width: '100%' }}>
-                    <option value="semicolon">Semicolon ( ; ) — e.g. German Excel</option>
+                    <option value="semicolon">Semicolon ( ; ), decimal comma — e.g. German Excel</option>
                     <option value="comma">Comma ( , )</option>
                   </select>
                 </Field>

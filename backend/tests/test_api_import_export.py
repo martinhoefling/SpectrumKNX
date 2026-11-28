@@ -1,9 +1,11 @@
 """API tests for the telegram import/export endpoints (see DESIGN_IMPORT_EXPORT.md)."""
 
+import csv
 import io
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
 from knx_telegram_store import StoredTelegram, TelegramQueryResult
 
@@ -181,3 +183,50 @@ def test_export_csv(mock_query):
 def test_export_rejects_unknown_format(mock_query):
     assert client.get("/api/export?format=json").status_code == 400
     assert client.get("/api/export?format=csv&delimiter=tab").status_code == 400
+
+
+@pytest.mark.parametrize(
+    "delimiter,value_cell,numeric_cell",
+    [("semicolon", "22,25", "22,25"), ("comma", "22.25", "22.25")],
+)
+@patch("database.store.query", new_callable=AsyncMock)
+def test_export_csv_decimal_comma_with_semicolon(mock_query, delimiter, value_cell, numeric_cell):
+    """German Excel reads "22.25" as a date; ';'-separated CSV uses decimal commas (#537)."""
+    mock_query.return_value = TelegramQueryResult(
+        telegrams=[
+            StoredTelegram(
+                timestamp=datetime(2026, 3, 5, 0, 0, 0, tzinfo=UTC),
+                source="1.1.5",
+                destination="1/1/5",
+                telegramtype="GroupValueWrite",
+                direction="Incoming",
+                dpt_main=9,
+                dpt_sub=1,
+                payload=22.25,
+                value=22.25,
+                raw_data="0c59",
+            )
+        ],
+        total_count=1,
+        limit_reached=False,
+    )
+    lines = client.get(f"/api/export?format=csv&delimiter={delimiter}").content.decode("utf-8-sig").splitlines()
+    header = lines[0].split(";" if delimiter == "semicolon" else ",")
+    row = next(csv.reader([lines[1]], delimiter=";" if delimiter == "semicolon" else ","))
+    cells = dict(zip(header, row, strict=True))
+    assert cells["value"] == value_cell
+    assert cells["value_numeric"] == numeric_cell
+    # addresses and the timestamp keep their dots
+    assert cells["source"] == "1.1.5" and cells["target"] == "1/1/5"
+    assert cells["timestamp"] == "2026-03-05T00:00:00+00:00"
+
+
+def test_decimal_comma_leaves_text_alone():
+    from telegram_export import _decimal_comma
+
+    assert _decimal_comma("red 1, green 2, blue 3") == "red 1, green 2, blue 3"
+    assert _decimal_comma("on (control)") == "on (control)"
+    assert _decimal_comma("-3.5 K") == "-3,5 K"
+    assert _decimal_comma(21.0) == "21,0"
+    assert _decimal_comma(7) == 7
+    assert _decimal_comma(True) is True
