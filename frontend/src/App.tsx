@@ -943,6 +943,15 @@ function App() {
   }, []);
 
   // Add all of a KO's connected group addresses to the target filter (union).
+  // Several devices as sources at once, e.g. all devices of a trade (#420).
+  const handleFilterDevices = useCallback((addresses: string[]) => {
+    handleFiltersChange(prev => ({
+      ...prev,
+      sources: [...new Set([...prev.sources, ...addresses])],
+    }));
+    setIsFilterOpen(true);
+  }, [handleFiltersChange]);
+
   const handleFilterGAs = useCallback((addresses: string[]) => {
     handleFiltersChange(prev => ({
       ...prev,
@@ -1578,6 +1587,7 @@ function App() {
                   <BuildingOverlay
                     onClose={() => setActivePanel('list')}
                     onFilterDevice={(pa) => handleQuickFilter('sources', pa)}
+                    onFilterDevices={handleFilterDevices}
                     onFilterGAs={handleFilterGAs}
                     onLastSeen={handleQuickLastSeen}
                     onVisualizeGAs={handleVisualizeGAs}
