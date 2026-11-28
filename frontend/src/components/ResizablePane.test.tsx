@@ -8,7 +8,9 @@ const HANDLE = 'Drag to resize · double-click to reset';
 
 beforeEach(() => localStorage.clear());
 
-const pane = () => screen.getByText('content').parentElement!;
+/** The pane itself; its content sits in a box one handle gutter narrower (#533). */
+const pane = () => screen.getByText('content').parentElement!.parentElement!;
+const content = () => screen.getByText('content').parentElement!;
 
 const drag = (fromX: number, toX: number) => {
   fireEvent.mouseDown(screen.getByTitle(HANDLE), { clientX: fromX });
@@ -46,6 +48,16 @@ test('double-click resets to the default', () => {
 
 test('a closed pane collapses and offers no handle', () => {
   render(<ResizablePane open={false} prefKey={KEY}><span>content</span></ResizablePane>);
-  expect(pane().parentElement!.style.width).toBe('0px');
+  expect(pane().style.width).toBe('0px');
   expect(screen.queryByTitle(HANDLE)).not.toBeInTheDocument();
+});
+
+test('the handle has its own gutter and does not cover the content scrollbar (#533)', () => {
+  localStorage.setItem(STORED, '480');
+  render(<ResizablePane open prefKey={KEY}><span>content</span></ResizablePane>);
+  expect(pane().style.width).toBe('480px');
+  expect(content().style.width).toBe('calc(474px)'); // jsdom folds calc(480px - 6px)
+  const handle = screen.getByTitle(HANDLE);
+  expect(handle.parentElement).toBe(pane());
+  expect(content().contains(handle)).toBe(false);
 });
