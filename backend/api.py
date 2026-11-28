@@ -837,8 +837,11 @@ async def get_project():
     }
 
 
-def _build_ko(co: dict, gas: dict) -> dict:
-    """Serialize a communication object (KO) with its connected group addresses."""
+def _build_ko(co: dict, gas: dict, co_id: str | None = None) -> dict:
+    """Serialize a communication object (KO) with its connected group addresses.
+
+    `co_id` is the KO's key in the project's communication objects; the
+    device's `tree` refers to KOs by it (#296)."""
     group_addresses = []
     for ga_addr in co.get("group_address_links") or []:
         ga_master = gas.get(ga_addr) or {}
@@ -867,6 +870,7 @@ def _build_ko(co: dict, gas: dict) -> dict:
         for d in co.get("dpts") or []
     ]
     return {
+        "id": co_id,
         "number": co.get("number"),
         "name": co.get("name", ""),
         "text": co.get("text", ""),
@@ -896,7 +900,7 @@ def _build_device(addr: str, device: dict, cos: dict, gas: dict) -> dict:
         # are the ones that can be filtered on and have last-seen values.
         if not co or not co.get("group_address_links"):
             continue
-        ko = _build_ko(co, gas)
+        ko = _build_ko(co, gas, cid)
         ch_id = channel_of.get(cid)
         if ch_id is not None:
             grp = chan_index.get(ch_id)
@@ -908,18 +912,62 @@ def _build_device(addr: str, device: dict, cos: dict, gas: dict) -> dict:
         else:
             unassigned.append(ko)
 
-    try:
-        ia = str(IndividualAddress(addr))
-    except Exception:
-        ia = str(addr)
-
     return {
-        "address": ia,
+        "address": _ia(addr),
         "name": device.get("name", ""),
         "manufacturer": device.get("manufacturer_name", ""),
         "hardware": device.get("hardware_name", ""),
         "channels": chan_groups,
         "kos": unassigned,
+        "tree": _build_ko_tree(device.get("group_object_tree") or [], cos),
+    }
+
+
+def _ia(addr: str) -> str:
+    try:
+        return str(IndividualAddress(addr))
+    except Exception:
+        return str(addr)
+
+
+def _build_ko_tree(nodes: list[dict], cos: dict) -> list[dict]:
+    """The device's KOs structured as ETS shows them: channels and folders, nested (#296).
+
+    Refers to KOs by `id` instead of repeating them; `channels` and `kos` of
+    the device keep the flat grouping. Only KOs linked to a group address are
+    listed, and nodes left without any are dropped."""
+    result = []
+    for node in nodes:
+        ko_ids = [
+            cid for cid in node.get("communication_object_ids") or [] if (cos.get(cid) or {}).get("group_address_links")
+        ]
+        children = _build_ko_tree(node.get("nodes") or [], cos)
+        if not ko_ids and not children:
+            continue
+        result.append(
+            {
+                "type": node.get("type", "Folder"),
+                "id": node.get("identifier", ""),
+                "name": node.get("name", ""),
+                "ko_ids": ko_ids,
+                "nodes": children,
+            }
+        )
+    return result
+
+
+def _build_trade(trade: dict) -> dict:
+    """An ETS trade ("Gewerk", #420) with its devices by individual address, nested.
+
+    Devices are listed by address only; their full nodes are in `tree` /
+    `unassigned_devices`."""
+    return {
+        "kind": "trade",
+        "id": trade.get("identifier", ""),
+        "name": trade.get("name", ""),
+        "number": trade.get("number", ""),
+        "devices": [_ia(addr) for addr in trade.get("devices") or []],
+        "trades": [_build_trade(sub) for sub in trade.get("trades") or []],
     }
 
 
@@ -988,11 +1036,13 @@ async def get_building():
     """Returns the building structure tree (locations → devices → channels → KOs).
 
     Mirrors the building view of the ETS project: spaces are nested, each device
-    carries its connected communication objects grouped by channel, and each KO
-    lists the group addresses it is linked to.
+    carries its connected communication objects grouped by channel (and, in
+    `tree`, by the channels and folders ETS shows), and each KO lists the group
+    addresses it is linked to. `trades` is the ETS trades tree, empty when the
+    project uses none (#420).
     """
     if not knx_daemon.global_knx_project:
-        return {"status": "no_project_loaded", "tree": [], "unassigned_devices": []}
+        return {"status": "no_project_loaded", "tree": [], "unassigned_devices": [], "trades": []}
 
     proj = knx_daemon.global_knx_project
     devices = proj.get("devices", {})
@@ -1016,7 +1066,9 @@ async def get_building():
 
     unassigned_devices = [_build_device(addr, dev, cos, gas) for addr, dev in devices.items() if addr not in placed]
 
-    return {"status": "ok", "tree": tree, "unassigned_devices": unassigned_devices}
+    trades = [_build_trade(trade) for trade in proj.get("trades") or []]
+
+    return {"status": "ok", "tree": tree, "unassigned_devices": unassigned_devices, "trades": trades}
 
 
 def _project_upload_path() -> tuple[str, str | None]:

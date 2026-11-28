@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   X, RefreshCw, Building2, ChevronDown, ChevronRight, Cpu, Layers, Filter, ListFilter, Clock, Activity, Sparkles,
   LineChart,
-  ListChecks, ListX,
+  ListChecks, ListX, Folder, Briefcase,
 } from 'lucide-react';
 import { apiUrl } from '../utils/basePath';
 import { useExpanded } from '../utils/buildingExpansion';
@@ -33,6 +33,8 @@ export interface GaRef {
 }
 
 export interface Ko {
+  /** Key of the KO in the project; the device's `tree` refers to KOs by it (#296). */
+  id?: string | null;
   number: number | null;
   name: string;
   text: string;
@@ -48,6 +50,16 @@ export interface Channel {
   kos: Ko[];
 }
 
+/** A channel or folder of a device's KOs, nested as ETS shows them (#296). */
+export interface KoTreeNode {
+  type: 'Channel' | 'Folder';
+  id: string;
+  name: string;
+  /** KOs directly in this node, by `Ko.id`. */
+  ko_ids: string[];
+  nodes: KoTreeNode[];
+}
+
 export interface DeviceNode {
   address: string;
   name: string;
@@ -55,6 +67,18 @@ export interface DeviceNode {
   hardware: string;
   channels: Channel[];
   kos: Ko[];
+  /** Channels and folders as in ETS; empty when the project has no tree for the device. */
+  tree?: KoTreeNode[];
+}
+
+/** An ETS trade ("Gewerk", #420): devices by individual address, nested. */
+export interface TradeNode {
+  kind: 'trade';
+  id: string;
+  name: string;
+  number: string;
+  devices: string[];
+  trades: TradeNode[];
 }
 
 export interface FunctionGA {
@@ -86,12 +110,16 @@ interface BuildingData {
   status: string;
   tree: SpaceNode[];
   unassigned_devices: DeviceNode[];
+  /** ETS trades; empty (or absent from older backends) when the project uses none. */
+  trades?: TradeNode[];
 }
 
 interface BuildingOverlayProps {
   onClose: () => void;
   /** Add a device's individual address to the source filter. */
   onFilterDevice: (pa: string) => void;
+  /** Add several devices to the source filter, e.g. all of a trade (#420). */
+  onFilterDevices?: (pas: string[]) => void;
   /** Add a set of connected group addresses to the target filter. */
   onFilterGAs: (addresses: string[]) => void;
   /** Open the last-seen overlay for one or more addresses. */
@@ -117,6 +145,36 @@ const channelGAs = (ch: Channel): string[] => [...new Set(ch.kos.flatMap(koGAs))
 
 const deviceGAs = (d: DeviceNode): string[] =>
   [...new Set([...d.channels.flatMap(channelGAs), ...d.kos.flatMap(koGAs)])];
+
+/** All KOs of a device, flat, keyed by id — what `KoTreeNode.ko_ids` refer to. */
+const kosById = (d: DeviceNode): Map<string, Ko> => {
+  const m = new Map<string, Ko>();
+  for (const ko of [...d.channels.flatMap(c => c.kos), ...d.kos]) if (ko.id) m.set(ko.id, ko);
+  return m;
+};
+
+const treeKoIds = (nodes: KoTreeNode[], into = new Set<string>()): Set<string> => {
+  for (const n of nodes) {
+    n.ko_ids.forEach(id => into.add(id));
+    treeKoIds(n.nodes, into);
+  }
+  return into;
+};
+
+/** The node's own KOs, matching the search query when there is one. */
+const nodeKos = (node: KoTreeNode, byId: Map<string, Ko>, query: string): Ko[] =>
+  node.ko_ids.map(id => byId.get(id)).filter((k): k is Ko => !!k && (!query || koMatches(k, query)));
+
+/** KOs shown in the node and below it — 0 hides the node. */
+const nodeKoCount = (node: KoTreeNode, byId: Map<string, Ko>, query: string): number =>
+  nodeKos(node, byId, query).length + node.nodes.reduce((s, c) => s + nodeKoCount(c, byId, query), 0);
+
+const nodeGAs = (node: KoTreeNode, byId: Map<string, Ko>): string[] => [
+  ...new Set([
+    ...node.ko_ids.flatMap(id => (byId.get(id) ? koGAs(byId.get(id)!) : [])),
+    ...node.nodes.flatMap(c => nodeGAs(c, byId)),
+  ]),
+];
 
 const sortKos = (kos: Ko[]): Ko[] =>
   [...kos].sort((a, b) => {
@@ -549,7 +607,14 @@ const DeviceRow: React.FC<{
           </button>
         )}
       </div>
-      {effectiveOpen && hasChildren && (
+      {effectiveOpen && hasChildren && device.tree && device.tree.length > 0 && (
+        <DeviceKoTree
+          device={device} depth={depth + 1} query={query}
+          onFilterGAs={onFilterGAs} onLastSeen={onLastSeen} onVisualizeGAs={onVisualizeGAs}
+          onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} latestTelegram={latestTelegram}
+        />
+      )}
+      {effectiveOpen && hasChildren && !(device.tree && device.tree.length > 0) && (
         <div>
           {device.channels.map(ch => {
             const visibleKos = sortKos(query ? ch.kos.filter(k => koMatches(k, query)) : ch.kos);
@@ -568,6 +633,101 @@ const DeviceRow: React.FC<{
               depth={depth + 1} onFilterGAs={onFilterGAs} onLastSeen={onLastSeen} onVisualizeGAs={onVisualizeGAs}
               onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} latestTelegram={latestTelegram}
             />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+type KoRowHandlers = {
+  onFilterGAs: (addresses: string[]) => void;
+  onLastSeen: (address: string | string[], mode: 'ga' | 'pa') => void;
+  onVisualizeGAs: (addresses: string[]) => void;
+  onGotoTelegram?: (telegram: Telegram) => void;
+  writeEnabled?: boolean;
+  latestTelegram?: Telegram | null;
+};
+
+/** A device's KOs in the channels and folders ETS shows (#296), then the KOs outside any. */
+const DeviceKoTree: React.FC<{ device: DeviceNode; depth: number; query: string } & KoRowHandlers> = ({
+  device, depth, query, ...handlers
+}) => {
+  const byId = useMemo(() => kosById(device), [device]);
+  const loose = useMemo(() => {
+    const inTree = treeKoIds(device.tree ?? []);
+    return [...device.channels.flatMap(c => c.kos), ...device.kos].filter(k => !k.id || !inTree.has(k.id));
+  }, [device]);
+  return (
+    <div>
+      {(device.tree ?? []).map((node, i) => (
+        <KoTreeRow
+          key={`${node.id}-${i}`} node={node} byId={byId} path={`${device.address}:${node.id}#${i}`}
+          depth={depth} query={query} {...handlers}
+        />
+      ))}
+      {sortKos(query ? loose.filter(k => koMatches(k, query)) : loose).map((ko, i) => (
+        <KoRow key={`${ko.id ?? ko.number}-${i}`} ko={ko} koKey={`${device.address}:${ko.id ?? ko.number}-${i}`} depth={depth} {...handlers} />
+      ))}
+    </div>
+  );
+};
+
+const KoTreeRow: React.FC<{
+  node: KoTreeNode;
+  byId: Map<string, Ko>;
+  path: string;
+  depth: number;
+  query: string;
+} & KoRowHandlers> = ({ node, byId, path, depth, query, ...handlers }) => {
+  const [open, toggle] = useExpanded(`tree:${path}`, false);
+  const count = useMemo(() => nodeKoCount(node, byId, query), [node, byId, query]);
+  const allGAs = useMemo(() => nodeGAs(node, byId), [node, byId]);
+  if (count === 0) return null;
+  const effectiveOpen = open || !!query;
+  const Icon = node.type === 'Channel' ? Layers : Folder;
+  const kos = sortKos(nodeKos(node, byId, query));
+  return (
+    <div>
+      <div
+        style={{ ...rowStyle(depth), cursor: 'pointer' }}
+        onClick={() => toggle()}
+        onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-hover)')}
+        onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
+      >
+        <Caret open={effectiveOpen} hasChildren={true} />
+        <Icon size={12} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
+        <span style={{
+          flex: 1, minWidth: 0, fontSize: '0.76rem', fontWeight: node.type === 'Channel' ? 500 : 400,
+          color: 'var(--text-main)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+        }}>
+          {node.name || (node.type === 'Channel' ? 'Channel' : 'Folder')}
+        </span>
+        <span style={{ fontSize: '0.65rem', color: 'var(--text-dim)', flexShrink: 0 }}>
+          {count} KO{count !== 1 ? 's' : ''}
+        </span>
+        {allGAs.length > 0 && (
+          <button
+            style={iconBtnStyle}
+            title={`Filter all ${allGAs.length} group address${allGAs.length > 1 ? 'es' : ''} in this ${node.type === 'Channel' ? 'channel' : 'folder'} (targets)`}
+            onClick={e => { e.stopPropagation(); handlers.onFilterGAs(allGAs); }}
+            onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
+            onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
+          >
+            <ListFilter size={12} />
+          </button>
+        )}
+      </div>
+      {effectiveOpen && (
+        <div>
+          {node.nodes.map((child, i) => (
+            <KoTreeRow
+              key={`${child.id}-${i}`} node={child} byId={byId} path={`${path}/${child.id}#${i}`}
+              depth={depth + 1} query={query} {...handlers}
+            />
+          ))}
+          {kos.map((ko, i) => (
+            <KoRow key={`${ko.id ?? ko.number}-${i}`} ko={ko} koKey={`${path}:${ko.id ?? ko.number}-${i}`} depth={depth + 1} {...handlers} />
           ))}
         </div>
       )}
@@ -814,10 +974,130 @@ const SpaceRow: React.FC<{
   );
 };
 
+// ── Trade node (#420) ───────────────────────────────────────────────────────────
+
+/** Device addresses of the trade and its sub-trades. */
+const tradeDevices = (t: TradeNode): string[] => [...new Set([...t.devices, ...t.trades.flatMap(tradeDevices)])];
+
+const tradeMatches = (t: TradeNode, q: string, byAddress: Map<string, DeviceNode>): boolean =>
+  t.name.toLowerCase().includes(q) ||
+  t.number.toLowerCase().includes(q) ||
+  t.devices.some(a => { const d = byAddress.get(a); return d ? deviceMatches(d, q) : a.includes(q); }) ||
+  t.trades.some(sub => tradeMatches(sub, q, byAddress));
+
+const TradeRow: React.FC<{
+  trade: TradeNode;
+  path: string;
+  depth: number;
+  query: string;
+  byAddress: Map<string, DeviceNode>;
+  onFilterDevice: (pa: string) => void;
+  onFilterDevices?: (pas: string[]) => void;
+  onFilterGAs: (addresses: string[]) => void;
+  onLastSeen: (address: string | string[], mode: 'ga' | 'pa') => void;
+  onVisualizeGAs: (addresses: string[]) => void;
+  onDeviceStatus: (device: DeviceNode) => void;
+  onGotoTelegram?: (telegram: Telegram) => void;
+  writeEnabled?: boolean;
+  latestTelegram?: Telegram | null;
+}> = ({ trade, path, depth, query, byAddress, onFilterDevices, ...rest }) => {
+  const [open, toggle] = useExpanded(`trade:${path}`, depth < 1);
+  const { selected, hideOthers } = useBuildingSelection();
+  const addresses = useMemo(() => tradeDevices(trade), [trade]);
+  const allGAs = useMemo(
+    () => [...new Set(addresses.flatMap(a => { const d = byAddress.get(a); return d ? deviceGAs(d) : []; }))],
+    [addresses, byAddress],
+  );
+  if (query && !tradeMatches(trade, query, byAddress)) return null;
+  if (hideOthers && !addresses.some(a => selected.has(a))) return null;
+  const effectiveOpen = open || !!query || hideOthers;
+  const hasChildren = trade.trades.length > 0 || trade.devices.length > 0;
+  const devices = trade.devices
+    .map(a => byAddress.get(a))
+    .filter((d): d is DeviceNode => !!d)
+    .filter(d => !query || deviceMatches(d, query))
+    .filter(d => !hideOthers || selected.has(d.address));
+
+  return (
+    <div>
+      <div
+        style={{ ...rowStyle(depth), cursor: hasChildren ? 'pointer' : 'default' }}
+        onClick={() => hasChildren && toggle()}
+        onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-hover)')}
+        onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
+      >
+        <Caret open={effectiveOpen} hasChildren={hasChildren} />
+        <Briefcase size={13} style={{ color: 'var(--accent-primary)', flexShrink: 0 }} />
+        {trade.number && (
+          <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '0.72rem', color: 'var(--text-dim)', flexShrink: 0 }}>
+            {trade.number}
+          </span>
+        )}
+        <span style={{ flex: 1, minWidth: 0, fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-main)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {trade.name || 'Trade'}
+        </span>
+        {addresses.length > 0 && (
+          <span style={{ fontSize: '0.65rem', color: 'var(--text-dim)', flexShrink: 0 }}>
+            {addresses.length} device{addresses.length !== 1 ? 's' : ''}
+          </span>
+        )}
+        {/* Trades list devices, not group addresses: filtering a trade filters its devices as sources. */}
+        {onFilterDevices && addresses.length > 0 && (
+          <button
+            style={iconBtnStyle}
+            title={`Filter by the ${addresses.length} device${addresses.length > 1 ? 's' : ''} of this trade (sources)`}
+            onClick={e => { e.stopPropagation(); onFilterDevices(addresses); }}
+            onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
+            onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
+          >
+            <Filter size={12} />
+          </button>
+        )}
+        {allGAs.length > 0 && (
+          <button
+            style={iconBtnStyle}
+            title={`Filter all ${allGAs.length} group address${allGAs.length > 1 ? 'es' : ''} of this trade's devices (targets)`}
+            onClick={e => { e.stopPropagation(); rest.onFilterGAs(allGAs); }}
+            onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
+            onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
+          >
+            <ListFilter size={12} />
+          </button>
+        )}
+      </div>
+      {effectiveOpen && (
+        <div>
+          {trade.trades.map((sub, i) => (
+            <TradeRow
+              key={`${sub.id}-${i}`} trade={sub} path={`${path}/${sub.id}#${i}`} depth={depth + 1} query={query}
+              byAddress={byAddress} onFilterDevices={onFilterDevices} {...rest}
+            />
+          ))}
+          {devices.map(device => (
+            <DeviceRow key={device.address} device={device} depth={depth + 1} query={query} {...rest} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+/** Every device of the project by address, from the locations tree and the unassigned list. */
+const devicesByAddress = (data: BuildingData): Map<string, DeviceNode> => {
+  const m = new Map<string, DeviceNode>();
+  const walk = (s: SpaceNode) => {
+    s.devices.forEach(d => { if (!m.has(d.address)) m.set(d.address, d); });
+    s.spaces.forEach(walk);
+  };
+  data.tree.forEach(walk);
+  data.unassigned_devices.forEach(d => { if (!m.has(d.address)) m.set(d.address, d); });
+  return m;
+};
+
 // ── Main overlay ────────────────────────────────────────────────────────────────
 
 export const BuildingOverlay: React.FC<BuildingOverlayProps> = ({
-  onClose, onFilterDevice, onFilterGAs, onLastSeen, onVisualizeGAs, onDeviceStatus, onGotoTelegram, writeEnabled, latestTelegram,
+  onClose, onFilterDevice, onFilterDevices, onFilterGAs, onLastSeen, onVisualizeGAs, onDeviceStatus, onGotoTelegram, writeEnabled, latestTelegram,
   searchQuery: searchQueryProp, onSearchQueryChange,
 }) => {
   const [data, setData] = useState<BuildingData | null>(null);
@@ -856,6 +1136,20 @@ export const BuildingOverlay: React.FC<BuildingOverlayProps> = ({
 
   const isEmpty = data && data.tree.length === 0 && data.unassigned_devices.length === 0;
 
+  // Locations or trades (#420); the switch only shows when the project has trades.
+  const [view, setView] = useState<'locations' | 'trades'>('locations');
+  const trades = useMemo(() => data?.trades ?? [], [data]);
+  const showTrades = view === 'trades' && trades.length > 0;
+  const byAddress = useMemo(() => (data ? devicesByAddress(data) : new Map<string, DeviceNode>()), [data]);
+  const withoutTrade = useMemo(() => {
+    if (!showTrades) return [];
+    const inTrade = new Set(trades.flatMap(tradeDevices));
+    return [...byAddress.values()]
+      .filter(d => !inTrade.has(d.address))
+      .filter(d => !query || deviceMatches(d, query))
+      .filter(d => !hideOthers || selected.has(d.address));
+  }, [showTrades, trades, byAddress, query, hideOthers, selected]);
+
   const gaNameWidthCh = useMemo(() => {
     if (!data) return null;
     const maxLen = collectMaxGaNameLength(data);
@@ -873,6 +1167,25 @@ export const BuildingOverlay: React.FC<BuildingOverlayProps> = ({
       }}>
         <Building2 size={16} style={{ color: 'var(--accent-primary)', flexShrink: 0 }} />
         <span style={{ fontWeight: 700, fontSize: '0.9rem', color: 'var(--text-main)' }}>Building Structure</span>
+        {trades.length > 0 && (
+          <div role="group" aria-label="Organise by" style={{ display: 'flex', border: '1px solid var(--border-color)', borderRadius: 6, overflow: 'hidden' }}>
+            {(['locations', 'trades'] as const).map(v => (
+              <button
+                key={v}
+                onClick={() => setView(v)}
+                aria-pressed={view === v}
+                title={v === 'locations' ? 'Organise by buildings and rooms' : 'Organise by ETS trades (Gewerke)'}
+                style={{
+                  cursor: 'pointer', border: 'none', padding: '0.2rem 0.55rem', fontSize: '0.72rem',
+                  background: view === v ? 'rgba(99,102,241,0.15)' : 'transparent',
+                  color: view === v ? 'var(--accent-primary)' : 'var(--text-dim)',
+                }}
+              >
+                {v === 'locations' ? 'Locations' : 'Trades'}
+              </button>
+            ))}
+          </div>
+        )}
         <div style={{ flex: 1 }} />
         {/* Ticked devices (#505): hide everything else, or untick them all. */}
         {selected.size > 0 && (
@@ -933,7 +1246,33 @@ export const BuildingOverlay: React.FC<BuildingOverlayProps> = ({
       ) : (
         <div style={{ flex: 1, overflowY: 'auto', padding: '0.5rem 0' }}>
           <GaNameWidthContext.Provider value={gaNameWidthCh}>
-          {sortSpaces(data.tree).map((space, i) => (
+          {showTrades && (
+            <>
+              {trades.map((trade, i) => (
+                <TradeRow
+                  key={`${trade.id}-${i}`} trade={trade} path={`${trade.id}#${i}`} depth={0} query={query} byAddress={byAddress}
+                  onFilterDevice={onFilterDevice} onFilterDevices={onFilterDevices} onFilterGAs={onFilterGAs} onLastSeen={onLastSeen}
+                  onVisualizeGAs={onVisualizeGAs} onDeviceStatus={onDeviceStatus} onGotoTelegram={onGotoTelegram}
+                  writeEnabled={writeEnabled} latestTelegram={latestTelegram}
+                />
+              ))}
+              {withoutTrade.length > 0 && (
+                <div style={{ marginTop: '0.5rem' }}>
+                  <div style={{ ...rowStyle(0), color: 'var(--text-dim)', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                    Devices Without Trade
+                  </div>
+                  {withoutTrade.map(device => (
+                    <DeviceRow
+                      key={device.address} device={device} depth={1} query={query}
+                      onFilterDevice={onFilterDevice} onFilterGAs={onFilterGAs} onLastSeen={onLastSeen} onVisualizeGAs={onVisualizeGAs}
+                      onDeviceStatus={onDeviceStatus} onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} latestTelegram={latestTelegram}
+                    />
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+          {!showTrades && sortSpaces(data.tree).map((space, i) => (
             <SpaceRow
               key={`${space.name}-${i}`} space={space} path={`${space.type}:${space.name}#${i}`} depth={0} query={query}
               onFilterDevice={onFilterDevice} onFilterGAs={onFilterGAs} onLastSeen={onLastSeen} onVisualizeGAs={onVisualizeGAs}
@@ -941,7 +1280,7 @@ export const BuildingOverlay: React.FC<BuildingOverlayProps> = ({
             />
           ))}
 
-          {visibleUnassigned.length > 0 && (
+          {!showTrades && visibleUnassigned.length > 0 && (
             <div style={{ marginTop: data.tree.length > 0 ? '0.5rem' : 0 }}>
               <div style={{ ...rowStyle(0), color: 'var(--text-dim)', fontSize: '0.75rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
                 Unassigned Devices

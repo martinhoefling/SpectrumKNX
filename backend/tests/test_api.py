@@ -918,3 +918,143 @@ def test_database_purge_rejected_when_read_only():
         assert response.status_code == 403
         response = client.post("/api/database/optimize")
         assert response.status_code == 403
+
+
+def test_get_building_ko_tree_and_trades():
+    """Channels and folders nest as in ETS (#296); trades list devices by address (#420)."""
+    knx_daemon.global_knx_project = {
+        "locations": {"B-1": {"type": "Building", "name": "Home", "devices": ["1.0.11"], "spaces": {}}},
+        "functions": {},
+        "devices": {
+            "1.0.11": {
+                "name": "DALI Gateway",
+                "communication_object_ids": ["O-1", "O-2", "O-3", "O-4"],
+                "channels": {"CH-1": {"name": "G1, Kitchen", "communication_object_ids": ["O-2", "O-3"]}},
+                # As ETS writes it for a DALI gateway: a folder holding a channel
+                # holding folders, and a folder outside any channel.
+                "group_object_tree": [
+                    {
+                        "type": "Folder",
+                        "identifier": "PB-2",
+                        "name": "General",
+                        "communication_object_ids": [],
+                        "nodes": [
+                            {
+                                "type": "Folder",
+                                "identifier": "PB-10",
+                                "name": "Behaviour",
+                                "communication_object_ids": ["O-1"],
+                                "nodes": [],
+                            }
+                        ],
+                    },
+                    {
+                        "type": "Folder",
+                        "identifier": "PB-7",
+                        "name": "Groups",
+                        "communication_object_ids": [],
+                        "nodes": [
+                            {
+                                "type": "Channel",
+                                "identifier": "CH-1",
+                                "name": "G1, Kitchen",
+                                "communication_object_ids": [],
+                                "nodes": [
+                                    {
+                                        "type": "Folder",
+                                        "identifier": "PB-1",
+                                        "name": "Behaviour",
+                                        "communication_object_ids": ["O-2"],
+                                        "nodes": [],
+                                    },
+                                    {
+                                        "type": "Folder",
+                                        "identifier": "PB-3",
+                                        "name": "Colour",
+                                        # only unlinked KOs: the folder is dropped
+                                        "communication_object_ids": ["O-3"],
+                                        "nodes": [],
+                                    },
+                                ],
+                            }
+                        ],
+                    },
+                ],
+                "trade_id": "T-2",
+            },
+        },
+        "communication_objects": {
+            "O-1": {"number": 1, "name": "Central", "group_address_links": ["1/0/1"]},
+            "O-2": {"number": 10, "name": "Switch", "group_address_links": ["1/0/2"]},
+            "O-3": {"number": 11, "name": "Colour", "group_address_links": []},
+            "O-4": {"number": 99, "name": "Loose", "group_address_links": ["1/0/9"]},
+        },
+        "group_addresses": {"1/0/1": {"name": "Central"}, "1/0/2": {"name": "Kitchen"}, "1/0/9": {"name": "Loose"}},
+        "trades": [
+            {
+                "identifier": "T-1",
+                "name": "Lighting",
+                "number": "1",
+                "devices": [],
+                "trades": [{"identifier": "T-2", "name": "DALI", "number": "", "devices": ["1.0.11"], "trades": []}],
+            }
+        ],
+    }
+    data = client.get("/api/building").json()
+    device = data["tree"][0]["devices"][0]
+
+    # flat grouping unchanged; KOs now carry their id
+    assert [k["id"] for k in device["channels"][0]["kos"]] == ["O-2"]
+    assert sorted(k["id"] for k in device["kos"]) == ["O-1", "O-4"]
+
+    assert device["tree"] == [
+        {
+            "type": "Folder",
+            "id": "PB-2",
+            "name": "General",
+            "ko_ids": [],
+            "nodes": [{"type": "Folder", "id": "PB-10", "name": "Behaviour", "ko_ids": ["O-1"], "nodes": []}],
+        },
+        {
+            "type": "Folder",
+            "id": "PB-7",
+            "name": "Groups",
+            "ko_ids": [],
+            "nodes": [
+                {
+                    "type": "Channel",
+                    "id": "CH-1",
+                    "name": "G1, Kitchen",
+                    "ko_ids": [],
+                    "nodes": [{"type": "Folder", "id": "PB-1", "name": "Behaviour", "ko_ids": ["O-2"], "nodes": []}],
+                }
+            ],
+        },
+    ]
+
+    assert data["trades"] == [
+        {
+            "kind": "trade",
+            "id": "T-1",
+            "name": "Lighting",
+            "number": "1",
+            "devices": [],
+            "trades": [
+                {"kind": "trade", "id": "T-2", "name": "DALI", "number": "", "devices": ["1.0.11"], "trades": []}
+            ],
+        }
+    ]
+
+
+def test_get_building_without_tree_or_trades():
+    """Projects parsed without a KO tree or trades get empty lists, not errors."""
+    knx_daemon.global_knx_project = {
+        "locations": {},
+        "functions": {},
+        "devices": {"1.1.1": {"name": "Old", "communication_object_ids": [], "channels": {}}},
+        "communication_objects": {},
+        "group_addresses": {},
+    }
+    data = client.get("/api/building").json()
+    assert data["trades"] == []
+    assert data["unassigned_devices"][0]["tree"] == []
