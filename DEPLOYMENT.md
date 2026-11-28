@@ -252,6 +252,44 @@ These templates cover:
 
 See the [Kubernetes README](kubernetes/README.md) for specific deployment instructions.
 
+### 3.1 Read-only viewer without a bus connection
+
+Spectrum KNX can run as a pure viewer of a PostgreSQL/TimescaleDB database that another
+process writes, typically Home Assistant's KNX integration with the PostgreSQL backend. If
+the pod has no network path to the KNX bus (e.g. a cluster in a DMZ), switch the bus
+connection off:
+
+```yaml
+env:
+  - name: STORE_MODE
+    value: "postgres-readonly"   # read the shared database, never write to it
+  - name: DATABASE_URL
+    value: "postgresql+asyncpg://reader:password@timescaledb:5432/knx"
+  - name: KNX_CONNECTION_TYPE
+    value: "NONE"                # no bus connection at all
+  - name: KNX_PROJECT_PATH       # still used for group address and device names
+    value: "/knxproj/project.knxproj"
+  - name: KNX_PASSWORD
+    valueFrom:
+      secretKeyRef: { name: spectrumknx-secret, key: KNX_PASSWORD }
+```
+
+With `KNX_CONNECTION_TYPE=NONE`:
+
+- No KNX/IP connection is started: no gateway discovery (multicast), no retry loop. The log
+  says `KNX bus connection disabled (KNX_CONNECTION_TYPE=NONE) - read-only viewer` once.
+- The ETS project is still parsed for names and DPTs, and the project file is still watched
+  for changes. `.knxkeys` files are ignored.
+- Live updates still arrive through PostgreSQL `LISTEN`/`NOTIFY`; the web UI and the MCP
+  endpoint work as usual. Sending and reading on the bus (Write-to-Bus panel, HTTP API, MCP
+  bus tools) is refused with `403`.
+- The settings page shows *KNX Connection: Disabled*. `/health` and `/health/readiness`
+  report `knx_connection.status: "disabled"` and stay `200`, so readiness probes and alerts
+  don't trip over the missing bus.
+
+The value works in the other modes too, e.g. in `standalone` to browse an imported or
+archived database without a bus.
+
 ---
 
 ## 4. Debian Package & Windows (SQLite, no Docker)
@@ -320,12 +358,12 @@ You can configure the application via environment variables. These can be set in
 |---|---|---|
 | `KNX_PASSWORD` | Password for the ETS project file | N/A |
 | `KNX_PROJECT_PATH`| Path to the `.knxproj` file | `/project/knx_project.knxproj` |
-| `KNX_CONNECTION_TYPE` | Type of connection (`AUTOMATIC`, `TUNNELING`, `TUNNELING_TCP`, `TUNNELING_TCP_SECURE`, `ROUTING`, `ROUTING_SECURE`) | `AUTOMATIC` |
+| `KNX_CONNECTION_TYPE` | Type of connection (`AUTOMATIC`, `TUNNELING`, `TUNNELING_TCP`, `TUNNELING_TCP_SECURE`, `ROUTING`, `ROUTING_SECURE`), or `NONE` for no bus connection at all (read-only viewer, see [3.1](#31-read-only-viewer-without-a-bus-connection)) | `AUTOMATIC` |
 | `KNX_GATEWAY_IP` | IP of the KNX IP Gateway (or `AUTO` for scan) | `AUTO` |
 | `KNX_GATEWAY_PORT`| Port of the KNX IP Gateway | `3671` |
 | `KNX_LOCAL_IP` | Local IP or interface name to bind to | N/A |
 | `KNX_INDIVIDUAL_ADDRESS`| Individual address (e.g. `1.1.100`) | N/A |
-| `KNX_ALLOW_WRITE` | Allow writing to the bus (Write-to-Bus panel, and MCP bus tools in `read-write` mode). Only effective in standalone mode with a live connection. | `true` |
+| `KNX_ALLOW_WRITE` | Allow writing to the bus (Write-to-Bus panel, and MCP bus tools in `read-write` mode). Only effective with a live connection (`standalone` or `postgres-readonly`, not with `KNX_CONNECTION_TYPE=NONE`). | `true` |
 | `KNX_ROUTE_BACK` | Enable route back for NAT/Docker bridge | `false` |
 | `KNX_MULTICAST_GROUP`| Multicast group for routing | `224.0.23.12`|
 | `KNX_MULTICAST_PORT` | Multicast port for routing | `3671` |
@@ -349,6 +387,14 @@ KNX_ROUTE_BACK=true
 For installations with IP routers:
 ```env
 KNX_CONNECTION_TYPE=ROUTING
+```
+
+#### No bus connection (read-only viewer)
+For a viewer of a database another process writes, without network access to the bus
+(see [3.1](#31-read-only-viewer-without-a-bus-connection)):
+```env
+STORE_MODE=postgres-readonly
+KNX_CONNECTION_TYPE=NONE
 ```
 
 #### KNX Secure Tunneling (using knxkeys)
@@ -576,7 +622,7 @@ Spectrum KNX includes a health check endpoint for monitoring systems, load balan
 - **Endpoints:**
   - `/health` or `/api/health`: Full health check endpoint. Returns HTTP `200 OK` when healthy, or HTTP `503 Service Unavailable` when degraded or unhealthy.
   - `/health/liveness` or `/api/health/liveness`: Liveness probe. Checks core process and database reachability.
-  - `/health/readiness` or `/api/health/readiness`: Readiness probe. Checks database reachability and active KNX bus connection status.
+  - `/health/readiness` or `/api/health/readiness`: Readiness probe. Checks database reachability and active KNX bus connection status. With `KNX_CONNECTION_TYPE=NONE` the bus check reports `"status": "disabled", "connected": null` and does not fail the probe.
 
 - **Response Payload:**
   ```json
@@ -1015,6 +1061,6 @@ the read and return immediately.
 | --- | --- |
 | `400` | Invalid address, unknown DPT, or a value that does not fit the DPT. `detail` says which. |
 | `401` | Missing or wrong token. |
-| `403` | Sending to the bus is disabled (`KNX_ALLOW_WRITE=false`). |
+| `403` | Sending to the bus is disabled (`KNX_ALLOW_WRITE=false`) or there is no bus connection (`KNX_CONNECTION_TYPE=NONE`). |
 | `409` | Not connected to the KNX bus. |
 | `504` | Read only: no device answered. |

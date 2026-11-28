@@ -126,6 +126,8 @@ def _require_project() -> Any:
 
 def _require_xknx() -> Any:
     """The live XKNX instance, or raise if the bus stack is not running."""
+    if knx_daemon.bus_disabled():
+        raise ValueError("The KNX bus connection is disabled (KNX_CONNECTION_TYPE=NONE).")
     instance = knx_daemon.xknx_instance
     if instance is None:
         raise ValueError("The KNX bus stack is not running.")

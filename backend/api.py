@@ -86,7 +86,8 @@ async def get_health(request: Request, response: Response, probe_type: str | Non
     Checks:
     - database: reachability and store query execution.
     - knx_connection: active bus connection in standalone/postgres-readonly modes,
-      or live feed status in external-readonly mode.
+      or live feed status in external-readonly mode. "disabled" (and ready)
+      when the bus connection is switched off with KNX_CONNECTION_TYPE=NONE.
     - telegrams: timestamp of the last telegram processed and time elapsed.
     """
     path = request.url.path
@@ -118,8 +119,11 @@ async def get_health(request: Request, response: Response, probe_type: str | Non
     knx_connected = None
 
     if STORE_MODE in ("standalone", "postgres-readonly"):
-        knx_connected = knx_daemon.is_connected()
-        knx_status = "ok" if knx_connected else "disconnected"
+        if knx_daemon.bus_disabled():
+            knx_status = "disabled"  # deliberately no bus: not a fault, so still ready
+        else:
+            knx_connected = knx_daemon.is_connected()
+            knx_status = "ok" if knx_connected else "disconnected"
     elif STORE_MODE == "external-readonly":
         feed_stat = ha_live_bridge.live_feed_status()
         knx_connected = feed_stat.get("connected", False)
@@ -149,7 +153,7 @@ async def get_health(request: Request, response: Response, probe_type: str | Non
         seconds_since_last = round((now - last_received_at).total_seconds(), 2)
 
     is_live = db_status == "ok"
-    is_ready = is_live and (knx_status in ("ok", "n/a"))
+    is_ready = is_live and (knx_status in ("ok", "n/a", "disabled"))
 
     overall_ok = is_live if check_type == "liveness" else is_ready
 
@@ -517,6 +521,8 @@ def _require_bus_write() -> None:
     """
     if not knx_daemon.ALLOW_WRITE:
         raise HTTPException(status_code=403, detail="Sending to the KNX bus is disabled")
+    if knx_daemon.bus_disabled():
+        raise HTTPException(status_code=403, detail="The KNX bus connection is disabled (KNX_CONNECTION_TYPE=NONE)")
     if not knx_daemon.is_connected():
         raise HTTPException(status_code=409, detail="Not connected to the KNX bus")
 
@@ -1390,6 +1396,12 @@ async def upload_knxkeys(file: UploadFile = File(...), password: str = Form(""))
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=f"Cannot write KNX keys file: {e}") from e
 
+    if knx_daemon.bus_disabled():
+        return {
+            "status": "ok",
+            "message": "KNX keys file uploaded. The bus connection is disabled (KNX_CONNECTION_TYPE=NONE).",
+        }
+
     # Trigger reconnection with new credentials
     await knx_daemon._reconnect_knx()
 
@@ -1508,12 +1520,12 @@ async def websocket_endpoint(websocket: WebSocket):
         # A daemon (and thus a bus connection state) exists in both standalone
         # and postgres-readonly mode. Initial state so (re)connecting clients
         # don't have to wait for a change.
-        connected = knx_daemon.is_connected()
+        state = knx_daemon.bus_state()
         await websocket.send_json(
             {
                 "type": "connection_state",
-                "connected": connected,
-                "state": "connected" if connected else "disconnected",
+                "connected": state == "connected",
+                "state": state,
                 "timestamp": datetime.now(UTC).isoformat(),
             }
         )
