@@ -1324,12 +1324,17 @@ function App() {
                       <span style={{ color: 'var(--text-dim)' }}>
                         {serverConfig.mode === 'companion' ? 'Home Assistant Feed:' : 'KNX Connection:'}
                       </span>
-                      <span style={{
-                        color: serverConfig.status?.connected ? 'var(--success)' : 'var(--error)',
-                        fontWeight: 600
-                      }}>
-                        {serverConfig.status?.connected ? '● Connected' : '● Disconnected'}
-                      </span>
+                      {/* KNX_CONNECTION_TYPE=NONE: no bus on purpose, not a fault. */}
+                      {serverConfig.status?.bus === 'disabled' ? (
+                        <span style={{ color: 'var(--text-dim)', fontWeight: 600 }}>○ Disabled</span>
+                      ) : (
+                        <span style={{
+                          color: serverConfig.status?.connected ? 'var(--success)' : 'var(--error)',
+                          fontWeight: 600
+                        }}>
+                          {serverConfig.status?.connected ? '● Connected' : '● Disconnected'}
+                        </span>
+                      )}
                     </div>
 
                     {/* Connection Settings */}

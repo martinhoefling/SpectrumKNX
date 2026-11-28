@@ -43,13 +43,14 @@ Key variables:
 - `KNX_PASSWORD`: Password for your ETS project export.
 - `KNX_PROJECT_PATH`: Path to the `.knxproj` file inside the container.
 - `KNX_GATEWAY_IP`: IP of your KNX interface (or `AUTO`). See `DEPLOYMENT.md` for advanced connection settings.
+- `KNX_CONNECTION_TYPE`: `AUTOMATIC` (default), `TUNNELING`, `ROUTING`, … or `NONE` to not connect to the bus at all (no xknx start; status/health report the bus as `disabled`).
 - `APP_IMAGE`: Docker image to use for production stacks.
 - `VITE_BACKEND_URL`: (Frontend only) The URL of the backend API (default: `http://localhost:8765`).
 
 Companion modes (read an external telegram store instead of writing our own):
 - `STORE_MODE`: `standalone` (default), `external-readonly`, or `postgres-readonly`.
   - `external-readonly` reads a sqlite store owned and written by another process (e.g. Home Assistant's KNX integration). Requires a `sqlite+aiosqlite://` `DATABASE_URL`; the KNX daemon is not started, and purge/optimize are disabled.
-  - `postgres-readonly` reads a shared PostgreSQL database owned and written by another process. Requires a `postgresql+asyncpg://` `DATABASE_URL` pointing at that database. Unlike `external-readonly`, our own KNX daemon still starts and connects to the bus (for outbound writes via the API/MCP tools) — it just never writes telegrams itself, since the writer already does. Live updates come from PostgreSQL `LISTEN`/`NOTIFY` (requires `knx-telegram-store>=0.12`), not `LIVE_SOURCE`/polling.
+  - `postgres-readonly` reads a shared PostgreSQL database owned and written by another process. Requires a `postgresql+asyncpg://` `DATABASE_URL` pointing at that database. Unlike `external-readonly`, our own KNX daemon still starts and connects to the bus (for outbound writes via the API/MCP tools) — it just never writes telegrams itself, since the writer already does. Set `KNX_CONNECTION_TYPE=NONE` for a pure viewer without any bus connection. Live updates come from PostgreSQL `LISTEN`/`NOTIFY` (requires `knx-telegram-store>=0.12`), not `LIVE_SOURCE`/polling.
 - `LIVE_SOURCE`: Live-feed source in `external-readonly` mode: `ha_websocket` (default — subscribe to HA's `knx/subscribe_telegrams`), `poll` (interval-poll the store; no HA required) or `none`. Not used by `postgres-readonly`, which always uses `LISTEN`/`NOTIFY`.
 - `HA_WS_URL`: Home Assistant websocket URL (default `ws://supervisor/core/websocket`; for local dev e.g. `ws://localhost:8123/api/websocket`).
 - `HA_TOKEN` / `SUPERVISOR_TOKEN`: Access token for the HA websocket (a long-lived token in dev; the Supervisor injects `SUPERVISOR_TOKEN` in the add-on). Without a token, `ha_websocket` falls back to polling.

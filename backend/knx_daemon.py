@@ -30,6 +30,24 @@ logger.setLevel(getattr(logging, log_level_str, logging.INFO))
 # connection. It is on by default; set KNX_ALLOW_WRITE=false to forbid it.
 ALLOW_WRITE = os.getenv("KNX_ALLOW_WRITE", "true").lower() == "true"
 
+
+def bus_disabled() -> bool:
+    """Whether the bus connection is switched off (KNX_CONNECTION_TYPE=NONE).
+
+    For a pure viewer that has no network path to the bus, e.g. a
+    postgres-readonly install in a DMZ: no xknx start, no gateway discovery,
+    no retry loop. xknx's ConnectionType has no such value, so
+    _build_connection_config() refuses it instead of looking it up."""
+    return os.getenv("KNX_CONNECTION_TYPE", "").strip().upper() == "NONE"
+
+
+def bus_state() -> str:
+    """The bus connection as reported to clients: connected, disconnected or disabled."""
+    if bus_disabled():
+        return "disabled"
+    return "connected" if is_connected() else "disconnected"
+
+
 xknx_instance: XKNX | None = None
 global_knx_project: Any | None = None
 project_name_map: dict[str, dict[str, str | None]] = {"ga": {}, "ia": {}}
@@ -288,6 +306,9 @@ async def _start_with_retry():
 async def _reconnect_knx():
     """Reconnect to KNX bus with rebuilt configuration (e.g. after knxkeys change)."""
     global xknx_instance, _connect_task
+    if bus_disabled():
+        logger.info("KNX bus connection disabled (KNX_CONNECTION_TYPE=NONE) - not reconnecting")
+        return
     if _connect_task and not _connect_task.done():
         _connect_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -310,17 +331,22 @@ async def _watch_files():
     if not ets_project_file and not os.getenv("KNX_PASSWORD"):
         ets_project_file = "/project/knx_project.knxproj"
 
-    knxkeys_file, _ = _resolve_knxkeys_path()
-    if not knxkeys_file:
-        knxkeys_file = DEFAULT_KNXKEYS_FILE  # Watch the default path even if it doesn't exist yet
+    # Keys only matter for a bus connection; without one there is nothing to
+    # reconnect when they change.
+    knxkeys_file: str | None = None
+    if not bus_disabled():
+        knxkeys_file, _ = _resolve_knxkeys_path()
+        if not knxkeys_file:
+            knxkeys_file = DEFAULT_KNXKEYS_FILE  # Watch the default path even if it doesn't exist yet
 
     proj_mtime = os.path.getmtime(ets_project_file) if ets_project_file and os.path.exists(ets_project_file) else 0
-    keys_mtime = os.path.getmtime(knxkeys_file) if os.path.exists(knxkeys_file) else 0
+    keys_mtime = os.path.getmtime(knxkeys_file) if knxkeys_file and os.path.exists(knxkeys_file) else 0
 
     watched = []
     if ets_project_file:
         watched.append(ets_project_file)
-    watched.append(knxkeys_file)
+    if knxkeys_file:
+        watched.append(knxkeys_file)
     logger.info(f"Starting file watcher for {watched} (interval: 60s)")
 
     while True:
@@ -335,7 +361,7 @@ async def _watch_files():
                     proj_mtime = current_mtime
 
             # Check knxkeys file
-            if os.path.exists(knxkeys_file):
+            if knxkeys_file and os.path.exists(knxkeys_file):
                 current_mtime = os.path.getmtime(knxkeys_file)
                 if current_mtime > keys_mtime:
                     logger.info(f"Detected change in {knxkeys_file}, reconnecting with new credentials...")
@@ -504,6 +530,10 @@ def _build_secure_config() -> SecureConfig | None:
 
 def _build_connection_config() -> ConnectionConfig:
     """Build ConnectionConfig from environment variables with backward compatibility."""
+    if bus_disabled():
+        # Never fall through to the enum lookup below, which would turn the
+        # unknown value into AUTOMATIC (= multicast gateway discovery).
+        raise RuntimeError("KNX_CONNECTION_TYPE=NONE: the bus connection is disabled")
     conn_type_str = os.getenv("KNX_CONNECTION_TYPE")
     knx_ip = os.getenv("KNX_GATEWAY_IP", "AUTO")
     knx_port = int(os.getenv("KNX_GATEWAY_PORT", 3671))
@@ -567,7 +597,7 @@ def write_enabled() -> bool:
     forbidden via KNX_ALLOW_WRITE=false. Independent of whether the telegram
     store itself is read-only — see database.STORE_MODE.
     """
-    return ALLOW_WRITE and is_connected()
+    return ALLOW_WRITE and not bus_disabled() and is_connected()
 
 
 # Bit width and signedness for a bare DPT main ("2"), which xknx cannot transcode.
@@ -833,41 +863,56 @@ def get_server_config() -> dict:
             },
         }
 
-    config = {
-        "mode": "postgres-companion" if STORE_MODE == "postgres-readonly" else "standalone",
-        "connection": {
-            "type": os.getenv("KNX_CONNECTION_TYPE", "AUTOMATIC"),
-            "gateway_ip": os.getenv("KNX_GATEWAY_IP", "AUTO"),
-            "gateway_port": int(os.getenv("KNX_GATEWAY_PORT", 3671)),
-            "local_ip": os.getenv("KNX_LOCAL_IP"),
-            "individual_address": os.getenv("KNX_INDIVIDUAL_ADDRESS"),
-            "route_back": os.getenv("KNX_ROUTE_BACK", "false").lower() == "true",
-            "multicast_group": os.getenv("KNX_MULTICAST_GROUP", "224.0.23.12"),
-            "multicast_port": int(os.getenv("KNX_MULTICAST_PORT", 3671)),
-        },
-        "security": {
-            "knxkeys_file": knxkeys_file,
-            "knxkeys_password": mask(os.getenv("KNX_KNXKEYS_PASSWORD")),
-            "user_id": os.getenv("KNX_SECURE_USER_ID"),
-            "user_password": mask(os.getenv("KNX_SECURE_USER_PASSWORD")),
-            "device_password": mask(os.getenv("KNX_SECURE_DEVICE_PASSWORD")),
-            "backbone_key": mask(os.getenv("KNX_SECURE_BACKBONE_KEY")),
-            "latency_ms": os.getenv("KNX_SECURE_LATENCY_MS"),
-        },
-        "files": {
-            **_project_file_info(ets_project_file),
-            "knxkeys_file": knxkeys_file,
-            "knxkeys_found": knxkeys_file is not None and os.path.exists(knxkeys_file),
-        },
-        "status": {
-            "connected": is_connected(),
-            "write_enabled": write_enabled(),
-        },
-    }
+    mode = "postgres-companion" if STORE_MODE == "postgres-readonly" else "standalone"
+    config: dict[str, Any]
+    if bus_disabled():
+        # No bus connection on purpose (KNX_CONNECTION_TYPE=NONE): report it
+        # as disabled rather than as a "Disconnected" fault, and drop the
+        # gateway/security settings that don't apply.
+        config = {
+            "mode": mode,
+            "connection": {"type": "NONE"},
+            "security": {},
+            "files": _project_file_info(ets_project_file),
+            "status": {"connected": False, "bus": "disabled", "write_enabled": False},
+        }
+    else:
+        config = {
+            "mode": mode,
+            "connection": {
+                "type": os.getenv("KNX_CONNECTION_TYPE", "AUTOMATIC"),
+                "gateway_ip": os.getenv("KNX_GATEWAY_IP", "AUTO"),
+                "gateway_port": int(os.getenv("KNX_GATEWAY_PORT", 3671)),
+                "local_ip": os.getenv("KNX_LOCAL_IP"),
+                "individual_address": os.getenv("KNX_INDIVIDUAL_ADDRESS"),
+                "route_back": os.getenv("KNX_ROUTE_BACK", "false").lower() == "true",
+                "multicast_group": os.getenv("KNX_MULTICAST_GROUP", "224.0.23.12"),
+                "multicast_port": int(os.getenv("KNX_MULTICAST_PORT", 3671)),
+            },
+            "security": {
+                "knxkeys_file": knxkeys_file,
+                "knxkeys_password": mask(os.getenv("KNX_KNXKEYS_PASSWORD")),
+                "user_id": os.getenv("KNX_SECURE_USER_ID"),
+                "user_password": mask(os.getenv("KNX_SECURE_USER_PASSWORD")),
+                "device_password": mask(os.getenv("KNX_SECURE_DEVICE_PASSWORD")),
+                "backbone_key": mask(os.getenv("KNX_SECURE_BACKBONE_KEY")),
+                "latency_ms": os.getenv("KNX_SECURE_LATENCY_MS"),
+            },
+            "files": {
+                **_project_file_info(ets_project_file),
+                "knxkeys_file": knxkeys_file,
+                "knxkeys_found": knxkeys_file is not None and os.path.exists(knxkeys_file),
+            },
+            "status": {
+                "connected": is_connected(),
+                "bus": bus_state(),
+                "write_enabled": write_enabled(),
+            },
+        }
     if STORE_MODE == "postgres-readonly":
-        # The bus connection above is ours (for writes); the telegram store
-        # itself is a shared, read-only database another process owns and
-        # writes to, fed to the live view via LISTEN/NOTIFY.
+        # The telegram store is a shared, read-only database another process
+        # owns and writes to, fed to the live view via LISTEN/NOTIFY — with or
+        # without a bus connection of our own (that one is only for writes).
         import pg_listen_bridge
 
         config["status"]["telegram_store"] = "shared-postgres-readonly"
@@ -904,10 +949,18 @@ async def knx_startup():
     else:
         store.start()
 
+    if bus_disabled():
+        # An XKNX instance that is never started: it opens no sockets, but
+        # _load_project_data() fills its GA→DPT map, which the telegram import
+        # uses to decode values.
+        xknx_instance = XKNX()
     await _load_project_data()
 
-    xknx_instance = _create_xknx_instance()
-    _connect_task = asyncio.create_task(_start_with_retry())
+    if bus_disabled():
+        logger.info("KNX bus connection disabled (KNX_CONNECTION_TYPE=NONE) - read-only viewer")
+    else:
+        xknx_instance = _create_xknx_instance()
+        _connect_task = asyncio.create_task(_start_with_retry())
     # Start background file watcher (project + knxkeys) even while disconnected
     _watch_task = asyncio.create_task(_watch_files())
 
@@ -921,7 +974,7 @@ async def knx_shutdown():
                 await task
     _connect_task = None
     _watch_task = None
-    if xknx_instance:
+    if xknx_instance and not bus_disabled():  # a never-started instance has nothing to stop
         logger.info("Stopping KNX Daemon...")
         _connection_log.reset()  # a deliberate stop is not an outage
         await xknx_instance.stop()

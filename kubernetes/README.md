@@ -47,5 +47,12 @@ This directory contains templates for deploying Spectrum KNX on Kubernetes.
 
 `spectrumknx-sts.yaml` comes configured with `livenessProbe` (`/health/liveness`) and `readinessProbe` (`/health/readiness`):
 - **Liveness** (`/health/liveness`): verifies process health and database reachability.
-- **Readiness** (`/health/readiness`): verifies database reachability and active KNX bus connection status before routing traffic to the pod.
+- **Readiness** (`/health/readiness`): verifies database reachability and active KNX bus connection status before routing traffic to the pod. With `KNX_CONNECTION_TYPE=NONE` the bus is reported as `disabled` and does not fail readiness.
+
+## Read-only viewer without bus access
+
+To run Spectrum KNX as a viewer of a database Home Assistant writes, in a cluster with no
+network path to the KNX bus, set `STORE_MODE=postgres-readonly` and `KNX_CONNECTION_TYPE=NONE`
+(and drop `KNX_GATEWAY_IP`). No bus connection is attempted; live updates come from
+PostgreSQL `LISTEN`/`NOTIFY`. See [DEPLOYMENT.md, section 3.1](../DEPLOYMENT.md#31-read-only-viewer-without-a-bus-connection).
 
