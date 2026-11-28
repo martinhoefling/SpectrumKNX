@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 from datetime import UTC
 
 from knx_telegram_store import StoredTelegram
@@ -89,6 +90,27 @@ CSV_COLUMNS: list[tuple[str, str]] = [
 
 CSV_DELIMITERS = {"comma": ",", "semicolon": ";"}
 
+# Columns holding a number that a spreadsheet should read as one.
+_CSV_NUMBER_COLUMNS = {"value_formatted", "value_numeric"}
+# A leading decimal, alone or followed by a unit: "22.2", "22.2 °C".
+_DECIMAL = re.compile(r"^(-?\d+)\.(\d+)(?=\s|$)")
+
+
+def _decimal_comma(value: object) -> object:
+    """A decimal number written with a comma, for ';'-separated CSV (#537).
+
+    ';' is what locales with a decimal comma use, e.g. German Excel, which
+    reads "22.2" as a date. Only a leading decimal, alone or followed by a
+    unit ("22.2 °C"), is converted; text such as "red 1, green 2" is left
+    alone."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, float):
+        value = repr(value)
+    if isinstance(value, str):
+        return _DECIMAL.sub(r"\1,\2", value, count=1)
+    return value
+
 
 def _csv_cell(row: dict, key: str) -> object:
     if key == "dpt":
@@ -110,9 +132,15 @@ def csv_header(delimiter: str = ",") -> str:
 
 
 def csv_rows(rows: list[dict], delimiter: str = ",") -> str:
-    """CSV lines for API telegram dicts, without a header."""
+    """CSV lines for API telegram dicts, without a header.
+
+    With ';' decimals are written with a comma (#537)."""
     buf = io.StringIO()
     writer = csv.writer(buf, delimiter=delimiter)
+    comma = delimiter == ";"
     for row in rows:
-        writer.writerow(_csv_cell(row, key) for key, _ in CSV_COLUMNS)
+        writer.writerow(
+            _decimal_comma(cell) if comma and key in _CSV_NUMBER_COLUMNS else cell
+            for key, cell in ((key, _csv_cell(row, key)) for key, _ in CSV_COLUMNS)
+        )
     return buf.getvalue()

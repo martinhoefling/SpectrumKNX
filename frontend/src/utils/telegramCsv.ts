@@ -28,10 +28,32 @@ function csvCell(value: string | number | null | undefined, delimiter: CsvDelimi
   return s.includes(delimiter) || /["\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
+/** Columns holding a number that a spreadsheet should read as one. */
+const NUMBER_COLUMNS = new Set(['value', 'value_numeric']);
+/** A leading decimal, alone or followed by a unit: "22.2", "22.2 °C". */
+const DECIMAL = /^(-?\d+)\.(\d+)(?=\s|$)/;
+
+/**
+ * A decimal number written with a comma, for ';'-separated CSV (#537): ';' is
+ * what locales with a decimal comma use, e.g. German Excel, which reads "22.2"
+ * as a date. Only a leading decimal, alone or followed by a unit ("22.2 °C"),
+ * is converted; other text such as "red 1, green 2" is left alone.
+ * Mirrors `telegram_export._decimal_comma` in the backend.
+ */
+function decimalComma(value: string | number | null | undefined): string | number | null | undefined {
+  const s = typeof value === 'number' ? String(value) : value;
+  return typeof s === 'string' && DECIMAL.test(s) ? s.replace(DECIMAL, '$1,$2') : value;
+}
+
 /** CSV text (header + one line per telegram, CRLF line ends like Python's csv module). */
 export function telegramsToCsv(telegrams: Telegram[], delimiter: CsvDelimiter = ','): string {
   const lines = [COLUMNS.map(([label]) => label).join(delimiter)];
-  for (const t of telegrams) lines.push(COLUMNS.map(([, get]) => csvCell(get(t), delimiter)).join(delimiter));
+  for (const t of telegrams) {
+    lines.push(COLUMNS.map(([label, get]) => {
+      const value = get(t);
+      return csvCell(delimiter === ';' && NUMBER_COLUMNS.has(label) ? decimalComma(value) : value, delimiter);
+    }).join(delimiter));
+  }
   return lines.join('\r\n') + '\r\n';
 }
 
