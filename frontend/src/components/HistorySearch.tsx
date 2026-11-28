@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { saveDeltaContextPref } from '../utils/deltaContextPref';
-import { TelegramTable, type SortConfig, type SortKey } from './TelegramTable';
+import { TelegramTable, type ListGotoRequest, type SortConfig, type SortKey } from './TelegramTable';
 import { readSortConfigPref, writeSortConfigPref, toggleSortLevel, sortTelegrams } from '../utils/sortConfig';
 import { expandWithDeltaContext } from '../utils/deltaContextExpansion';
 import { activeQuickFilter, type QuickPatterns } from '../utils/quickFilter';
@@ -33,6 +33,8 @@ export type LoaderTimeRange = {
   relUnit: 'seconds' | 'minutes' | 'hours' | 'days';
   startTime: string;
   endTime: string;
+  /** Time point of the "time point ± offset" load (#566), datetime-local with seconds. */
+  pointTime?: string;
 };
 
 interface HistorySearchProps {
@@ -155,7 +157,17 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
   );
   const filtering = hasActiveFilters(effectiveFilters);
 
-  const handleLoad = (loaded: Telegram[], meta?: { total_count: number; limit_reached: boolean }, range?: LoadedRange) => {
+  const [gotoRequest, setGotoRequest] = useState<ListGotoRequest | null>(null);
+  const gotoSeq = useRef(0);
+
+  const handleLoad = (
+    loaded: Telegram[], meta?: { total_count: number; limit_reached: boolean }, range?: LoadedRange, focusMs?: number,
+  ) => {
+    // A time-point load centers the list on that time once the rows are in (#566).
+    if (focusMs != null) {
+      gotoSeq.current += 1;
+      setGotoRequest({ id: gotoSeq.current, timeMs: focusMs });
+    }
     setTelegrams(prev => {
       const existingTs = new Set(prev.map(t => t.timestamp));
       const newUnique = loaded.filter(t => !existingTs.has(t.timestamp));
@@ -376,6 +388,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
             </div>
           ) : (
             <TelegramTable
+              gotoRequest={gotoRequest}
               telegrams={filteredSortedTelegrams}
               visibleColumns={visibleColumns}
               sortConfig={sortConfig}

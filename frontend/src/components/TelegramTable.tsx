@@ -165,7 +165,10 @@ interface TelegramTableProps {
 
 export interface ListGotoRequest {
   id: number;
-  telegram: Telegram;
+  /** The telegram to center and mark. */
+  telegram?: Telegram;
+  /** Without a telegram: center the row nearest this time (#566). */
+  timeMs?: number;
 }
 
 type ColId = 'time' | 'delta' | 'source' | 'target' | 'type' | 'dpt' | 'value';
@@ -2040,6 +2043,10 @@ export const TelegramTable: React.FC<TelegramTableProps> = ({
     if (!gotoRequest || appliedGotoId.current === gotoRequest.id) return;
     if (telegramRows.length === 0) return;
     appliedGotoId.current = gotoRequest.id;
+    if (!gotoRequest.telegram) {
+      if (gotoRequest.timeMs != null) gotoTime(gotoRequest.timeMs);
+      return;
+    }
     const key = anchorKey(gotoRequest.telegram);
     const idx = telegramRows.findIndex(t => anchorKey(t) === key);
     if (idx !== -1) {

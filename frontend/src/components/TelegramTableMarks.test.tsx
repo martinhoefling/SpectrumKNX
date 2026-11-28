@@ -216,3 +216,16 @@ test('a goto request does not mark a telegram the current list has filtered out'
   // The list still moves to that time (nearest visible row) and stops following.
   expect(onListFollowChange).toHaveBeenCalledWith(false);
 });
+
+test('a goto request with only a time moves to that time without marking (#566)', () => {
+  const onMarkedKeysChange = vi.fn();
+  const onListFollowChange = vi.fn();
+  renderTable({
+    listFollow: true,
+    onMarkedKeysChange,
+    onListFollowChange,
+    gotoRequest: { id: 1, timeMs: Date.parse('2024-01-01T10:00:02.400Z') },
+  });
+  expect(onMarkedKeysChange).not.toHaveBeenCalled();
+  expect(onListFollowChange).toHaveBeenCalledWith(false);
+});

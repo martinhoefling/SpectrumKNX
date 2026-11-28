@@ -1,13 +1,15 @@
 import React, { useState, useCallback } from 'react';
-import { X, Clock, Database, AlertCircle, CheckCircle2, Calendar, Search } from 'lucide-react';
+import { X, Clock, Database, AlertCircle, CheckCircle2, Calendar, Search, Crosshair } from 'lucide-react';
 import type { Telegram } from '../hooks/useWebSocket';
 import type { ActiveFilters } from '../types/filters';
 import type { LoaderTimeRange } from './HistorySearch';
 import { loadHistoryTelegrams, type HistoryMetadata, type LoadedRange } from '../utils/historyLoad';
+import { loadPointOffsets, pointRange, savePointOffsets, type OffsetUnit, type PointOffsets } from '../utils/historyPoint';
 
 interface HistoryLoaderProps {
   onClose: () => void;
-  onLoad?: (telegrams: Telegram[], metadata?: HistoryMetadata, range?: LoadedRange) => void;
+  /** `focusMs`: a time-point load (#566) asks the list to center on that time. */
+  onLoad?: (telegrams: Telegram[], metadata?: HistoryMetadata, range?: LoadedRange, focusMs?: number) => void;
   /** Fire-and-forget alternative to onLoad: the modal closes immediately and
    * the caller loads the range in the background (Group Monitor, #222). */
   onAsyncLoad?: (range: LoadedRange) => void;
@@ -44,9 +46,18 @@ export const HistoryLoader: React.FC<HistoryLoaderProps> = ({ onClose, onLoad, o
   const [startTime, setStartTime] = useState(timeRange?.startTime ?? '');
   const [endTime, setEndTime] = useState(timeRange?.endTime ?? '');
 
+  // Time point ± offset (#566, history search only); the offsets are remembered across windows.
+  const [pointTime, setPointTime] = useState(timeRange?.pointTime ?? '');
+  const [offsets, setOffsets] = useState<PointOffsets>(loadPointOffsets);
+  const updateOffsets = (patch: Partial<PointOffsets>) => {
+    const next = { ...offsets, ...patch };
+    setOffsets(next);
+    savePointOffsets(next);
+  };
+
   // Persist state changes back to parent whenever values change
   const persistTimeRange = (patch: Partial<LoaderTimeRange>) => {
-    onTimeRangeChange?.({ relValue, relUnit, startTime, endTime, ...patch });
+    onTimeRangeChange?.({ relValue, relUnit, startTime, endTime, pointTime, ...patch });
   };
 
   // Some browsers allow typing more than 4 digits into the year segment of a
@@ -76,7 +87,7 @@ export const HistoryLoader: React.FC<HistoryLoaderProps> = ({ onClose, onLoad, o
     persistTimeRange({ endTime: clamped });
   };
 
-  const doFetch = useCallback(async (range: LoadedRange) => {
+  const doFetch = useCallback(async (range: LoadedRange, focusMs?: number) => {
     if (onAsyncLoad) {
       // Background mode: hand the range off and close — progress is shown in
       // the caller's status area instead of blocking this modal (#222).
@@ -92,7 +103,7 @@ export const HistoryLoader: React.FC<HistoryLoaderProps> = ({ onClose, onLoad, o
       const { telegrams, metadata } = await loadHistoryTelegrams(range, limit, filters);
       setResultMeta(metadata);
       setStatus('success');
-      onLoad?.(telegrams, metadata, range);
+      onLoad?.(telegrams, metadata, range, focusMs);
       setTimeout(onClose, 1500);
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'An unexpected error occurred';
@@ -111,6 +122,12 @@ export const HistoryLoader: React.FC<HistoryLoaderProps> = ({ onClose, onLoad, o
     if (!relValue || relValue <= 0) { setError('Enter a positive value.'); return; }
     handleLoadRelative(relValue * UNIT_TO_SECONDS[relUnit]);
   }, [relValue, relUnit, handleLoadRelative]);
+
+  const handleLoadPoint = useCallback(() => {
+    const r = pointRange(pointTime, offsets);
+    if (!r) { setError('Enter a time point.'); return; }
+    doFetch({ kind: 'absolute', startTime: r.startTime, endTime: r.endTime }, r.pointMs);
+  }, [pointTime, offsets, doFetch]);
 
   const handleLoadCustomAbsolute = useCallback(() => {
     if (!startTime && !endTime) { setError('Enter at least a start or end time.'); return; }
@@ -206,6 +223,73 @@ export const HistoryLoader: React.FC<HistoryLoaderProps> = ({ onClose, onLoad, o
             Load
           </button>
         </div>
+
+        {/* ── Time point ± offset — History Search only (#566) ── */}
+        {mode === 'search' && (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1.25rem' }}>
+              <div style={{ flex: 1, height: 1, background: 'var(--border-color)' }} />
+              <span className="section-label" style={{ marginBottom: 0 }}><Crosshair size={12} /> Time Point</span>
+              <div style={{ flex: 1, height: 1, background: 'var(--border-color)' }} />
+            </div>
+            <input
+              type="datetime-local"
+              step={1}
+              max="9999-12-31T23:59:59"
+              aria-label="Time point"
+              className="glass-input"
+              style={{ width: '100%', marginBottom: '0.5rem' }}
+              value={pointTime}
+              onChange={e => {
+                const v = clampYear(e.target.value);
+                setPointTime(v);
+                persistTimeRange({ pointTime: v });
+              }}
+            />
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '0.75rem' }}>
+              {(['before', 'after'] as const).map(side => (
+                <div key={side} style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                  <span style={{ fontSize: '0.8rem', color: 'var(--text-dim)', width: '0.8rem' }}>{side === 'before' ? '−' : '+'}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    aria-label={side === 'before' ? 'Before the time point' : 'After the time point'}
+                    className="glass-input"
+                    style={{ width: '4.5rem', flexShrink: 0 }}
+                    value={side === 'before' ? offsets.beforeValue : offsets.afterValue}
+                    onChange={e => {
+                      const v = Math.max(0, Number(e.target.value) || 0);
+                      updateOffsets(side === 'before' ? { beforeValue: v } : { afterValue: v });
+                    }}
+                  />
+                  <select
+                    aria-label={side === 'before' ? 'Unit before' : 'Unit after'}
+                    className="glass-input"
+                    style={{ flex: 1, minWidth: 0 }}
+                    value={side === 'before' ? offsets.beforeUnit : offsets.afterUnit}
+                    onChange={e => {
+                      const u = e.target.value as OffsetUnit;
+                      updateOffsets(side === 'before' ? { beforeUnit: u } : { afterUnit: u });
+                    }}
+                  >
+                    <option value="seconds">Seconds</option>
+                    <option value="minutes">Minutes</option>
+                    <option value="hours">Hours</option>
+                  </select>
+                </div>
+              ))}
+            </div>
+            <button
+              className="search-submit-btn"
+              onClick={handleLoadPoint}
+              disabled={isLoading}
+              title="Load the range around the time point and center the list on it"
+              style={{ width: '100%', marginBottom: '1.25rem' }}
+            >
+              <Crosshair size={16} /> Load Around Time Point
+            </button>
+          </>
+        )}
 
         {/* ── Custom absolute — History Search only ── */}
         {mode === 'search' && (
