@@ -134,7 +134,7 @@ export function bufferPairGraph(telegrams: readonly AssocTelegram[]): PairGraph 
 }
 
 export function unionActiveAddresses(
-  ...lists: (readonly string[] | undefined | null)[]
+  ...lists: (readonly (string | undefined | null)[] | undefined | null)[]
 ): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
