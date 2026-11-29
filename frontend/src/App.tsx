@@ -85,13 +85,15 @@ import { useUpdateCheck } from './hooks/useUpdateCheck';
 import { saveDeltaContextPref, withStoredDeltaContext } from './utils/deltaContextPref';
 import {
   DEFAULT_FILTERS,
-  focusAddressesFromAppliedFilters,
   enabledFilters,
   pruneDisabled,
   countFilterSetsSelections,
   clampQfDeltaToMax,
   countFilterOptions,
   appliedFilterSets,
+  addressesFromSpMatchingTelegrams,
+  buildTelegramMatchContext,
+  matchesAnyFilterSet,
   filterSetsFromFilters,
   addFilterSet,
   emptyActiveFilters,
@@ -516,21 +518,6 @@ function App() {
 
   // ── Filter State ────────────────────────────────────────────────────────────
   const [filterOptions, setFilterOptions] = useState<FilterOptions>(EMPTY_FILTER_OPTIONS);
-  // Visualization plots GAs listed in Focus Targets (Focus checkbox irrelevant):
-  // Target visu toggles, plus GAs addressed by Sources with visu toggle on.
-  const focusTargetsListed = useMemo(
-    () => filterOptions.targets.map(t => t.address).filter((a): a is string => !!a),
-    [filterOptions.targets],
-  );
-  const plottedTargets = useMemo(
-    () => resolvePlottedTargets({
-      focusTargetsListed,
-      visualizedDevices,
-      visualizedGas: selectedVisualizationTargets,
-      telegrams: liveTelegrams,
-    }),
-    [focusTargetsListed, visualizedDevices, selectedVisualizationTargets, liveTelegrams],
-  );
   const [filterSets, setFilterSets] = useState<FilterSet[]>(() => {
     if (initialWorkspace?.filterSets?.length) return initialWorkspace.filterSets;
     // A fresh window starts with the last entered Quick-Filter Δt window (#530).
@@ -559,8 +546,6 @@ function App() {
       ?? emptyActiveFilters();
     return withTimeDelta(base, timeDelta);
   }, [filterSets, activeFilterSetId, timeDelta]);
-  // The Visualization is independent of the main filter (#361): editing the
-  // filter changes only the telegram list, never the plotted target selection.
   const handleFiltersChange = useCallback((newFilters: ActiveFilters | ((prev: ActiveFilters) => ActiveFilters)) => {
     // Every change passes through here, so a removed entry also loses its
     // switched-off marker (#437) and cannot come back switched off later.
@@ -634,6 +619,36 @@ function App() {
 
   // Applied sets for matching (OR): each through enabledFilters, empty dropped.
   const appliedSets = useMemo(() => appliedFilterSets(filterSets), [filterSets]);
+  // Visualization / Last Seen follow the side-panel match set (not QF / Δt).
+  const spFilterActive = filtersEnabled && appliedSets.length > 0;
+  const spMatchedAddresses = useMemo(
+    () => (spFilterActive
+      ? addressesFromSpMatchingTelegrams(liveTelegrams, appliedSets)
+      : null),
+    [spFilterActive, liveTelegrams, appliedSets],
+  );
+  const visuTelegrams = useMemo(() => {
+    if (!spFilterActive) return liveTelegrams;
+    const ctx = buildTelegramMatchContext(liveTelegrams, appliedSets);
+    return liveTelegrams.filter(t => matchesAnyFilterSet(t, appliedSets, ctx));
+  }, [spFilterActive, liveTelegrams, appliedSets]);
+  // Explicit GA toggles + GAs of visualized sources; clipped to SP-matched GAs.
+  const plottedTargets = useMemo(
+    () => resolvePlottedTargets({
+      visualizedDevices,
+      visualizedGas: selectedVisualizationTargets,
+      telegrams: visuTelegrams,
+      allowedGas: spMatchedAddresses?.targets,
+    }),
+    [visualizedDevices, selectedVisualizationTargets, visuTelegrams, spMatchedAddresses],
+  );
+  const lastSeenFilteredAddresses = useMemo(() => {
+    if (!spMatchedAddresses) return lastSeenAddresses;
+    const allowed = new Set(
+      lastSeenMode === 'ga' ? spMatchedAddresses.targets : spMatchedAddresses.sources,
+    );
+    return lastSeenAddresses.filter(address => allowed.has(address));
+  }, [spMatchedAddresses, lastSeenAddresses, lastSeenMode]);
   // SP Time-Delta checkbox stays interactive with a window set; whether the
   // window actually expands rows still needs an applied SP filter (master on).
   const contextPossibleIfFiltersOn = useMemo(
@@ -1111,14 +1126,14 @@ function App() {
   // telegram at or before the click; the list goes to the latest of those.
   const handleChartTimeClick = useCallback((ms: number, chartTargets?: string[]) => {
     const scope = chartTargets?.length ? chartTargets : plottedTargets;
-    const previous = findPreviousVisibleVisualizationTelegrams(liveTelegrams, scope, ms);
+    const previous = findPreviousVisibleVisualizationTelegrams(visuTelegrams, scope, ms);
     if (previous.length === 0) return;
     const time = (t: Telegram) => new Date(t.timestamp).getTime();
     const latest = previous.reduce((best, item) => (time(item.telegram) > time(best.telegram) ? item : best));
     handleListFollowChange(false);
     applyListAnchorKey(anchorKey(latest.telegram));
     setActivePanel('list');
-  }, [liveTelegrams, plottedTargets, handleListFollowChange, applyListAnchorKey]);
+  }, [visuTelegrams, plottedTargets, handleListFollowChange, applyListAnchorKey]);
 
   // Last value in a write row: open the telegram list and center that telegram.
   // Marking happens in the table, and only if the telegram is not filtered out.
@@ -1366,9 +1381,15 @@ function App() {
   const filteredLiveTelegrams = liveView.items;
   // Keys of rows shown only as unfiltered context around a match/flag (#343).
   const contextTelegramKeys = liveView.contextKeys;
-  // One tally for both panes. A pane that opens reads the recount of that same
-  // render, not the figures from before the panes closed.
-  // Focus / unfiltered tallies: full buffer incl. pause backlog.
+  // Focus lists SP+QF matches only — not Δt-context or force-included marks.
+  const focusTelegrams = useMemo(() => {
+    const items = liveView.matchedItems;
+    const ctx = liveView.contextKeys;
+    if (ctx.size === 0) return items;
+    return items.filter(t => !ctx.has(anchorKey(t)));
+  }, [liveView.matchedItems, liveView.contextKeys]);
+  // Filter pane: unfiltered buffer tallies (incl. pause backlog). Focus badges
+  // count the SP+QF-matched `focusTelegrams` inside FocusPanel.
   const optionCountsRaw = useMemo(
     () => (needOptionCounts ? countFilterOptions(ingestedTelegrams) : liveView.counts),
     [needOptionCounts, ingestedTelegrams, liveView.counts],
@@ -1462,16 +1483,6 @@ function App() {
       )}
     </>
   ), [isFocusOpen]);
-
-  // Focus is global: filter-set selections ∪ PA/GA from SP-matched telegrams
-  // in the full buffer incl. pause (ignore QF). Master off → undefined (full
-  // project). FocusPanel may still expand an empty side via KO association.
-  const focusFilterLimits = useMemo(() => {
-    if (!filtersEnabled) return undefined;
-    return focusAddressesFromAppliedFilters(appliedSets, ingestedTelegrams);
-  }, [filtersEnabled, appliedSets, ingestedTelegrams]);
-  const focusFilterSources = focusFilterLimits?.sources;
-  const focusFilterTargets = focusFilterLimits?.targets;
 
   // Stable callbacks for the memoized Focus pane.
   const handleLastSeenGasChange = useCallback((addresses: string[]) => {
@@ -2302,9 +2313,9 @@ function App() {
                     <div style={{ flex: 1, minHeight: 0, minWidth: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
                 {isVisualizerOpen ? (
                   <Visualizer
-                    // The main filter applies to the telegram list only; the
-                    // Visualization Targets list every GA in the buffer (#361).
-                    telegrams={liveTelegrams}
+                    // SP match set only: chart series are GAs that pass the
+                    // side-panel filter (visualize toggles ∩ SP targets).
+                    telegrams={visuTelegrams}
                     selectedTargets={plottedTargets}
                     zoomRange={zoomRange}
                     onZoomRangeChange={setZoomRange}
@@ -2324,7 +2335,7 @@ function App() {
                   <LatestTelegram>{latestTelegram => (
                   <LastSeenOverlay
                     filterOptions={filterOptions}
-                    initialAddresses={lastSeenAddresses}
+                    initialAddresses={lastSeenFilteredAddresses}
                     initialMode={lastSeenMode}
                     writeEnabled={serverConfig?.status?.write_enabled}
                     sendPanelAddresses={sendPanelAddresses}
@@ -2518,8 +2529,7 @@ function App() {
                   onFocusTabChange={setFocusTab}
                   targets={filterOptions.targets}
                   sources={filterOptions.sources}
-                  filterSources={focusFilterSources}
-                  filterTargets={focusFilterTargets}
+                  telegrams={focusTelegrams}
                   focusGas={focusGas}
                   onFocusGasChange={setFocusGas}
                   focusDevices={focusDevices}

@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Clock } from 'lucide-react';
 import { SendToGaPopover } from './SendToGaPopover';
 import { TriCheckbox } from './TriCheckbox';
-import { ChevronSpacer, CHEVRON_SIZE, FilterTreeLabel } from './filterTreeLabel';
+import { anyHasName, ChevronSpacer, CHEVRON_SIZE, FilterTreeLabel } from './filterTreeLabel';
 import { keyColCh } from '../utils/keyColCh';
 import type { Telegram } from '../hooks/useWebSocket';
 import {
@@ -55,6 +55,7 @@ interface LeafRowProps {
   actions?: React.ReactNode;
   /** Keep the action strip visible without hover (a toggle is on, or a colour is set). */
   pinActions?: boolean;
+  reserveNameLine?: boolean;
 }
 
 const LEAF_ICON_SLOT = '1.625rem';
@@ -73,17 +74,46 @@ const BranchRow: React.FC<{
   actions?: React.ReactNode;
   pinActions?: boolean;
   groupTotal?: number;
+  /** Association address branch: PA/GA stack instead of a grouping title. */
+  branchOption?: NestedFilterNode['branchOption'];
+  branchRole?: NestedFilterNode['branchRole'];
+  reserveNameLine?: boolean;
+  writeEnabled?: boolean;
+  onGotoTelegram?: (telegram: Telegram) => void;
+  panelMatched?: boolean;
+  jobActive?: boolean;
 }> = ({
   open, onToggleOpen, checkState, label, sublabel, keyColCh: colCh, addrRole, observed,
   onCheck, actions, pinActions = false, groupTotal,
+  branchOption, branchRole, reserveNameLine = true,
+  writeEnabled, onGotoTelegram, panelMatched = false, jobActive = false,
 }) => {
   const [hovered, setHovered] = useState(false);
   const showActions = pinActions || hovered;
+  const isAddress = !!branchOption?.address;
+  const isGA = isAddress && branchRole === 'target';
+  const stackRole = isAddress ? (isGA ? 'target' : 'source') : addrRole;
+  const actionStrip = actions ? (
+    <span
+      data-filter-branch-actions=""
+      onClick={e => e.stopPropagation()}
+      style={{
+        display: 'inline-flex', alignItems: 'center', flexShrink: 0,
+        opacity: showActions ? 1 : 0,
+        transition: 'opacity 0.15s',
+        pointerEvents: showActions ? 'auto' : 'none',
+      }}
+    >
+      {actions}
+    </span>
+  ) : null;
   return (
     <div
       data-filter-branch=""
+      data-assoc-address={isAddress ? branchOption.address : undefined}
+      title={isAddress ? leafFrameTitle(isGA, branchOption.sending, observed) : undefined}
       style={{
-        display: 'flex', alignItems: 'center', gap: '0.4rem',
+        display: 'flex', alignItems: isAddress ? 'flex-start' : 'center', gap: '0.4rem',
         padding: '0.3rem 0.25rem', borderRadius: '5px', cursor: 'pointer',
         userSelect: 'none',
       }}
@@ -92,39 +122,47 @@ const BranchRow: React.FC<{
     >
       <div
         onClick={onToggleOpen}
-        style={{ color: 'var(--text-dim)', flexShrink: 0, display: 'flex' }}
+        style={{
+          color: 'var(--text-dim)', flexShrink: 0, display: 'flex',
+          ...(isAddress ? { height: LEAF_ICON_SLOT, alignItems: 'center' } : null),
+        }}
       >
         {open ? <ChevronDown size={CHEVRON_SIZE} /> : <ChevronRight size={CHEVRON_SIZE} />}
       </div>
-      <TriCheckbox
-        state={checkState}
-        label={label}
-        onChange={onCheck}
-      />
+      <div style={isAddress ? { height: LEAF_ICON_SLOT, display: 'flex', alignItems: 'center', flexShrink: 0 } : undefined}>
+        <TriCheckbox
+          state={checkState}
+          label={label}
+          onChange={onCheck}
+        />
+      </div>
       <div style={{ flex: 1, minWidth: 0, overflow: 'hidden' }} onClick={onToggleOpen}>
         <FilterTreeLabel
           keyText={label}
           descText={sublabel}
           keyColCh={colCh}
-          variant="group"
-          addrRole={addrRole}
+          variant={isAddress ? 'leaf' : 'group'}
+          addrRole={stackRole}
           observed={observed}
+          sending={isAddress ? !!branchOption.sending : undefined}
+          reserveNameLine={isAddress ? reserveNameLine : undefined}
+          afterAddress={writeEnabled && isGA ? (
+            <div onClick={e => e.stopPropagation()}>
+              <SendToGaPopover
+                address={branchOption.address!}
+                name={branchOption.name}
+                dptMain={branchOption.main}
+                dptSub={branchOption.sub}
+                panelMatched={panelMatched}
+                jobActive={jobActive}
+                onGotoTelegram={onGotoTelegram}
+              />
+            </div>
+          ) : undefined}
+          actions={isAddress ? actionStrip : undefined}
         />
       </div>
-      {actions ? (
-        <span
-          data-filter-branch-actions=""
-          onClick={e => e.stopPropagation()}
-          style={{
-            display: 'inline-flex', alignItems: 'center', flexShrink: 0,
-            opacity: showActions ? 1 : 0,
-            transition: 'opacity 0.15s',
-            pointerEvents: showActions ? 'auto' : 'none',
-          }}
-        >
-          {actions}
-        </span>
-      ) : null}
+      {!isAddress ? actionStrip : null}
       {groupTotal !== undefined && (
         <BadgeColumn>
           <FilterCountBadge y={groupTotal} />
@@ -148,7 +186,7 @@ function leafFrameTitle(isGA: boolean | undefined, sending?: boolean, observed?:
 const LeafRow: React.FC<LeafRowProps> = ({
   address, name, keyColCh: colCh, dptMain, dptSub, checked, count,
   sending, observed, onToggle, onInvertOthers, onLastSeen, isGA, writeEnabled, onGotoTelegram,
-  panelMatched = false, jobActive = false, actions, pinActions = false,
+  panelMatched = false, jobActive = false, actions, pinActions = false, reserveNameLine = true,
 }) => {
   const [hovered, setHovered] = useState(false);
   // Selected leaves, and leaves with a toggle or colour, keep icons visible without hover.
@@ -190,6 +228,7 @@ const LeafRow: React.FC<LeafRowProps> = ({
         keyColCh={colCh}
         variant="leaf"
         addrRole={isGA ? 'target' : 'source'}
+        reserveNameLine={reserveNameLine}
         sending={sending}
         observed={observed}
         afterAddress={writeEnabled && isGA ? (
@@ -351,6 +390,15 @@ function collectTreeKeysByTier(nodes: NestedFilterNode[]): { groups: string[]; l
   return { groups, leaves };
 }
 
+function nestedLeavesHaveNames(nodes: NestedFilterNode[]): boolean {
+  for (const node of nodes) {
+    if ((node.branchOption?.name ?? '').trim()) return true;
+    if (anyHasName(node.leaves ?? [])) return true;
+    if (nestedLeavesHaveNames(node.children ?? [])) return true;
+  }
+  return false;
+}
+
 interface FilterNestedTreeProps {
   nodes: NestedFilterNode[];
   selected: string[];
@@ -385,6 +433,7 @@ export const FilterNestedTree: React.FC<FilterNestedTreeProps> = ({
   leafExtras, branchExtras, hideGroupSublabel = false,
   emptyLabel = 'Nothing to show',
 }) => {
+  const reserveNameLine = useMemo(() => nestedLeavesHaveNames(nodes), [nodes]);
   const q = searchQuery.toLowerCase();
   const [openMap, setOpenMap] = useState<Record<string, boolean>>(() => storedOpen(treeId));
   const allCollapsed = openMap[TREE_ALL_COLLAPSED] === true;
@@ -492,14 +541,23 @@ export const FilterNestedTree: React.FC<FilterNestedTreeProps> = ({
           onToggleOpen={onToggleOpen}
           checkState={state}
           label={node.label}
-          sublabel={hideGroupSublabel ? undefined : node.sublabel}
+          sublabel={node.branchOption
+            ? (node.branchOption.name || undefined)
+            : (hideGroupSublabel ? undefined : node.sublabel)}
           keyColCh={groupKeyCol}
-          addrRole={node.observedRole === 'target' ? 'target' : 'source'}
+          addrRole={node.branchRole ?? (node.observedRole === 'target' ? 'target' : 'source')}
           observed={!!node.observed}
           onCheck={target => onToggle(applyLeafSet(selected, allLeaves, target))}
           actions={branchExtra?.actions}
           pinActions={pinBranch}
           groupTotal={groupTotal}
+          branchOption={node.branchOption}
+          branchRole={node.branchRole}
+          reserveNameLine={reserveNameLine}
+          writeEnabled={writeEnabled}
+          onGotoTelegram={onGotoTelegram}
+          panelMatched={!!(node.branchOption?.address && sendPanelAddresses?.has(node.branchOption.address))}
+          jobActive={!!(node.branchOption?.address && activeSendJobAddresses?.has(node.branchOption.address))}
         />
         {open && (
           <div style={{ paddingLeft: '1.25rem' }}>
@@ -532,6 +590,7 @@ export const FilterNestedTree: React.FC<FilterNestedTreeProps> = ({
                 jobActive={!!activeSendJobAddresses?.has(leaf.address!)}
                 actions={extra?.actions}
                 pinActions={extra?.pin}
+                reserveNameLine={reserveNameLine}
               />
             );
             })}

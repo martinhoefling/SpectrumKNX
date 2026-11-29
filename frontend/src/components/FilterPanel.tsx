@@ -42,6 +42,7 @@ import {
 import type { Tristate } from '../utils/tristate';
 import { compareKnxAddress } from '../utils/knxAddress';
 import { panePropsEqual } from '../utils/paneMemo';
+import { anyHasName } from './filterTreeLabel';
 import { KnxAddressTree } from './KnxAddressTree';
 import { FilterNestedTree, nestedSearchHidesLeaves } from './FilterNestedTree';
 import { DptTypeTree } from './DptTypeTree';
@@ -71,6 +72,10 @@ import {
   type TargetDestinationOfSubView,
 } from '../utils/filterPanelUi';
 import { apiUrl } from '../utils/basePath';
+import {
+  mergeFocusEntries,
+  unionActiveAddresses,
+} from '../utils/focusBufferAssociation';
 import {
   buildAddressGroupAssociationTree,
   buildDeviceToGasMap,
@@ -231,8 +236,8 @@ interface FilterPanelProps {
    */
   counts?: FilterCounts;
   /**
-   * Live buffer used to supplement Association views: device→GA / GA→device
-   * pairs observed on the bus, merged with project KO links.
+   * Live buffer: Devices/Groups list buffer PAs/GAs, and Association
+   * device→GA / GA→device pairs (merged with project KO links when loaded).
    */
   telegrams?: readonly FilterableTelegram[];
   onQuickLastSeen?: (address: string, mode: 'ga' | 'pa') => void;
@@ -966,11 +971,17 @@ interface OptionRowProps {
   muted?: boolean;
   /** Colour swatch of the entry (#509); a click moves on to the next colour. */
   swatch?: { color: string | null; onClick: () => void };
+  /**
+   * Source/Target: keep an empty name line so leaves share one height.
+   * Off when the list has no ETS names (no project).
+   */
+  reserveNameLine?: boolean;
 }
 
 export const OptionRow: React.FC<OptionRowProps> = ({
   label, sublabel, leafRole, labelContent, checked, checkState, indentPx = 0,
   count, onToggle, onRemove, afterAddress, actions, muted, swatch, pinActions = false,
+  reserveNameLine = false,
 }) => {
   const [hovered, setHovered] = useState(false);
   // Selected (or coloured / toggled) leaves keep icons visible without hover — Focus parity.
@@ -1013,13 +1024,15 @@ export const OptionRow: React.FC<OptionRowProps> = ({
       </div>
     )
   );
-  const showSub = leafRole != null || sublabel !== undefined;
+  const subTitle = (sublabel ?? '').trim();
+  const showSub = leafRole === 'source' || leafRole === 'target'
+    ? Boolean(subTitle) || reserveNameLine
+    : leafRole != null || sublabel !== undefined;
   const subClass = leafRole === 'source' || leafRole === 'target'
     ? ttAddrSubtitleClass(leafRole)
     : leafRole === 'dpt'
       ? ttDptSubtitleClass()
       : undefined;
-  const subTitle = (sublabel ?? '').trim();
 
   return (
     <div
@@ -1142,6 +1155,22 @@ export const OptionRow: React.FC<OptionRowProps> = ({
     </div>
   );
 };
+
+function uniqueTelegramAddresses(
+  telegrams: readonly { source_address?: string; target_address?: string }[] | undefined,
+  field: 'source_address' | 'target_address',
+): string[] {
+  if (!telegrams?.length) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const t of telegrams) {
+    const a = t[field];
+    if (!a || seen.has(a)) continue;
+    seen.add(a);
+    out.push(a);
+  }
+  return out;
+}
 
 const TreeViewSwitch = <T extends string>({
   value, options, onChange,
@@ -1444,6 +1473,17 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
   // Source/target/DPT options come from the ETS project. Without one, those
   // filters are empty and searching them turns up nothing — surface why.
   const showNoProjectNotice = projectLoaded === false;
+  const noProject = projectLoaded === false;
+  // Project-only trees (lines/locations/trades, hierarchy/functions, assoc
+  // sub-views) stay hidden; Association is Groups / Devices only.
+  const sourceViewShown: SourceTreeView = noProject
+    ? (sourceView === 'target-of' ? 'target-of' : 'flat')
+    : sourceView;
+  const targetViewShown: TargetTreeView = noProject
+    ? (targetView === 'destination-of' ? 'destination-of' : 'flat')
+    : targetView;
+  const sourceTargetOfSubViewShown: SourceTargetOfSubView = noProject ? 'flat' : sourceTargetOfSubView;
+  const targetDestinationOfSubViewShown: TargetDestinationOfSubView = noProject ? 'flat' : targetDestinationOfSubView;
 
   useEffect(() => {
     if (projectLoaded !== true) return;
@@ -1471,17 +1511,28 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
   const targetQ = targetChrome.search.toLowerCase();
   const dptQ = dptChrome.search.toLowerCase();
 
-  const filteredSources = useMemo(() =>
-    options.sources
-      .filter(s => !sourceQ || s.address?.toLowerCase().includes(sourceQ) || s.name?.toLowerCase().includes(sourceQ))
-      .sort((a, b) => compareKnxAddress(a.address ?? '', b.address ?? '')),
-    [options.sources, sourceQ]);
-
-  const filteredTargets = useMemo(() =>
-    options.targets
-      .filter(s => !targetQ || s.address?.toLowerCase().includes(targetQ) || s.name?.toLowerCase().includes(targetQ))
-      .sort((a, b) => compareKnxAddress(a.address ?? '', b.address ?? '')),
-    [options.targets, targetQ]);
+  const listedSources = useMemo(
+    () => mergeFocusEntries(
+      options.sources,
+      unionActiveAddresses(
+        options.sources.map(s => s.address),
+        editingFilters.sources,
+        uniqueTelegramAddresses(telegrams, 'source_address'),
+      ),
+    ),
+    [options.sources, editingFilters.sources, telegrams],
+  );
+  const listedTargets = useMemo(
+    () => mergeFocusEntries(
+      options.targets,
+      unionActiveAddresses(
+        options.targets.map(t => t.address),
+        editingFilters.targets,
+        uniqueTelegramAddresses(telegrams, 'target_address'),
+      ),
+    ),
+    [options.targets, editingFilters.targets, telegrams],
+  );
 
   // Association (symmetric):
   // Source Assoc GAs = set targets ∪ buffer GAs of selected set sources.
@@ -1674,6 +1725,30 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
   const sourceKept = useStickyChecked(sourceChrome.checkedOnly, editingFilters.sources, true, sourceCompactRefresh);
   const targetKept = useStickyChecked(targetChrome.checkedOnly, editingFilters.targets, true, targetCompactRefresh);
   const dptKept = useStickyChecked(dptChrome.checkedOnly, editingFilters.dpts, true);
+  const filteredSources = useMemo(() => {
+    const listed = sourceChrome.checkedOnly
+      ? mergeFocusEntries(
+        listedSources,
+        unionActiveAddresses(listedSources.map(s => s.address), [...sourceKept]),
+      )
+      : listedSources;
+    return listed
+      .filter(s => !sourceQ || s.address?.toLowerCase().includes(sourceQ) || s.name?.toLowerCase().includes(sourceQ))
+      .sort((a, b) => compareKnxAddress(a.address ?? '', b.address ?? ''));
+  }, [listedSources, sourceChrome.checkedOnly, sourceKept, sourceQ]);
+  const sourceReserveNameLine = useMemo(() => anyHasName(filteredSources), [filteredSources]);
+  const filteredTargets = useMemo(() => {
+    const listed = targetChrome.checkedOnly
+      ? mergeFocusEntries(
+        listedTargets,
+        unionActiveAddresses(listedTargets.map(t => t.address), [...targetKept]),
+      )
+      : listedTargets;
+    return listed
+      .filter(s => !targetQ || s.address?.toLowerCase().includes(targetQ) || s.name?.toLowerCase().includes(targetQ))
+      .sort((a, b) => compareKnxAddress(a.address ?? '', b.address ?? ''));
+  }, [listedTargets, targetChrome.checkedOnly, targetKept, targetQ]);
+  const targetReserveNameLine = useMemo(() => anyHasName(filteredTargets), [filteredTargets]);
   const sourceCompactReady = sourceChrome.checkedOnly || editingFilters.sources.length > 0;
   const targetCompactReady = targetChrome.checkedOnly || editingFilters.targets.length > 0;
   const dptCompactReady = dptChrome.checkedOnly || editingFilters.dpts.length > 0;
@@ -1736,10 +1811,10 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
     return dptCount(key) > 0;
   };
 
-  const sourceFlatView = sourceView === 'flat';
-  const targetFlatView = targetView === 'flat';
-  const sourceTargetOfView = sourceView === 'target-of';
-  const targetDestinationOfView = targetView === 'destination-of';
+  const sourceFlatView = sourceViewShown === 'flat';
+  const targetFlatView = targetViewShown === 'flat';
+  const sourceTargetOfView = sourceViewShown === 'target-of';
+  const targetDestinationOfView = targetViewShown === 'destination-of';
 
   const showSourceCategory = showSources;
   const showTargetCategory = showTargets;
@@ -2097,19 +2172,24 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
     <>
       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', flex: 1, minWidth: 0 }}>
         <TreeViewSwitch
-          value={sourceView}
+          value={sourceViewShown}
           onChange={setSourceView}
-          options={[
-            { id: 'flat', label: 'Devices' },
-            { id: 'line', label: 'Lines' },
-            { id: 'location', label: 'Locations' },
-            { id: 'trades', label: 'Trades' },
-            { id: 'target-of', label: 'Association' },
-          ]}
+          options={noProject
+            ? [
+                { id: 'flat', label: 'Devices' },
+                { id: 'target-of', label: 'Association' },
+              ]
+            : [
+                { id: 'flat', label: 'Devices' },
+                { id: 'line', label: 'Lines' },
+                { id: 'location', label: 'Locations' },
+                { id: 'trades', label: 'Trades' },
+                { id: 'target-of', label: 'Association' },
+              ]}
         />
-        {sourceTargetOfView && (
+        {sourceTargetOfView && !noProject && (
           <TreeViewSwitch
-            value={sourceTargetOfSubView}
+            value={sourceTargetOfSubViewShown}
             onChange={setSourceTargetOfSubView}
             options={[
               { id: 'flat', label: 'Groups' },
@@ -2130,11 +2210,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
   );
 
   const sourceBody = sourceTargetOfView ? (
-    !projectLoaded ? (
-      <div style={{ fontSize: '0.75rem', color: 'var(--text-dim)', padding: '0.35rem 0.25rem' }}>
-        Upload an ETS project to browse Association
-      </div>
-    ) : sourceTargetOfSubView === 'flat' ? (
+    sourceTargetOfSubViewShown === 'flat' ? (
       <FilterNestedTree
         treeId="source-target-of-groups"
         nodes={sourceAssocGroupsTree}
@@ -2146,9 +2222,13 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
         onLastSeen={legacyLastSeen ? addr => legacyLastSeen(addr, 'pa') : undefined}
         leafExtras={sourceLeafExtras}
         branchExtras={sourceBranchExtras}
+        writeEnabled={writeEnabled}
+        onGotoTelegram={onGotoTelegram}
+        sendPanelAddresses={sendPanelAddresses}
+        activeSendJobAddresses={activeSendJobAddresses}
         emptyLabel="No GA–device associations"
       />
-    ) : sourceTargetOfSubView === 'functions' ? (
+    ) : sourceTargetOfSubViewShown === 'functions' ? (
       <FilterNestedTree
         treeId="source-target-of-functions"
         nodes={sourceAssocFunctionsTree}
@@ -2160,6 +2240,10 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
         onLastSeen={legacyLastSeen ? addr => legacyLastSeen(addr, 'pa') : undefined}
         leafExtras={sourceLeafExtras}
         branchExtras={sourceBranchExtras}
+        writeEnabled={writeEnabled}
+        onGotoTelegram={onGotoTelegram}
+        sendPanelAddresses={sendPanelAddresses}
+        activeSendJobAddresses={activeSendJobAddresses}
         hideGroupSublabel
         emptyLabel="No GA–device associations in functions"
       />
@@ -2175,6 +2259,10 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
         onLastSeen={legacyLastSeen ? addr => legacyLastSeen(addr, 'pa') : undefined}
         leafExtras={sourceLeafExtras}
         branchExtras={sourceBranchExtras}
+        writeEnabled={writeEnabled}
+        onGotoTelegram={onGotoTelegram}
+        sendPanelAddresses={sendPanelAddresses}
+        activeSendJobAddresses={activeSendJobAddresses}
         emptyLabel="No GA–device associations in hierarchy"
       />
     )
@@ -2190,6 +2278,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
           label={s.address!}
           leafRole="source"
           sublabel={s.name ?? ''}
+          reserveNameLine={sourceReserveNameLine}
           checked={editingFilters.sources.includes(s.address!)}
           count={facetCounts ? (facetCounts?.sources[s.address!] ?? 0) : undefined}
           onToggle={e => update({
@@ -2207,7 +2296,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
       };
       return <>{shown.map(renderSourceLeaf)}</>;
     })()
-  ) : sourceView === 'location' && projectLoaded ? (
+  ) : sourceViewShown === 'location' && projectLoaded ? (
     <FilterNestedTree
       treeId="source-location"
       nodes={locationTree}
@@ -2222,7 +2311,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
       hideGroupSublabel
       emptyLabel="No locations in project"
     />
-  ) : sourceView === 'trades' && projectLoaded ? (
+  ) : sourceViewShown === 'trades' && projectLoaded ? (
     <FilterNestedTree
       treeId="source-trades"
       nodes={[]}
@@ -2256,18 +2345,23 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
     <>
       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', flex: 1, minWidth: 0 }}>
         <TreeViewSwitch
-          value={targetView}
+          value={targetViewShown}
           onChange={setTargetView}
-          options={[
-            { id: 'flat', label: 'Groups' },
-            { id: 'groups', label: 'Hierarchy' },
-            { id: 'functions', label: 'Functions' },
-            { id: 'destination-of', label: 'Association' },
-          ]}
+          options={noProject
+            ? [
+                { id: 'flat', label: 'Groups' },
+                { id: 'destination-of', label: 'Association' },
+              ]
+            : [
+                { id: 'flat', label: 'Groups' },
+                { id: 'groups', label: 'Hierarchy' },
+                { id: 'functions', label: 'Functions' },
+                { id: 'destination-of', label: 'Association' },
+              ]}
         />
-        {targetDestinationOfView && (
+        {targetDestinationOfView && !noProject && (
           <TreeViewSwitch
-            value={targetDestinationOfSubView}
+            value={targetDestinationOfSubViewShown}
             onChange={setTargetDestinationOfSubView}
             options={[
               { id: 'flat', label: 'Devices' },
@@ -2289,11 +2383,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
   );
 
   const targetBody = targetDestinationOfView ? (
-    !projectLoaded ? (
-      <div style={{ fontSize: '0.75rem', color: 'var(--text-dim)', padding: '0.35rem 0.25rem' }}>
-        Upload an ETS project to browse Association
-      </div>
-    ) : targetDestinationOfSubView === 'flat' ? (
+    targetDestinationOfSubViewShown === 'flat' ? (
       <FilterNestedTree
         treeId="target-destination-of-devices"
         nodes={targetAssocDevicesTree}
@@ -2312,7 +2402,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
         activeSendJobAddresses={activeSendJobAddresses}
         emptyLabel="No device–GA associations"
       />
-    ) : targetDestinationOfSubView === 'location' ? (
+    ) : targetDestinationOfSubViewShown === 'location' ? (
       <FilterNestedTree
         treeId="target-destination-of-location"
         nodes={targetAssocLocationsTree}
@@ -2332,7 +2422,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
         hideGroupSublabel
         emptyLabel="No device–GA associations in locations"
       />
-    ) : targetDestinationOfSubView === 'trades' ? (
+    ) : targetDestinationOfSubViewShown === 'trades' ? (
       <FilterNestedTree
         treeId="target-destination-of-trades"
         nodes={[]}
@@ -2375,6 +2465,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
           label={t.address!}
           leafRole="target"
           sublabel={t.name ?? ''}
+          reserveNameLine={targetReserveNameLine}
           checked={editingFilters.targets.includes(t.address!)}
           count={facetCounts ? (facetCounts?.targets[t.address!] ?? 0) : undefined}
           onToggle={e => update({
@@ -2403,7 +2494,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
       };
       return <>{shown.map(renderTargetLeaf)}</>;
     })()
-  ) : targetView === 'functions' && projectLoaded ? (
+  ) : targetViewShown === 'functions' && projectLoaded ? (
     <FilterNestedTree
       treeId="target-functions"
       nodes={functionTree}
@@ -2448,35 +2539,35 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
   const sourceSearchNarrows = (() => {
     if (!sourceQ) return false;
     if (sourceTargetOfView) {
-      const nodes = sourceTargetOfSubView === 'flat'
+      const nodes = sourceTargetOfSubViewShown === 'flat'
         ? sourceAssocGroupsTree
-        : sourceTargetOfSubView === 'functions'
+        : sourceTargetOfSubViewShown === 'functions'
           ? sourceAssocFunctionsTree
           : sourceAssocHierarchyTree;
       return nestedSearchHidesLeaves(nodes, sourceQ, keepAssocSourceLeaf);
     }
-    if (sourceView === 'location' && projectLoaded) {
+    if (sourceViewShown === 'location' && projectLoaded) {
       return nestedSearchHidesLeaves(locationTree, sourceQ, keepSourceLeaf);
     }
-    if (sourceView === 'trades') return false;
-    return addressQueryHides(options.sources, sourceQ, keepSourceLeaf);
+    if (sourceViewShown === 'trades') return false;
+    return addressQueryHides(filteredSources, sourceQ, keepSourceLeaf);
   })();
   const targetSearchNarrows = (() => {
     if (!targetQ) return false;
     if (targetDestinationOfView) {
-      const nodes = targetDestinationOfSubView === 'flat'
+      const nodes = targetDestinationOfSubViewShown === 'flat'
         ? targetAssocDevicesTree
-        : targetDestinationOfSubView === 'location'
+        : targetDestinationOfSubViewShown === 'location'
           ? targetAssocLocationsTree
-          : targetDestinationOfSubView === 'trades'
+          : targetDestinationOfSubViewShown === 'trades'
             ? []
             : targetAssocLinesTree;
       return nestedSearchHidesLeaves(nodes, targetQ, keepAssocTargetLeaf);
     }
-    if (targetView === 'functions' && projectLoaded) {
+    if (targetViewShown === 'functions' && projectLoaded) {
       return nestedSearchHidesLeaves(functionTree, targetQ, keepTargetLeaf);
     }
-    return addressQueryHides(options.targets, targetQ, keepTargetLeaf);
+    return addressQueryHides(filteredTargets, targetQ, keepTargetLeaf);
   })();
   const dptSearchNarrows = !!dptQ && options.dpts.some(d => {
     if (d.main == null) return false;

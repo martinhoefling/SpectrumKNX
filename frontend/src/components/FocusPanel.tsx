@@ -1,19 +1,18 @@
-import { memo, useEffect, useMemo, useState, type MouseEvent } from 'react';
+import { memo, useMemo, type MouseEvent } from 'react';
 import { ChevronLeft } from 'lucide-react';
-import type { FilterCounts, FilterOption } from '../types/filters';
-import { apiUrl } from '../utils/basePath';
+import { countFilterOptions, type FilterCounts, type FilterOption, type FilterableTelegram } from '../types/filters';
 import {
-  buildDeviceToGasMap,
-  buildGaToDevicesMap,
-  relatedFocusAddresses,
-} from '../utils/filterProjectTrees';
+  mergeFocusEntries,
+  resolveFocusBufferAssociation,
+  unionActiveAddresses,
+  type AssocTelegram,
+} from '../utils/focusBufferAssociation';
 import { panePropsEqual } from '../utils/paneMemo';
 import { clearTargetColors, useTargetColors } from '../utils/targetColors';
-import type { BuildingData } from './BuildingOverlay';
 import { FocusList } from './FocusList';
 
 export interface FocusPanelProps {
-  /** The pane is open. While it is closed, new counts alone do not render it. */
+  /** The pane is open. While it is closed, new counts/telegrams alone do not render it. */
   active?: boolean;
   /** Close the right focus pane (ChevronLeft in the header). */
   onTogglePanel?: () => void;
@@ -25,17 +24,14 @@ export interface FocusPanelProps {
   omitHeaderChevron?: boolean;
   focusTab: 'ga' | 'pa';
   onFocusTabChange: (tab: 'ga' | 'pa') => void;
-  /** Project targets (GA) and sources (PA). */
+  /** Project targets (GA) and sources (PA) — names/DPT for buffer rows. */
   targets: FilterOption[];
   sources: FilterOption[];
   /**
-   * Source / target addresses from applied filter sets ∪ SP-matched telegrams
-   * (Focus limit; QF ignored). `undefined` = master off / no limit.
-   * `[]` = none until Association expands the empty side. Non-empty = those
-   * addresses (+ KO-related when the other side is still empty).
+   * SP+QF-matched telegrams (no Δt-context). When set, Sources/Targets list
+   * only PAs/GAs that appear in this buffer, associated by opposite-side toggles.
    */
-  filterSources?: readonly string[];
-  filterTargets?: readonly string[];
+  telegrams?: readonly AssocTelegram[];
   focusGas: string[];
   onFocusGasChange: (addresses: string[]) => void;
   focusDevices: string[];
@@ -55,8 +51,8 @@ export interface FocusPanelProps {
   focusDeviceCompact: boolean;
   onFocusDeviceCompactChange: (checkedOnly: boolean) => void;
   /**
-   * Option counts of the unfiltered buffer, the same object the Filter pane
-   * gets. The Targets tab reads its targets, the Sources tab its sources.
+   * Fallback tallies when `telegrams` is omitted (tests / project listing).
+   * With a buffer, badges count SP+QF-matched telegrams instead.
    */
   counts?: FilterCounts;
   writeEnabled?: boolean;
@@ -85,8 +81,8 @@ export interface FocusPanelProps {
  * and a FocusList body. Search / Compact / Verdichten state is per side
  * (Sources vs Targets), swapped in with the active tab.
  *
- * Memoized like the Filter pane: it lists every address of the project, and
- * renders for its own props, not with each render of the page around it.
+ * Memoized like the Filter pane: while closed, buffer-driven props do not
+ * render it; it reads the current values when it opens.
  */
 export const FocusPanel = memo(function FocusPanel({
   onTogglePanel,
@@ -95,8 +91,7 @@ export const FocusPanel = memo(function FocusPanel({
   onFocusTabChange,
   targets,
   sources,
-  filterSources,
-  filterTargets,
+  telegrams,
   focusGas,
   onFocusGasChange,
   focusDevices,
@@ -136,42 +131,38 @@ export const FocusPanel = memo(function FocusPanel({
 }: FocusPanelProps) {
   const targetColors = useTargetColors();
   const isGa = focusTab === 'ga';
-  const filterActive = filterSources != null && filterTargets != null;
-  const [building, setBuilding] = useState<BuildingData | null>(null);
-
-  useEffect(() => {
-    if (!filterActive) {
-      setBuilding(null);
-      return;
+  const activeSources = useMemo(
+    () => unionActiveAddresses(focusDevices, visualizedDevices, focusFilterDevices, lastSeenDevices),
+    [focusDevices, visualizedDevices, focusFilterDevices, lastSeenDevices],
+  );
+  const activeTargets = useMemo(
+    () => unionActiveAddresses(focusGas, visualizedGas, focusFilterGas, lastSeenGas),
+    [focusGas, visualizedGas, focusFilterGas, lastSeenGas],
+  );
+  const listed = useMemo(() => {
+    if (telegrams == null) {
+      return {
+        sources: sources.flatMap(entry => entry.address ? [entry.address] : []),
+        targets: targets.flatMap(entry => entry.address ? [entry.address] : []),
+      };
     }
-    let cancelled = false;
-    fetch(apiUrl('/api/building'))
-      .then(r => r.json())
-      .then((data: BuildingData) => {
-        if (!cancelled && data?.status === 'ok') setBuilding(data);
-      })
-      .catch(() => {
-        if (!cancelled) setBuilding(null);
-      });
-    return () => { cancelled = true; };
-  }, [filterActive]);
-
-  const deviceToGas = useMemo(
-    () => (building ? buildDeviceToGasMap(building, targets) : undefined),
-    [building, targets],
+    return resolveFocusBufferAssociation({ telegrams, activeSources, activeTargets });
+  }, [telegrams, activeSources, activeTargets, sources, targets]);
+  const targetEntries = useMemo(
+    () => mergeFocusEntries(targets, listed.targets),
+    [targets, listed.targets],
   );
-  const gaToDevices = useMemo(
-    () => (building ? buildGaToDevicesMap(building, sources) : undefined),
-    [building, sources],
+  const sourceEntries = useMemo(
+    () => mergeFocusEntries(sources, listed.sources),
+    [sources, listed.sources],
   );
-
-  const focusLimits = useMemo(() => {
-    if (!filterActive) return { sources: undefined as string[] | undefined, targets: undefined as string[] | undefined };
-    return relatedFocusAddresses(filterSources, filterTargets, { deviceToGas, gaToDevices });
-  }, [filterActive, filterSources, filterTargets, deviceToGas, gaToDevices]);
+  const badgeCounts = useMemo((): FilterCounts | undefined => {
+    if (telegrams != null) return countFilterOptions(telegrams as readonly FilterableTelegram[]);
+    return counts;
+  }, [telegrams, counts]);
 
   const clearSide = (tab: 'ga' | 'pa') => {
-    const entries = tab === 'ga' ? targets : sources;
+    const entries = tab === 'ga' ? targetEntries : sourceEntries;
     if (tab === 'ga') {
       onFocusGasChange([]);
       onFocusFilterGasChange?.([]);
@@ -273,8 +264,7 @@ export const FocusPanel = memo(function FocusPanel({
       <FocusList
         key={focusTab}
         mode={focusTab}
-        entries={isGa ? targets : sources}
-        limitTo={isGa ? focusLimits.targets : focusLimits.sources}
+        entries={isGa ? targetEntries : sourceEntries}
         focused={isGa ? focusGas : focusDevices}
         onFocusedChange={isGa ? onFocusGasChange : onFocusDevicesChange}
         writeEnabled={writeEnabled}
@@ -287,7 +277,7 @@ export const FocusPanel = memo(function FocusPanel({
         onCompactChange={isGa ? onFocusGaVerdichtenChange : onFocusDeviceVerdichtenChange}
         checkedOnly={isGa ? focusGaCompact : focusDeviceCompact}
         onCheckedOnlyChange={isGa ? onFocusGaCompactChange : onFocusDeviceCompactChange}
-        counts={isGa ? counts?.targets : counts?.sources}
+        counts={isGa ? badgeCounts?.targets : badgeCounts?.sources}
         lastSeen={isGa ? lastSeenGas : lastSeenDevices}
         onLastSeenChange={isGa ? onLastSeenGasChange : onLastSeenDevicesChange}
         visualized={isGa ? visualizedGas : visualizedDevices}

@@ -117,6 +117,15 @@ test('rows take the leaf design of the filter pane: Target classes for group add
   expect(row('1.1.2').querySelector('[data-focus-name]')?.textContent).toBe('\u00A0');
 });
 
+test('nameless buffer entries omit the name line', () => {
+  render(<FocusList {...renderListProps({
+    entries: [{ address: '0/1/2' }, { address: '1/0/1' }],
+    counts: {},
+  })} />);
+  expect(row('0/1/2').querySelector('[data-focus-name]')).toBeNull();
+  expect(row('1/0/1').querySelector('[data-focus-name]')).toBeNull();
+});
+
 test('a new tally renders only the rows whose count changed', () => {
   const props = renderListProps();
   const { rerender } = render(<FocusList {...props} />);
@@ -222,7 +231,7 @@ test('shows row actions on focused rows and on hover, and quick filter toggles o
   expect(seen).toHaveAttribute('aria-pressed', 'false');
 });
 
-test('Focus icons: plain click is additive, Alt-click is additive and navigates', () => {
+test('Focus icons: plain click is additive, Alt-click only navigates', () => {
   const onNavigateList = vi.fn();
   renderList({ onNavigateList });
   const filter = (address: string) => within(row(address)).getByRole('button', { name: 'Focus filter' });
@@ -236,11 +245,11 @@ test('Focus icons: plain click is additive, Alt-click is additive and navigates'
   fireEvent.click(filter('2/0/1'), { altKey: true });
   expect(filter('0/1/2')).toHaveAttribute('aria-pressed', 'true');
   expect(filter('1/0/1')).toHaveAttribute('aria-pressed', 'true');
-  expect(filter('2/0/1')).toHaveAttribute('aria-pressed', 'true');
+  expect(filter('2/0/1')).toHaveAttribute('aria-pressed', 'false');
   expect(onNavigateList).toHaveBeenCalledTimes(1);
 
   expect(filter('2/0/1').getAttribute('title') ?? '').toContain('Click keeps the others');
-  expect(filter('2/0/1').getAttribute('title') ?? '').toContain('Alt-click keeps the others and opens');
+  expect(filter('2/0/1').getAttribute('title') ?? '').toContain('Alt-click only opens');
 });
 
 test('keeps a row’s icons visible while one of its toggles is on', () => {
@@ -388,6 +397,28 @@ test('Compact keeps leaf order when a focused entry is unchecked', () => {
   // Without Compact, unfocusing 0/1/2 would float 1/0/1 above it via the pin split.
   rerender(<FocusList {...renderListProps({ checkedOnly: true, focused: ['1/0/1'] })} />);
   expect(shown()).toEqual(['0/1/2', '1/0/1']);
+});
+
+test('Compact keeps rows that leave the live set until Ctrl-click or Compact is toggled', () => {
+  const shown = () => [...document.querySelectorAll('[data-focus-address]')].map(el => el.getAttribute('data-focus-address'));
+  const without = ENTRIES.filter(e => e.address !== '0/1/2');
+  const { rerender } = render(
+    <FocusList {...renderListProps({ checkedOnly: true, focused: ['0/1/2'], entries: ENTRIES })} />,
+  );
+  expect(shown()).toEqual(['0/1/2']);
+  rerender(<FocusList {...renderListProps({ checkedOnly: true, focused: ['0/1/2'], entries: without })} />);
+  expect(shown()).toEqual(['0/1/2']);
+  fireEvent.click(screen.getByRole('button', { name: 'Compact' }), { ctrlKey: true });
+  expect(shown()).toEqual([]);
+
+  rerender(<FocusList {...renderListProps({ checkedOnly: true, focused: ['0/1/2'], entries: ENTRIES })} />);
+  expect(shown()).toEqual(['0/1/2']);
+  rerender(<FocusList {...renderListProps({ checkedOnly: true, focused: ['0/1/2'], entries: without })} />);
+  expect(shown()).toEqual(['0/1/2']);
+  rerender(<FocusList {...renderListProps({ checkedOnly: false, focused: ['0/1/2'], entries: without })} />);
+  expect(shown()).not.toContain('0/1/2');
+  rerender(<FocusList {...renderListProps({ checkedOnly: true, focused: ['0/1/2'], entries: without })} />);
+  expect(shown()).toEqual([]);
 });
 
 test('Ctrl-click Compact refreshes sticky list and drops unselected leaves', () => {

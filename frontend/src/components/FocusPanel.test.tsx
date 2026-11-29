@@ -1,19 +1,7 @@
 import { render, screen, fireEvent } from '@testing-library/react';
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { FocusPanel } from './FocusPanel';
 import { resetTargetColors, setTargetColor, TARGET_COLORS, useTargetColors } from '../utils/targetColors';
-
-beforeEach(() => {
-  vi.stubGlobal('fetch', vi.fn(async () => ({
-    ok: true,
-    json: async () => ({ status: 'ok', tree: [], unassigned_devices: [] }),
-    text: async () => '',
-  } as Response)));
-});
-
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
 
 const base = {
   focusTab: 'ga' as const,
@@ -202,6 +190,23 @@ test('each tab reads its own slice of the shared option counts', () => {
   expect(screen.getByTitle('Telegrams')).toHaveTextContent('7');
 });
 
+test('with a buffer, badges count SP+QF-matched telegrams, not the unfiltered tally', () => {
+  const counts = tally({ '1/1/1': 9 }, { '1.1.1': 9 });
+  render(
+    <FocusPanel
+      {...base}
+      counts={counts}
+      telegrams={[
+        { source_address: '1.1.1', target_address: '1/1/1' },
+        { source_address: '1.1.1', target_address: '1/1/1' },
+        { source_address: '1.1.2', target_address: '1/1/2' },
+      ]}
+    />,
+  );
+  const gaRow = document.querySelector('[data-focus-address="1/1/1"]') as HTMLElement;
+  expect(gaRow.querySelector('[title="Telegrams"]')).toHaveTextContent('2');
+});
+
 test('each tab keeps its own search / Compact / Verdichten instance', () => {
   const onFocusGaSearchChange = vi.fn();
   const onFocusDeviceSearchChange = vi.fn();
@@ -266,34 +271,50 @@ test('omitHeaderChevron hides the chevron and keeps Focus ahead of the tabs', ()
   expect(title.compareDocumentPosition(sources) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
-test('each tab lists only the addresses the Filter pane selects for it', () => {
-  const targets = [{ address: '1/1/1', name: 'Light' }, { address: '1/1/2', name: 'Blind' }];
-  const sources = [{ address: '1.1.1', name: 'Switch' }, { address: '1.1.2', name: 'Sensor' }];
-  const { rerender } = render(
-    <FocusPanel {...base} targets={targets} sources={sources} filterTargets={['1/1/2']} filterSources={['1.1.1']} />,
-  );
-  expect(screen.queryByText('1/1/1')).not.toBeInTheDocument();
-  expect(screen.getByText('1/1/2')).toBeInTheDocument();
-
-  rerender(
-    <FocusPanel {...base} focusTab="pa" targets={targets} sources={sources} filterTargets={['1/1/2']} filterSources={['1.1.1']} />,
-  );
-  expect(screen.getByText('1.1.1')).toBeInTheDocument();
-  expect(screen.queryByText('1.1.2')).not.toBeInTheDocument();
-});
-
-test('a tab without a Filter selection lists none until Association expands it', () => {
-  const targets = [{ address: '1/1/1', name: 'Light' }, { address: '1/1/2', name: 'Blind' }];
-  render(<FocusPanel {...base} targets={targets} filterTargets={[]} filterSources={['1.1.1']} />);
-  // Without KO maps (no building), empty target selection ⇒ empty Targets tab.
-  expect(screen.queryByText('1/1/1')).not.toBeInTheDocument();
-  expect(screen.queryByText('1/1/2')).not.toBeInTheDocument();
-  expect(screen.getByText('No matches.')).toBeInTheDocument();
-});
-
-test('master-off (undefined limits) lists every address', () => {
+test('without a buffer the pane lists every project address it is given', () => {
   const targets = [{ address: '1/1/1', name: 'Light' }, { address: '1/1/2', name: 'Blind' }];
   render(<FocusPanel {...base} targets={targets} />);
   expect(screen.getByText('1/1/1')).toBeInTheDocument();
   expect(screen.getByText('1/1/2')).toBeInTheDocument();
+});
+
+test('a buffer lists observed GAs even when they are not in the project', () => {
+  render(
+    <FocusPanel
+      {...base}
+      targets={[]}
+      sources={[]}
+      telegrams={[{ source_address: '1.1.9', target_address: '9/9/9' }]}
+    />,
+  );
+  expect(screen.getByText('9/9/9')).toBeInTheDocument();
+});
+
+test('an active target toggle lists only counterpart sources', () => {
+  const { rerender } = render(
+    <FocusPanel
+      {...base}
+      focusTab="pa"
+      visualizedGas={['1/1/1']}
+      telegrams={[
+        { source_address: '1.1.1', target_address: '1/1/1' },
+        { source_address: '1.1.2', target_address: '1/1/2' },
+      ]}
+    />,
+  );
+  expect(screen.getByText('1.1.1')).toBeInTheDocument();
+  expect(screen.queryByText('1.1.2')).not.toBeInTheDocument();
+
+  rerender(
+    <FocusPanel
+      {...base}
+      visualizedDevices={['1.1.1']}
+      telegrams={[
+        { source_address: '1.1.1', target_address: '1/1/1' },
+        { source_address: '1.1.2', target_address: '1/1/2' },
+      ]}
+    />,
+  );
+  expect(screen.getByText('1/1/1')).toBeInTheDocument();
+  expect(screen.queryByText('1/1/2')).not.toBeInTheDocument();
 });

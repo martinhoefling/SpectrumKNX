@@ -8,7 +8,7 @@ import { EventDotsChart } from './EventDotsChart';
 import { TimeBrush } from './TimeBrush';
 import { Link2, Check } from 'lucide-react';
 import { getPref, setPref } from '../utils/prefs';
-import { expandDegenerateRange } from '../utils/timeRange';
+import { expandDegenerateRange, telegramTimeSpan } from '../utils/timeRange';
 import { splitLockedBuckets } from '../utils/chartLock';
 import { sharedLeftGutter } from '../utils/chartGutter';
 import { CLICK_SLOP, RIGHT_VALUE_BAND } from '../utils/chartPointer';
@@ -120,10 +120,18 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     });
   };
 
+  // Full buffer span (not only plotted GAs). First display / reset zoom puts
+  // both TimeBrush handles at the buffer ends (selection = entire buffer).
+  const bufferSpan = useMemo(() => telegramTimeSpan(telegrams), [telegrams]);
+  const bufferDomain = useMemo(
+    () => (bufferSpan ? expandDegenerateRange(bufferSpan[0], bufferSpan[1]) : null),
+    [bufferSpan],
+  );
   // No plottable data yet: still show the TimeBrush over a padded "now" window
   // so the visu header stays usable (targets / FF / captions) without charts.
   const noPlotDomain = minTime === null || maxTime === null;
   const defaultRange = useMemo<[number, number]>(() => {
+    if (bufferDomain) return bufferDomain;
     if (noPlotDomain) {
       // eslint-disable-next-line react-hooks/purity -- nothing to plot yet, so the window sits around the current time
       const now = Date.now();
@@ -132,16 +140,17 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     // Pad a zero-width extent (a single telegram, or several at the same instant)
     // so the time axis renders real times instead of collapsing to 00:00 (#239).
     return expandDegenerateRange(minTime!, maxTime!);
-  }, [minTime, maxTime, noPlotDomain]);
+  }, [bufferDomain, minTime, maxTime, noPlotDomain]);
 
   // The ruler gets the same padding as the charts, so it stays on screen for
   // a single telegram too. There is nothing to zoom into then: the padded
   // domain is a placeholder, not a real range.
-  const singleInstant = minTime !== null && maxTime !== null && minTime >= maxTime;
-  const rulerDomain: [number, number] = noPlotDomain || singleInstant
-    ? defaultRange
-    : [minTime!, maxTime!];
-  const rulerDisabled = noPlotDomain || singleInstant;
+  const singleInstant = bufferSpan != null
+    ? bufferSpan[0] >= bufferSpan[1]
+    : minTime !== null && maxTime !== null && minTime >= maxTime;
+  const rulerDomain: [number, number] = bufferDomain
+    ?? (noPlotDomain || singleInstant ? defaultRange : [minTime!, maxTime!]);
+  const rulerDisabled = (bufferSpan == null && noPlotDomain) || singleInstant;
 
   const [internalZoomRange, setInternalZoomRange] = useState<[number, number] | null>(null);
   const currentZoomRange = zoomRange !== undefined ? zoomRange : internalZoomRange;
@@ -189,10 +198,13 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   }, [following]);
   // Domain extends to wall-clock now after FF (`holdNowEdge`). Play/follow
   // alone must not move the brush — charts may still run on to now when the
-  // right handle is pinned to the data edge.
-  const domainMax = maxTime !== null && holdNowEdge
-    ? Math.max(maxTime, liveNowMs)
-    : maxTime;
+  // right handle is pinned to the data edge. Prefer the full buffer end so the
+  // brush track matches the telegrams backdrop.
+  const dataMax = bufferDomain?.[1] ?? maxTime;
+  const dataMin = bufferDomain?.[0] ?? minTime;
+  const domainMax = dataMax !== null && holdNowEdge
+    ? Math.max(dataMax, liveNowMs)
+    : dataMax;
 
   const setZoomRange = (val: [number, number] | null | ((prev: [number, number] | null) => [number, number] | null)) => {
     cancelFfAnim();
@@ -204,8 +216,8 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     if (next && leftFollow) {
       setLeftWindowMs(Math.max(1000, next[1] - next[0]));
     }
-    if (next && minTime !== null && domainMax !== null) {
-      const eps = Math.max(1000, (domainMax - minTime) * 0.005);
+    if (next && dataMin !== null && domainMax !== null) {
+      const eps = Math.max(1000, (domainMax - dataMin) * 0.005);
       const rightAtEdge = next[1] >= domainMax - eps;
       setEdgePinned({ left: false, right: rightAtEdge });
       if (!rightAtEdge) {
@@ -221,26 +233,27 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   };
 
   const activeRange = useMemo<[number, number]>(() => {
-    if (minTime === null || maxTime === null) return defaultRange;
+    if (dataMin === null || dataMax === null) return defaultRange;
+    // Null zoom (first display / reset) → full buffer.
     const base = currentZoomRange ?? defaultRange;
-    const rightBound = domainMax ?? maxTime;
+    const rightBound = domainMax ?? dataMax;
     // During FF animation, honour the sliding zoom range (constant width pan).
     // Once settled, a pinned/hold-now right edge tracks the live domain max.
     const right = (holdNowEdge || edgePinned.right) && !ffAnimating
       ? rightBound
-      : Math.max(minTime + 1000, Math.min(rightBound, base[1]));
+      : Math.max(dataMin + 1000, Math.min(rightBound, base[1]));
     // Follow-now: constant window width → left wanders with right/live; the
     // selection shrinks on the growing buffer track; charts keep a stable span.
     // Fixed: absolute left → charts compress as live extends past that anchor.
     // While FF animates, left comes from the sliding range (not follow math).
     const left = leftFollow && !ffAnimating
-      ? Math.max(minTime, right - Math.max(1000, leftWindowMs))
-      : Math.max(minTime, Math.min(right - 1000, base[0]));
+      ? Math.max(dataMin, right - Math.max(1000, leftWindowMs))
+      : Math.max(dataMin, Math.min(right - 1000, base[0]));
     return [left, Math.max(left + 1000, right)];
-  }, [currentZoomRange, minTime, maxTime, domainMax, defaultRange, edgePinned.right, holdNowEdge, ffAnimating, leftFollow, leftWindowMs]);
+  }, [currentZoomRange, dataMin, dataMax, domainMax, defaultRange, edgePinned.right, holdNowEdge, ffAnimating, leftFollow, leftWindowMs]);
 
   const toggleLeftFollow = useCallback(() => {
-    if (minTime === null || maxTime === null) return;
+    if (dataMin === null || dataMax === null) return;
     const [left, right] = activeRange;
     if (leftFollow) {
       // → fixed: freeze the current left absolute time into the zoom range.
@@ -253,16 +266,16 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     // → follow now: lock current window width; left will track right − width.
     setLeftWindowMs(Math.max(1000, right - left));
     setLeftFollow(true);
-  }, [leftFollow, minTime, maxTime, activeRange, onZoomRangeChange]);
+  }, [leftFollow, dataMin, dataMax, activeRange, onZoomRangeChange]);
 
   // Charts: while following with the right handle on the data edge, run on to
   // wall-clock now (gap after the last telegram). During/after FF the animated
   // activeRange carries both edges (constant window → charts slide left).
-  const atLiveEdge = following && maxTime !== null && (currentZoomRange === null || edgePinned.right);
+  const atLiveEdge = following && dataMax !== null && (currentZoomRange === null || edgePinned.right);
   const chartMaxTime = holdNowEdge
     ? activeRange[1]
-    : maxTime !== null && atLiveEdge
-      ? Math.max(maxTime, liveNowMs)
+    : dataMax !== null && atLiveEdge
+      ? Math.max(dataMax, liveNowMs)
       : activeRange[1];
 
   const jumpToNow = useCallback(() => {
@@ -276,9 +289,9 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     const [fromL, fromR] = activeRange;
     const width = Math.max(1000, fromR - fromL);
     const toR = Math.max(fromR, now);
-    const toL = minTime === null
+    const toL = dataMin === null
       ? toR - width
-      : Math.max(minTime, toR - width);
+      : Math.max(dataMin, toR - width);
     // Keep follow-mode window width in sync with the slid range.
     setLeftWindowMs(width);
 
@@ -315,7 +328,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
       }
     };
     ffAnimRef.current = requestAnimationFrame(step);
-  }, [following, onCatchUp, minTime, activeRange, onZoomRangeChange, cancelFfAnim]);
+  }, [following, onCatchUp, dataMin, activeRange, onZoomRangeChange, cancelFfAnim]);
 
   // A click in a chart pauses following, like a click on a row of the telegram
   // list does. Delayed, so a double-click (which resets the zoom) cancels it.

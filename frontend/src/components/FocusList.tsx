@@ -60,7 +60,7 @@ interface FocusListProps {
   checkedOnly?: boolean;
   onCheckedOnlyChange?: (checkedOnly: boolean) => void;
   /**
-   * Telegrams per address in the unfiltered buffer. Absent until counts load.
+   * Telegrams per address in the SP+QF-matched buffer. Absent until counts load.
    * Shown as the badge, read by Verdichten, and an address with at least one
    * telegram is highlighted.
    */
@@ -111,6 +111,8 @@ interface FocusRowProps {
   /** Shared width of this list's telegram column, sized to its widest count. */
   badgeWidth: string;
   visualized: boolean;
+  /** Empty name line when the list has at least one ETS name. */
+  reserveNameLine: boolean;
   actions: FocusRowActions;
 }
 
@@ -133,7 +135,7 @@ interface FocusRowActions {
 // changes the count of only a few of them.
 const FocusRow = memo(function FocusRow({
   entry, mode, focused, selected, latestSelected, quickFilter, lastSeen, visualized, count, inBuffer,
-  writeEnabled, panelMatched = false, jobActive = false, color, badgeWidth, actions,
+  writeEnabled, panelMatched = false, jobActive = false, color, badgeWidth, reserveNameLine, actions,
 }: FocusRowProps) {
   const [hovered, setHovered] = useState(false);
   const address = entry.address;
@@ -283,9 +285,11 @@ const FocusRow = memo(function FocusRow({
             )}
           </span>
         </div>
-        <div data-focus-name="" className={ttAddrSubtitleClass(addrRole)} title={name || undefined}>
-          {name || '\u00A0'}
-        </div>
+        {(name || reserveNameLine) && (
+          <div data-focus-name="" className={ttAddrSubtitleClass(addrRole)} title={name || undefined}>
+            {name || '\u00A0'}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -342,10 +346,14 @@ export const FocusList: React.FC<FocusListProps> = ({
       .sort((a, b) => compareKnxAddress(a.address, b.address)),
     [entries],
   );
-  const projectEmpty = projectRows.length === 0;
+  const projectEmptyLive = projectRows.length === 0;
+  const reserveNameLine = useMemo(
+    () => projectRows.some(entry => Boolean((entry.name ?? '').trim())),
+    [projectRows],
+  );
   // `undefined` = no filter limit (full project). `[]` = active filter with no
   // addresses for this tab (show none). Non-empty = only those addresses.
-  const rows = useMemo(() => {
+  const liveRows = useMemo(() => {
     if (limitTo == null) return projectRows;
     if (limitTo.length === 0) return [];
     const allowed = new Set(limitTo);
@@ -355,15 +363,30 @@ export const FocusList: React.FC<FocusListProps> = ({
   // after that checkbox, those toggles, and the colour are cleared. Only the
   // rows this list can show count, not pins in the other focus list.
   const compactSources = useMemo(() => {
-    const own = new Set(rows.map(entry => entry.address));
+    const own = new Set(liveRows.map(entry => entry.address));
     const colored = Object.entries(targetColors)
       .filter(([address, color]) => !!color && own.has(address))
       .map(([address]) => address);
     return [...new Set([...focused, ...quickFilter, ...lastSeen, ...visualized, ...colored].filter(address => own.has(address)))];
-  }, [rows, focused, quickFilter, lastSeen, visualized, targetColors]);
+  }, [liveRows, focused, quickFilter, lastSeen, visualized, targetColors]);
   // Ctrl-click Compact bumps this to drop sticky rows that are no longer selected.
   const [compactRefresh, setCompactRefresh] = useState(0);
   const compactKept = useStickyChecked(checkedOnly, compactSources, true, compactRefresh);
+  // Compact also keeps rows that left the live set (no matching telegram /
+  // association) until Ctrl-click refresh or Compact is toggled off.
+  const rows = useMemo(() => {
+    if (!checkedOnly || compactKept.size === 0) return liveRows;
+    const have = new Set(liveRows.map(entry => entry.address));
+    const extras: FocusEntry[] = [];
+    for (const address of compactKept) {
+      if (have.has(address)) continue;
+      const known = projectRows.find(entry => entry.address === address);
+      extras.push(known ?? { address, name: '' });
+    }
+    if (extras.length === 0) return liveRows;
+    return [...liveRows, ...extras].sort((a, b) => compareKnxAddress(a.address, b.address));
+  }, [checkedOnly, compactKept, liveRows, projectRows]);
+  const projectEmpty = projectEmptyLive && rows.length === 0;
   const compactReady = checkedOnly || compactSources.length > 0;
   const badgeWidth = useMemo(() => {
     let widest = 0;
@@ -563,13 +586,14 @@ export const FocusList: React.FC<FocusListProps> = ({
         jobActive={!!activeSendJobAddresses?.has(address)}
         color={targetColors[address]}
         badgeWidth={badgeWidth}
+        reserveNameLine={reserveNameLine}
         actions={actions}
       />
     );
   };
 
   const emptyCopy = projectEmpty
-    ? (mode === 'ga' ? 'No group addresses in the project.' : 'No devices in the project.')
+    ? (mode === 'ga' ? 'No group addresses.' : 'No devices.')
     : 'No matches.';
 
   return (

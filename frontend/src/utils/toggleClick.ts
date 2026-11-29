@@ -8,7 +8,7 @@
  * Any other combination does nothing.
  *
  * Focus-panel icon strip uses {@link focusIconGesture} instead
- * (plain = additive; Alt = additive + navigate).
+ * (plain = additive; Alt = navigate only).
  */
 export type ToggleGesture =
   | { kind: 'none' }
@@ -36,7 +36,7 @@ export function toggleGesture(e: {
 /**
  * Focus-panel filter / visualize / last-seen icons.
  * Plain / Ctrl/Cmd: additive toggle (plain takes over the old Ctrl action).
- * Alt: same as Ctrl (additive), then open the matching panel.
+ * Alt: open the matching panel without changing the toggle.
  * Shift / Ctrl+Shift: toggle + navigate (Shift alone is exclusive).
  */
 export function focusIconGesture(e: {
@@ -48,7 +48,7 @@ export function focusIconGesture(e: {
   const ctrl = e.ctrlKey || e.metaKey;
   const alt = e.altKey;
   const shift = e.shiftKey;
-  if (alt) return ctrl || shift ? { kind: 'none' } : { kind: 'toggle', exclusive: false, navigate: true };
+  if (alt) return ctrl || shift ? { kind: 'none' } : { kind: 'navigate' };
   if (shift) return { kind: 'toggle', exclusive: !ctrl, navigate: true };
   if (ctrl) return { kind: 'toggle', exclusive: false, navigate: false };
   return { kind: 'toggle', exclusive: false, navigate: false };
@@ -148,7 +148,7 @@ export function toggleTitle(action: string, panel: string): string {
 }
 
 export function focusIconTitle(action: string, panel: string): string {
-  return `${action}. Click keeps the others. Alt-click keeps the others and opens ${panel}. Shift-click is exclusive and opens ${panel}.`;
+  return `${action}. Click keeps the others. Alt-click only opens ${panel}. Shift-click is exclusive and opens ${panel}.`;
 }
 
 export function checkboxTitle(action: string): string {

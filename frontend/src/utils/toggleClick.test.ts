@@ -60,14 +60,12 @@ describe('checkboxGesture', () => {
 
 describe('focusIconGesture', () => {
   const none = { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false };
-  test('plain and Ctrl are additive; Alt is additive and navigates', () => {
+  test('plain and Ctrl are additive; Alt only navigates', () => {
     expect(focusIconGesture(none)).toEqual({ kind: 'toggle', exclusive: false, navigate: false });
     expect(focusIconGesture({ ...none, ctrlKey: true })).toEqual({
       kind: 'toggle', exclusive: false, navigate: false,
     });
-    expect(focusIconGesture({ ...none, altKey: true })).toEqual({
-      kind: 'toggle', exclusive: false, navigate: true,
-    });
+    expect(focusIconGesture({ ...none, altKey: true })).toEqual({ kind: 'navigate' });
   });
 
   test('Shift still toggles and navigates; Alt with other modifiers is none', () => {
@@ -82,7 +80,7 @@ describe('focusIconGesture', () => {
 
   test('title mentions additive click and Alt opening the panel', () => {
     expect(focusIconTitle('Focus filter', 'the telegram list')).toContain('Click keeps the others');
-    expect(focusIconTitle('Focus filter', 'the telegram list')).toContain('Alt-click keeps the others and opens the telegram list');
+    expect(focusIconTitle('Focus filter', 'the telegram list')).toContain('Alt-click only opens the telegram list');
   });
 });
 

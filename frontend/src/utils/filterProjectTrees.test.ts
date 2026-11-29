@@ -287,6 +287,8 @@ test('buffer association maps merge with project KO links', () => {
   );
   expect(deviceBranches[0]?.observed).toBe(true);
   expect(deviceBranches[0]?.observedRole).toBe('source');
+  expect(deviceBranches[0]?.branchRole).toBe('source');
+  expect(deviceBranches[0]?.branchOption).toEqual(expect.objectContaining({ address: '1.1.1', name: 'Aktor' }));
   expect(deviceBranches[0]?.leaves?.find(l => l.address === '5/5/5')?.observed).toBe(true);
 });
 
@@ -345,6 +347,8 @@ test('buildFlatAssociationBranches and address-group tree share association leav
   );
   expect(flat).toHaveLength(1);
   expect(flat[0]!.leaves?.[0]?.address).toBe('1.1.1');
+  expect(flat[0]!.branchRole).toBe('target');
+  expect(flat[0]!.branchOption).toEqual(expect.objectContaining({ address: '0/1/2', name: 'Licht' }));
 
   const grouped = buildAddressGroupAssociationTree(
     [{ address: '0/1/2', name: 'Licht' }],

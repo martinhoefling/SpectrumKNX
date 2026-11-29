@@ -108,7 +108,8 @@ export function ProjectUploadWizard({ onSuccess, isClosable = false, onClose }: 
 
         <p style={{ color: 'var(--text-dim)', lineHeight: 1.6, zIndex: 1 }}>
           It looks like you haven't provided a KNX project via environment variables.
-          Please upload your ETS Project file (.knxproj) and password below to enable monitoring and analysis.
+          Please upload your ETS Project file (.knxproj) and password below to enable names, building structure and DPT mappings.
+          {isClosable && ' You can also continue without a project and upload one later from Settings.'}
         </p>
 
         {error && (
@@ -181,6 +182,26 @@ export function ProjectUploadWizard({ onSuccess, isClosable = false, onClose }: 
               'Upload & Start'
             )}
           </button>
+
+          {isClosable && onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={isLoading}
+              style={{
+                padding: '0.65rem',
+                borderRadius: '8px',
+                border: '1px solid var(--border-color)',
+                background: 'transparent',
+                color: 'var(--text-dim)',
+                fontWeight: 500,
+                fontSize: '0.9rem',
+                cursor: isLoading ? 'not-allowed' : 'pointer',
+              }}
+            >
+              Continue without project
+            </button>
+          )}
         </form>
       </div>
     </div>

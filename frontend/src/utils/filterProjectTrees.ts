@@ -24,6 +24,13 @@ export interface NestedFilterNode {
   observed?: boolean;
   /** Paint observed as PA sender (dimmed) vs GA destination (weaker). */
   observedRole?: 'source' | 'target';
+  /**
+   * When set, this node is an association address (GA under Source Assoc,
+   * PA under Target Assoc) rather than a grouping branch (line, function, …).
+   */
+  branchOption?: FilterOption;
+  /** TT role for `branchOption`: target = GA, source = PA. */
+  branchRole?: 'source' | 'target';
 }
 
 function deviceLeaf(address: string, name: string): FilterOption {
@@ -650,13 +657,16 @@ function associationBranchFromLeaf(
   // assoc-dev → device PA branch; assoc-ga → GA branch.
   const asDeviceBranch = idPrefix.includes('dev');
   const observed = !!(leaf.observed || linked.some(l => l.observed));
+  const branchRole = asDeviceBranch ? 'source' as const : 'target' as const;
   return {
     id: `${idPrefix}:${addr}`,
     label: addr,
     sublabel: leaf.name || undefined,
     leaves: linked,
+    branchOption: leaf,
+    branchRole,
     ...(observed
-      ? { observed: true, observedRole: asDeviceBranch ? 'source' as const : 'target' as const }
+      ? { observed: true, observedRole: branchRole }
       : {}),
   };
 }

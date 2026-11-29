@@ -2,7 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { ChevronDown, ChevronRight, Clock } from 'lucide-react';
 import { SendToGaPopover } from './SendToGaPopover';
 import { TriCheckbox } from './TriCheckbox';
-import { ChevronSpacer, CHEVRON_SIZE, FilterTreeLabel } from './filterTreeLabel';
+import { anyHasName, ChevronSpacer, CHEVRON_SIZE, FilterTreeLabel } from './filterTreeLabel';
 import { keyColCh } from '../utils/keyColCh';
 import type { FilterOption } from '../types/filters';
 import type { Telegram } from '../hooks/useWebSocket';
@@ -77,13 +77,14 @@ interface LeafRowProps {
   actions?: React.ReactNode;
   /** Keep the action strip visible without hover (a toggle is on, or a colour is set). */
   pinActions?: boolean;
+  reserveNameLine?: boolean;
 }
 
 const LEAF_ICON_SLOT = '1.625rem';
 
 const LeafRow: React.FC<LeafRowProps> = ({
   address, name, keyColCh: colCh, dptMain, dptSub, checked, count, onToggle, onInvertOthers, onLastSeen, isGA, writeEnabled, onGotoTelegram,
-  panelMatched = false, jobActive = false, actions, pinActions = false,
+  panelMatched = false, jobActive = false, actions, pinActions = false, reserveNameLine = true,
 }) => {
   const [hovered, setHovered] = useState(false);
   // Selected leaves, and leaves with a toggle or colour, keep icons visible without hover.
@@ -124,6 +125,7 @@ const LeafRow: React.FC<LeafRowProps> = ({
         keyColCh={colCh}
         variant="leaf"
         addrRole={isGA ? 'target' : 'source'}
+        reserveNameLine={reserveNameLine}
         afterAddress={writeEnabled && isGA ? (
           <div onClick={e => e.stopPropagation()}>
             <SendToGaPopover
@@ -274,6 +276,7 @@ export const KnxAddressTree: React.FC<KnxAddressTreeProps> = ({
   leafExtras, branchExtras,
   sendPanelAddresses, activeSendJobAddresses, treeId,
 }) => {
+  const reserveNameLine = useMemo(() => anyHasName(entries), [entries]);
 
   const q = searchQuery.toLowerCase();
   const [openMap, setOpenMap] = useState<Record<string, boolean>>(() => storedOpen(treeId));
@@ -431,6 +434,7 @@ export const KnxAddressTree: React.FC<KnxAddressTreeProps> = ({
                   jobActive={!!activeSendJobAddresses?.has(e.address!)}
                   actions={extra?.actions}
                   pinActions={extra?.pin}
+                  reserveNameLine={reserveNameLine}
                 />
               );
               })}
@@ -495,6 +499,7 @@ export const KnxAddressTree: React.FC<KnxAddressTreeProps> = ({
                       jobActive={!!activeSendJobAddresses?.has(e.address!)}
                       actions={extra?.actions}
                       pinActions={extra?.pin}
+                      reserveNameLine={reserveNameLine}
                     />
                   );
                   })}

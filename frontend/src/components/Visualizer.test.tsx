@@ -57,10 +57,18 @@ vi.mock('./MixedChart', () => ({
 vi.mock('./TimelineChart', () => ({ TimelineChart: () => <div data-chart-root data-testid="chart" /> }));
 vi.mock('./EventDotsChart', () => ({ EventDotsChart: () => <div data-chart-root data-testid="chart" /> }));
 vi.mock('./TimeBrush', () => ({
-  TimeBrush: ({ disabled, minTime, maxTime, onChange }: {
-    disabled?: boolean; minTime: number; maxTime: number; onChange: (value: [number, number]) => void;
+  TimeBrush: ({ disabled, minTime, maxTime, value, onChange }: {
+    disabled?: boolean; minTime: number; maxTime: number; value: [number, number] | null;
+    onChange: (value: [number, number]) => void;
   }) => (
-    <div data-testid="ruler" data-disabled={String(!!disabled)}>
+    <div
+      data-testid="ruler"
+      data-disabled={String(!!disabled)}
+      data-min={String(minTime)}
+      data-max={String(maxTime)}
+      data-value-min={value ? String(value[0]) : ''}
+      data-value-max={value ? String(value[1]) : ''}
+    >
       <button type="button" onClick={() => onChange([(minTime + maxTime) / 2, maxTime])}>zoom to newest half</button>
       <button type="button" onClick={() => onChange([minTime, (minTime + maxTime) / 2])}>move right handle left</button>
     </div>
@@ -219,6 +227,25 @@ describe('Visualizer', () => {
     it('takes input for a real time range', () => {
       renderVisualizer();
       expect(screen.getByTestId('ruler')).toHaveAttribute('data-disabled', 'false');
+    });
+
+    it('on first display places both handles at the full buffer ends', () => {
+      const bufStart = MIN - 2 * HOUR;
+      const bufEnd = MIN + 3 * HOUR;
+      // Plotted charts only cover MIN…MIN+HOUR; buffer telegrams are wider.
+      const telegrams = [
+        { timestamp: new Date(bufStart).toISOString(), destination: '0/0/1' },
+        { timestamp: new Date(MIN).toISOString(), destination: '1/1/1' },
+        { timestamp: new Date(MIN + HOUR).toISOString(), destination: '1/1/1' },
+        { timestamp: new Date(bufEnd).toISOString(), destination: '9/9/9' },
+      ];
+      renderVisualizer({ telegrams: telegrams as never[], zoomRange: null });
+      const ruler = screen.getByTestId('ruler');
+      // Track + selection (left/right handles) span the whole buffer, not plotted GAs.
+      expect(ruler).toHaveAttribute('data-min', String(bufStart));
+      expect(ruler).toHaveAttribute('data-max', String(bufEnd));
+      expect(ruler).toHaveAttribute('data-value-min', String(bufStart));
+      expect(ruler).toHaveAttribute('data-value-max', String(bufEnd));
     });
 
     it('stays on screen, disabled, when all data is at a single instant', () => {

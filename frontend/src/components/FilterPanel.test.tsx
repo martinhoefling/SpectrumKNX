@@ -168,6 +168,145 @@ test('each filter set always shows Source, Target, Type and DPT', () => {
   }
 });
 
+test('without a project Source hides Lines/Locations/Trades and Association has no sub-views', () => {
+  render(
+    <FilterPanel
+      options={EMPTY_OPTIONS}
+      activeFilters={DEFAULT_FILTERS}
+      onFiltersChange={() => {}}
+      projectLoaded={false}
+    />,
+  );
+  openCategory('Source');
+  const source = categorySection('source');
+  expect(source.getByRole('tab', { name: 'Devices' })).toBeInTheDocument();
+  expect(source.getByRole('tab', { name: 'Association' })).toBeInTheDocument();
+  expect(source.queryByRole('tab', { name: 'Lines' })).not.toBeInTheDocument();
+  expect(source.queryByRole('tab', { name: 'Locations' })).not.toBeInTheDocument();
+  expect(source.queryByRole('tab', { name: 'Trades' })).not.toBeInTheDocument();
+  fireEvent.click(source.getByRole('tab', { name: 'Association' }));
+  expect(source.queryByRole('tab', { name: 'Groups' })).not.toBeInTheDocument();
+  expect(source.queryByRole('tab', { name: 'Hierarchy' })).not.toBeInTheDocument();
+  expect(source.queryByRole('tab', { name: 'Functions' })).not.toBeInTheDocument();
+});
+
+test('without a project Target hides Hierarchy/Functions and Association has no sub-views', () => {
+  render(
+    <FilterPanel
+      options={EMPTY_OPTIONS}
+      activeFilters={DEFAULT_FILTERS}
+      onFiltersChange={() => {}}
+      projectLoaded={false}
+    />,
+  );
+  openCategory('Target');
+  const target = categorySection('target');
+  expect(target.getByRole('tab', { name: 'Groups' })).toBeInTheDocument();
+  expect(target.getByRole('tab', { name: 'Association' })).toBeInTheDocument();
+  expect(target.queryByRole('tab', { name: 'Hierarchy' })).not.toBeInTheDocument();
+  expect(target.queryByRole('tab', { name: 'Functions' })).not.toBeInTheDocument();
+  fireEvent.click(target.getByRole('tab', { name: 'Association' }));
+  expect(target.queryByRole('tab', { name: 'Devices' })).not.toBeInTheDocument();
+  expect(target.queryByRole('tab', { name: 'Lines' })).not.toBeInTheDocument();
+  expect(target.queryByRole('tab', { name: 'Locations' })).not.toBeInTheDocument();
+});
+
+test('without a project Devices and Groups list buffer PAs/GAs', () => {
+  const telegrams = [
+    {
+      source_address: '1.1.9',
+      target_address: '9/9/9',
+      simplified_type: 'Write',
+      direction: 'Incoming',
+      dpt_main: 1,
+      dpt_sub: 1,
+    },
+  ];
+  render(
+    <FilterPanel
+      options={EMPTY_OPTIONS}
+      activeFilters={DEFAULT_FILTERS}
+      onFiltersChange={() => {}}
+      telegrams={telegrams}
+      projectLoaded={false}
+    />,
+  );
+  openCategory('Source');
+  const sourceLeaf = categorySection('source').getByText('1.1.9').closest('[data-filter-leaf]') as HTMLElement;
+  expect(sourceLeaf.querySelector('.tt-subtitle')).toBeNull();
+  openCategory('Target');
+  const targetLeaf = categorySection('target').getByText('9/9/9').closest('[data-filter-leaf]') as HTMLElement;
+  expect(targetLeaf.querySelector('.tt-subtitle')).toBeNull();
+});
+
+test('without a project Source Association lists buffer sources of set-target GAs', () => {
+  const onChange = vi.fn();
+  const telegrams = [
+    {
+      source_address: '1.1.9',
+      target_address: '9/9/9',
+      simplified_type: 'Write',
+      direction: 'Incoming',
+      dpt_main: 1,
+      dpt_sub: 1,
+    },
+    {
+      source_address: '2.2.2',
+      target_address: '8/8/8',
+      simplified_type: 'Write',
+      direction: 'Incoming',
+      dpt_main: 1,
+      dpt_sub: 1,
+    },
+  ];
+  render(
+    <FilterPanel
+      options={EMPTY_OPTIONS}
+      activeFilters={{ ...DEFAULT_FILTERS, targets: ['9/9/9'] }}
+      onFiltersChange={onChange}
+      telegrams={telegrams}
+      projectLoaded={false}
+    />,
+  );
+  openCategory('Source');
+  fireEvent.click(categorySection('source').getByRole('tab', { name: 'Association' }));
+  expect(categorySection('source').getByText('9/9/9')).toBeInTheDocument();
+  expect(categorySection('source').getByText('1.1.9')).toBeInTheDocument();
+  expect(categorySection('source').queryByText('2.2.2')).not.toBeInTheDocument();
+  expect(categorySection('source').getByText('1.1.9').closest('[data-filter-leaf]')!.querySelector('.tt-subtitle')).toBeNull();
+  fireEvent.click(categorySection('source').getByText('1.1.9'));
+  expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ sources: ['1.1.9'] }));
+});
+
+test('without a project Target Association lists buffer GAs of set-source PAs', () => {
+  const onChange = vi.fn();
+  const telegrams = [
+    {
+      source_address: '1.1.9',
+      target_address: '9/9/9',
+      simplified_type: 'Write',
+      direction: 'Incoming',
+      dpt_main: 1,
+      dpt_sub: 1,
+    },
+  ];
+  render(
+    <FilterPanel
+      options={EMPTY_OPTIONS}
+      activeFilters={{ ...DEFAULT_FILTERS, sources: ['1.1.9'] }}
+      onFiltersChange={onChange}
+      telegrams={telegrams}
+      projectLoaded={false}
+    />,
+  );
+  openCategory('Target');
+  fireEvent.click(categorySection('target').getByRole('tab', { name: 'Association' }));
+  expect(categorySection('target').getByText('1.1.9')).toBeInTheDocument();
+  expect(categorySection('target').getByText('9/9/9')).toBeInTheDocument();
+  fireEvent.click(categorySection('target').getByText('9/9/9'));
+  expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ targets: ['9/9/9'] }));
+});
+
 test('hides the notice while project status is unknown', () => {
   render(
     <FilterPanel
@@ -1467,6 +1606,43 @@ test('Compact keeps leaf order when a marked Devices entry is unchecked', () => 
     />,
   );
   expect(flatLeafOrder('source')).toEqual(['1.2.3', '2.0.1']);
+});
+
+test('Compact keeps a Devices leaf after its buffer telegram is gone', () => {
+  const telegram = {
+    source_address: '9.9.9',
+    target_address: '9/9/9',
+    simplified_type: 'Write',
+    direction: 'Incoming',
+    dpt_main: 1,
+    dpt_sub: 1,
+  };
+  const { rerender } = render(
+    <FilterPanel
+      options={EMPTY_OPTIONS}
+      activeFilters={{ ...DEFAULT_FILTERS, sources: ['9.9.9'] }}
+      onFiltersChange={() => {}}
+      telegrams={[telegram]}
+      projectLoaded={false}
+    />,
+  );
+  openCategory('Source');
+  clickCompact('source');
+  expect(categorySection('source').getByText('9.9.9')).toBeInTheDocument();
+
+  rerender(
+    <FilterPanel
+      options={EMPTY_OPTIONS}
+      activeFilters={DEFAULT_FILTERS}
+      onFiltersChange={() => {}}
+      telegrams={[]}
+      projectLoaded={false}
+    />,
+  );
+  expect(categorySection('source').getByText('9.9.9')).toBeInTheDocument();
+
+  fireEvent.click(categoryBar('source').getByRole('button', { name: 'Compact' }), { ctrlKey: true });
+  expect(categorySection('source').queryByText('9.9.9')).not.toBeInTheDocument();
 });
 
 test('Ctrl-click Compact refreshes sticky Devices list and drops unselected leaves', () => {
@@ -3079,6 +3255,41 @@ test('Source Association Groups: set-target GA with buffer device leaf toggles s
   expect(await categorySection('source').findByText('1.2.3')).toBeInTheDocument();
   fireEvent.click(categorySection('source').getByText('1.2.3'));
   expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ sources: ['1.2.3'] }));
+});
+
+test('Source Association Groups render GA branches with the shared target stack and send icon', async () => {
+  vi.stubGlobal('fetch', mockFetch({ '/api/building': DUAL_BUILDING }));
+  const telegrams = [
+    {
+      source_address: '1.2.3',
+      target_address: '0/1/2',
+      simplified_type: 'Write',
+      direction: 'Incoming',
+      dpt_main: 1,
+      dpt_sub: 1,
+    },
+  ];
+  render(
+    <FilterPanel
+      options={GA_OPTIONS}
+      activeFilters={{ ...DEFAULT_FILTERS, targets: ['0/1/2'] }}
+      onFiltersChange={() => {}}
+      telegrams={telegrams}
+      projectLoaded
+      writeEnabled
+    />,
+  );
+
+  openCategory('Source');
+  fireEvent.click(await categorySection('source').findByRole('tab', { name: 'Association' }));
+  const gaBranch = (await categorySection('source').findByText('0/1/2')).closest('[data-filter-branch]') as HTMLElement;
+  expect(gaBranch).toHaveAttribute('data-assoc-address', '0/1/2');
+  expect(within(gaBranch).getByText('0/1/2')).toHaveClass('tt-addr', 'tt-addr-target');
+  expect(within(gaBranch).getByText('Licht Küche')).toHaveClass('tt-subtitle', 'tt-subtitle-target-name');
+  expect(within(gaBranch).getByTitle('Send to this GA')).toBeInTheDocument();
+  const paLeaf = categorySection('source').getByText('1.2.3').closest('[data-filter-leaf]') as HTMLElement;
+  expect(within(paLeaf).getByText('1.2.3')).toHaveClass('tt-addr', 'tt-addr-source');
+  expect(within(paLeaf).queryByTitle('Send to this GA')).not.toBeInTheDocument();
 });
 
 test('Source Association GAs = set targets ∪ buffer GAs of selected set sources', async () => {

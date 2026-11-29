@@ -33,6 +33,16 @@ interface FilterTreeLabelProps {
   afterAddress?: React.ReactNode;
   /** Trailing icons / badge on the address key line. */
   actions?: React.ReactNode;
+  /**
+   * Keep an empty name line so leaves share one height. Off when the list has
+   * no names (no ETS project).
+   */
+  reserveNameLine?: boolean;
+}
+
+/** True when any address in the list has an ETS name — then reserve a name line. */
+export function anyHasName(items: readonly { name?: string | null }[]): boolean {
+  return items.some(item => Boolean((item.name ?? '').trim()));
 }
 
 /**
@@ -41,7 +51,7 @@ interface FilterTreeLabelProps {
  */
 export const FilterTreeLabel: React.FC<FilterTreeLabelProps> = ({
   keyText, descText, keyColCh: colCh, variant = 'group', addrRole = 'source',
-  sending = false, observed = false, afterAddress, actions,
+  sending = false, observed = false, afterAddress, actions, reserveNameLine = true,
 }) => {
   const frameRole = addrRole === 'target' ? 'target' : 'source';
   const frame = associationLeafFrameStyle(sending, observed, frameRole);
@@ -52,7 +62,7 @@ export const FilterTreeLabel: React.FC<FilterTreeLabelProps> = ({
         role={addrRole}
         address={keyText}
         name={descText}
-        reserveNameLine
+        reserveNameLine={reserveNameLine}
         addressStyle={frame}
         afterAddress={afterAddress}
         actions={actions}
