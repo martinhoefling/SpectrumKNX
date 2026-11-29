@@ -8,7 +8,7 @@ import type { SelectVisibleOpts } from './selectVisibleTelegrams';
 
 const opts: SelectVisibleOpts = {
   filterSets: [],
-  // Master off = unfiltered identity path (empty applied + master on matches nothing).
+  // Master off = unfiltered identity path (empty applied sets also allow-all).
   filtersEnabled: false,
   quickFilterOpen: false,
   quickFilterEnabled: false,

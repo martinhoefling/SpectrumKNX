@@ -216,4 +216,4 @@ Nicht „neu geschlossen“, aber die Umsetzung baut darauf auf bzw. verfeinert 
 
 - Sehr großes Frontend-Diff; sinnvoll nach Bereichen reviewen: FilterPanel/types → TelegramTable → Focus → Visualizer → Persistence.
 - Screenshots aus lokaler Session mit geladenem `.knxproj` und Live-Bus/Buffer (`docs/pr-filter-and-focus/`).
-- Leeres Filter-Set bei eingeschaltetem Master zeigt keine Telegramme (bewusst).
+- Leeres Filter-Set (keine Selections) bei eingeschaltetem Master = allow-all (klassisch); leere Sets weiten OR nicht.

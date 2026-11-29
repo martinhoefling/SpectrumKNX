@@ -879,8 +879,8 @@ export function hasActiveFilterSetsCategoryPower(sets: readonly FilterSet[]): bo
 
 /**
  * Telegram matches when it matches any applied set (OR).
- * No applied sets ⇒ match nothing (an empty / initial filter set is not
- * “allow all”; the master Power-off path bypasses this and shows everything).
+ * No applied sets ⇒ false (OR of zero predicates). Display paths treat an
+ * empty applied list as unfiltered via `noMainFilter` / master-off instead.
  */
 export function matchesAnyFilterSet(
   t: FilterableTelegram,

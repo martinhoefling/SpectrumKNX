@@ -171,16 +171,18 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
     [telegrams, sortConfig]
   );
 
-  // Master switch off (#436): behave as if no filter were set — for the rows
-  // shown and for what the next load asks the server for — but keep the sets.
-  // Entries switched off one by one (#437) are left out as well.
+  // Applied sets for in-memory matching (same as live): master is a separate flag.
+  const appliedSets = useMemo(() => appliedFilterSets(filterSets), [filterSets]);
+  const appliedFilters = useMemo(() => enabledFilters(activeFilters), [activeFilters]);
+  // Master off (#436): next server load is unfiltered; selections stay in the sets.
+  // Entries switched off one by one (#437) are already left out of appliedSets.
   const effectiveFilterSets = useMemo(
-    () => (filtersEnabled ? appliedFilterSets(filterSets) : []),
-    [filtersEnabled, filterSets],
+    () => (filtersEnabled ? appliedSets : []),
+    [filtersEnabled, appliedSets],
   );
   const effectiveFilters = useMemo(
-    () => (filtersEnabled ? enabledFilters(activeFilters) : withoutSelections(activeFilters)),
-    [filtersEnabled, activeFilters],
+    () => (filtersEnabled ? appliedFilters : withoutSelections(activeFilters)),
+    [filtersEnabled, appliedFilters, activeFilters],
   );
   const filtering = effectiveFilterSets.length > 0;
 
@@ -228,10 +230,10 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
     return map;
   }, [markedKeys, mouseSelectedKeys]);
   const deltaExpandedHistory = useMemo(() => selectVisibleTelegrams(sortedTelegrams, {
-    // `effectiveFilterSets` already respects the master switch (empty when off).
-    filterSets: effectiveFilterSets,
-    activeFilters: effectiveFilters,
-    filtersEnabled: true,
+    // Mirror live: pass applied sets + the real master switch (empty sets = allow-all).
+    filterSets: appliedSets,
+    activeFilters: appliedFilters,
+    filtersEnabled,
     quickFilterOpen,
     quickFilterEnabled,
     quickPatterns,
@@ -241,7 +243,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
     contextForAllMatches,
     markReasons,
   }), [
-    sortedTelegrams, effectiveFilterSets, effectiveFilters, flaggedBeforeKeys, flaggedAfterKeys,
+    sortedTelegrams, appliedSets, appliedFilters, filtersEnabled, flaggedBeforeKeys, flaggedAfterKeys,
     contextForAllMatches, quickFilterOpen, quickFilterEnabled, quickPatterns, quickColumnEnabled,
     markReasons,
   ]);

@@ -30,8 +30,8 @@ export interface SelectVisibleOpts {
   /**
    * Applied filter sets (each already through `enabledFilters`, empty sets
    * omitted). OR'd together. A single set preserves classic AND behaviour.
-   * When `filtersEnabled` and this list is empty, no row matches (initial /
-   * empty filter set is not “allow all”).
+   * Master off or an empty list ⇒ every row matches (classic “no filter”).
+   * Empty sets never OR-widen: they are dropped before this list is built.
    */
   filterSets: ActiveFilters[];
   /**
@@ -51,11 +51,11 @@ export interface SelectVisibleOpts {
 }
 
 /**
- * Master off ⇒ every row passes. Master on with zero applied sets (empty /
- * initial filter set) is still filtering: it matches nothing, not “allow all”.
+ * Master off or zero applied sets ⇒ every row passes (classic allow-all).
+ * Callers still drop empty sets from OR so they cannot widen other sets.
  */
 function noMainFilter(opts: SelectVisibleOpts): boolean {
-  return !opts.filtersEnabled;
+  return !opts.filtersEnabled || opts.filterSets.length === 0;
 }
 
 function deltaSourceFilters(opts: SelectVisibleOpts): ActiveFilters[] {

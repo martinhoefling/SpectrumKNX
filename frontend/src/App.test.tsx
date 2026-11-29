@@ -7,8 +7,8 @@ import { rebuildGaReadResponseIndex } from './utils/groupValueEvents';
 import { DEFAULT_UI_STATE, UI_STORAGE_KEY, saveUiState } from './utils/uiState';
 
 /**
- * Starts the app with the filter master off for this test. With the master on
- * an empty filter set matches nothing, so the list would have no rows to scroll.
+ * Starts the app with the filter master off for this test (explicit unfiltered
+ * path; empty applied sets also allow-all while the master is on).
  */
 const startWithFilterMasterOff = () => {
   const before = localStorage.getItem(UI_STORAGE_KEY);

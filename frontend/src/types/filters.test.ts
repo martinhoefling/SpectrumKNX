@@ -640,7 +640,7 @@ describe('filter sets OR (multi-filter-set-or)', () => {
     expect(matchesAnyFilterSet(drop, applied)).toBe(false);
   });
 
-  test('matchesAnyFilterSet with no applied sets matches nothing (not allow-all)', () => {
+  test('matchesAnyFilterSet with no applied sets is false (OR of zero; display allow-all is elsewhere)', () => {
     const t = { source_address: '1.1.1', target_address: '0/1/2', simplified_type: 'Write' };
     expect(matchesAnyFilterSet(t, [])).toBe(false);
     expect(appliedFilterSets([createFilterSet({ id: 'empty' })])).toEqual([]);

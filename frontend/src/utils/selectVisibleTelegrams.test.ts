@@ -10,7 +10,7 @@ import {
 
 const baseOpts = {
   filterSets: [] as typeof DEFAULT_FILTERS[],
-  // Master off = unfiltered list. Master on + empty applied sets matches nothing.
+  // Master off or empty applied sets = classic unfiltered list.
   filtersEnabled: false,
   quickFilterOpen: false,
   quickFilterEnabled: false,
@@ -32,9 +32,9 @@ describe('filtersVisibleRows', () => {
     expect(filtersVisibleRows(baseOpts)).toBe(false);
   });
 
-  it('is on while the master is on even with an empty initial filter set', () => {
-    // Empty applied sets still filter (match nothing) — not “allow all”.
-    expect(filtersVisibleRows({ ...baseOpts, filtersEnabled: true })).toBe(true);
+  it('is off while the master is on with an empty initial filter set', () => {
+    // Empty applied sets = classic allow-all (same as master off).
+    expect(filtersVisibleRows({ ...baseOpts, filtersEnabled: true })).toBe(false);
   });
 
   it('is on for a side panel selection', () => {
@@ -84,7 +84,7 @@ describe('selectVisibleTelegrams', () => {
     expect(selectVisibleTelegrams(sorted, baseOpts).items).toBe(sorted);
   });
 
-  it('matches nothing for an empty initial filter set while the master is on', () => {
+  it('returns every row for an empty initial filter set while the master is on', () => {
     const sorted = [
       makeTelegram({ timestamp: '2024-01-01T10:00:02.000Z', raw_hex: '0x2' }),
       makeTelegram({ timestamp: '2024-01-01T10:00:01.000Z', raw_hex: '0x1' }),
@@ -93,7 +93,7 @@ describe('selectVisibleTelegrams', () => {
       ...baseOpts,
       filtersEnabled: true,
       filterSets: [],
-    }).items).toEqual([]);
+    }).items).toBe(sorted);
   });
 
   it('keeps a marked row the main filter would drop', () => {
