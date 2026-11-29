@@ -1,5 +1,5 @@
 import type { QuickFilterColumnEnabled, QuickPatterns } from './quickFilter';
-import { DEFAULT_QUICK_FILTER_COLUMN_ENABLED } from './quickFilter';
+import { DEFAULT_QUICK_FILTER_COLUMN_ENABLED, migrateLegacyQuickPatterns } from './quickFilter';
 
 export interface UiSessionState {
   quickFilter: {
@@ -130,7 +130,7 @@ function sanitize(p: Partial<StoredUiState>): UiSessionState {
     quickFilter: {
       open: typeof q.open === 'boolean' ? q.open : false,
       enabled: typeof q.enabled === 'boolean' ? q.enabled : false,
-      patterns,
+      patterns: migrateLegacyQuickPatterns(patterns),
       columnEnabled,
     },
     listFollow: typeof p.listFollow === 'boolean' ? p.listFollow : true,

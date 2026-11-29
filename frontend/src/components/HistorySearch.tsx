@@ -22,15 +22,26 @@ import { useOptionCounts } from '../hooks/useOptionCounts';
 import {
   countFilterSetsSelections,
   enabledFilters,
-  withoutSelections,
   clampQfDeltaToMax,
   appliedFilterSets,
   filterSetsFromFilters,
+  hasActiveFilters,
+  DEFAULT_FILTERS,
   type ActiveFilters,
   type AddFilterSetOpts,
   type FilterOptions,
   type FilterSet,
 } from '../types/filters';
+
+function unionAppliedSelections(sets: readonly ActiveFilters[]): Pick<ActiveFilters, 'sources' | 'targets' | 'types' | 'dpts'> {
+  const uniq = <T extends string | number>(arr: readonly T[]): T[] => [...new Set(arr)];
+  return {
+    sources: uniq(sets.flatMap(s => s.sources)),
+    targets: uniq(sets.flatMap(s => s.targets)),
+    types: uniq(sets.flatMap(s => s.types)),
+    dpts: uniq(sets.flatMap(s => s.dpts)),
+  };
+}
 
 export type LoaderTimeRange = {
   relValue: number;
@@ -115,11 +126,16 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
     if (!initialView || initialViewLoaded.current) return;
     initialViewLoaded.current = true;
     const limit = initialView.limit ?? loadLimit;
-    loadHistoryTelegrams(initialView.range, limit, initialView.filters)
+    const loadSets = initialView.filtersEnabled === false
+      ? []
+      : initialView.filterSets?.length
+        ? appliedFilterSets(initialView.filterSets)
+        : (hasActiveFilters(initialView.filters) ? [initialView.filters] : []);
+    loadHistoryTelegrams(initialView.range, limit, loadSets.length > 0 ? loadSets : undefined)
       .then(({ telegrams: loaded, metadata: meta }) => {
         setTelegrams(loaded);
         setMetadata(meta);
-        setFiltersAtLoad(initialView.filters);
+        setFiltersAtLoad({ ...DEFAULT_FILTERS, ...unionAppliedSelections(loadSets) });
         setLoadedRange(initialView.range);
         setIsVisualizerOpen(true);
       })
@@ -182,10 +198,6 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
     () => (filtersEnabled ? appliedSets : []),
     [filtersEnabled, appliedSets],
   );
-  const effectiveFilters = useMemo(
-    () => (filtersEnabled ? appliedFilters : withoutSelections(activeFilters)),
-    [filtersEnabled, appliedFilters, activeFilters],
-  );
   const filtering = effectiveFilterSets.length > 0;
 
   const [gotoRequest, setGotoRequest] = useState<ListGotoRequest | null>(null);
@@ -212,8 +224,8 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
       return next.length > loadLimit ? next.slice(0, loadLimit) : next;
     });
     setMetadata(meta || null);
-    // Snapshot the filters at load time so we can detect when they diverge
-    setFiltersAtLoad(effectiveFilters);
+    // Snapshot the applied OR union so loosening any set can offer a reload.
+    setFiltersAtLoad({ ...DEFAULT_FILTERS, ...unionAppliedSelections(effectiveFilterSets) });
     if (range) setLoadedRange(range);
   };
 
@@ -258,18 +270,19 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
   const filtersLessRestrictive = useMemo(() => {
     const atLoad = filtersAtLoad;
     if (!atLoad || telegrams.length === 0) return false;
+    const now = unionAppliedSelections(effectiveFilterSets);
     // A category became less restrictive if it had selections at load time
     // but now has fewer (or none) — data for the removed entries was never fetched.
     const wasFiltered = (arr: (string | number)[]) => arr.length > 0;
-    const nowHasFewer = (now: (string | number)[], then: (string | number)[]) =>
-      then.some(v => !now.includes(v as never));
+    const nowHasFewer = (nowVals: (string | number)[], then: (string | number)[]) =>
+      then.some(v => !nowVals.includes(v as never));
     return (
-      (wasFiltered(atLoad.sources) && nowHasFewer(effectiveFilters.sources, atLoad.sources)) ||
-      (wasFiltered(atLoad.targets) && nowHasFewer(effectiveFilters.targets, atLoad.targets)) ||
-      (wasFiltered(atLoad.types)   && nowHasFewer(effectiveFilters.types,   atLoad.types))   ||
-      (wasFiltered(atLoad.dpts)    && nowHasFewer(effectiveFilters.dpts,    atLoad.dpts))
+      (wasFiltered(atLoad.sources) && nowHasFewer(now.sources, atLoad.sources)) ||
+      (wasFiltered(atLoad.targets) && nowHasFewer(now.targets, atLoad.targets)) ||
+      (wasFiltered(atLoad.types)   && nowHasFewer(now.types,   atLoad.types))   ||
+      (wasFiltered(atLoad.dpts)    && nowHasFewer(now.dpts,    atLoad.dpts))
     );
-  }, [effectiveFilters, filtersAtLoad, telegrams.length]);
+  }, [effectiveFilterSets, filtersAtLoad, telegrams.length]);
 
   // Unfiltered buffer tallies; FilterPanel derives per-set facet leaf/header y.
   // Tallied only once the pane is open, as in the Group Monitor (#446).
@@ -283,10 +296,10 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
       ? 'var(--warning)'
       : 'var(--text-dim)';
   // Measured from TelegramTable so the seam meets the QF rule exactly.
-  const [filterPaneSeamTop, setFilterPaneSeamTop] = useState(PANE_HEADER_H);
-  useEffect(() => {
-    if (isVisualizerOpen || telegrams.length === 0) setFilterPaneSeamTop(PANE_HEADER_H);
-  }, [isVisualizerOpen, telegrams.length]);
+  const [listFilterSeamTop, setListFilterSeamTop] = useState(PANE_HEADER_H);
+  const filterPaneSeamTop = (isVisualizerOpen || telegrams.length === 0)
+    ? PANE_HEADER_H
+    : listFilterSeamTop;
 
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
@@ -446,8 +459,10 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
               selectedTargets={selectedVisualizationTargets}
               getShareLink={loadedRange ? () => buildViewUrl({
                 plot: selectedVisualizationTargets,
-                // A shared link carries what is applied, not what is parked.
                 filters: enabledFilters(activeFilters),
+                filterSets,
+                activeFilterSetId: activeFilterSetId ?? filterSets[0]?.id,
+                filtersEnabled,
                 range: loadedRange,
                 limit: loadLimit,
               }) : undefined}
@@ -546,7 +561,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
                 contextKeys={contextTelegramKeys}
                 infoBarOpen={infoBarOpen}
                 onInfoBarOpenChange={setInfoBarOpen}
-                onFilterStatusSeamTopChange={setFilterPaneSeamTop}
+                onFilterStatusSeamTopChange={setListFilterSeamTop}
               />
             </GaReadPhaseProvider>
           )}

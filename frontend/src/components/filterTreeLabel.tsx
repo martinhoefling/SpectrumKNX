@@ -41,6 +41,7 @@ interface FilterTreeLabelProps {
 }
 
 /** True when any address in the list has an ETS name — then reserve a name line. */
+// eslint-disable-next-line react-refresh/only-export-components -- shared by Filter trees
 export function anyHasName(items: readonly { name?: string | null }[]): boolean {
   return items.some(item => Boolean((item.name ?? '').trim()));
 }

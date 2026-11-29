@@ -678,7 +678,11 @@ export function addFilterSet(
   };
 }
 
-export function removeFilterSet(sets: FilterSet[], removeId: string): {
+export function removeFilterSet(
+  sets: FilterSet[],
+  removeId: string,
+  currentActiveId?: string,
+): {
   sets: FilterSet[];
   activeId: string;
 } {
@@ -686,9 +690,16 @@ export function removeFilterSet(sets: FilterSet[], removeId: string): {
     const only = sets[0] ?? createFilterSet({ id: 'fs-default', name: FILTER_SET_NAME_PLACEHOLDER });
     return { sets: [only], activeId: only.id };
   }
+  const removeIdx = sets.findIndex(s => s.id === removeId);
   const next = sets.filter(s => s.id !== removeId);
   const list = next.length > 0 ? next : defaultFilterSets();
-  return { sets: list, activeId: list[0]!.id };
+  if (currentActiveId && currentActiveId !== removeId && list.some(s => s.id === currentActiveId)) {
+    return { sets: list, activeId: currentActiveId };
+  }
+  // Deleted the active set (or no current id): keep the row above, else the
+  // set that slid into the same index.
+  const neighborIdx = removeIdx > 0 ? removeIdx - 1 : 0;
+  return { sets: list, activeId: list[Math.min(neighborIdx, list.length - 1)]!.id };
 }
 
 /**

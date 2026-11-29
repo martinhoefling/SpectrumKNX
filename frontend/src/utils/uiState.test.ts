@@ -117,6 +117,26 @@ test('focus fields default when absent from stored state', () => {
   expect(loaded?.focusDevices).toEqual([]);
 });
 
+test('migrates stored bare-regex and TYPE comma-list quick filters', () => {
+  localStorage.setItem(
+    UI_STORAGE_KEY,
+    JSON.stringify({
+      v: 1,
+      quickFilter: {
+        open: true,
+        enabled: true,
+        patterns: {
+          target: { top: '', bottom: 'Licht|Lampe' },
+          type: { top: 'write,read', bottom: '' },
+        },
+      },
+    }),
+  );
+  const loaded = loadUiState();
+  expect(loaded?.quickFilter.patterns.target?.bottom).toBe('regex:Licht|Lampe');
+  expect(loaded?.quickFilter.patterns.type?.top).toBe('regex:^(write|read)$');
+});
+
 test('drops pre-#309 single-string pattern cells instead of guessing top/bottom', () => {
   localStorage.setItem(
     UI_STORAGE_KEY,

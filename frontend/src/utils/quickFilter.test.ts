@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { activeQuickFilter, compileQuickFilters, makeTextMatcher } from './quickFilter';
+import { activeQuickFilter, compileQuickFilters, makeTextMatcher, migrateLegacyQuickPatterns, migrateLegacyQuickText } from './quickFilter';
 import { expandWithDeltaContext } from './deltaContextExpansion';
 import { classifyReadsInBuffer } from './groupValueEvents';
 import { anchorKey } from './anchorKey';
@@ -29,6 +29,40 @@ describe('makeTextMatcher', () => {
     expect(m('EG Licht')).toBe(true);
     expect(m('OG Heizung')).toBe(true);
     expect(m('OG Jalousie')).toBe(false);
+  });
+});
+
+describe('migrateLegacyQuickText', () => {
+  test('prefixes a bare regex with regex:', () => {
+    expect(migrateLegacyQuickText('Licht|Lampe')).toBe('regex:Licht|Lampe');
+    const m = makeTextMatcher(migrateLegacyQuickText('Licht|Lampe'));
+    expect(m('EG Licht')).toBe(true);
+    expect(m('Lampe Flur')).toBe(true);
+  });
+
+  test('leaves literals and regex: prefixes alone', () => {
+    expect(migrateLegacyQuickText('licht')).toBe('licht');
+    expect(migrateLegacyQuickText('regex:^EG')).toBe('regex:^EG');
+  });
+
+  test('TYPE comma lists become an anchored alternation', () => {
+    expect(migrateLegacyQuickText('write,read', { commaList: true })).toBe('regex:^(write|read)$');
+    const m = makeTextMatcher(migrateLegacyQuickText('write,read', { commaList: true }));
+    expect(m('Write')).toBe(true);
+    expect(m('Read')).toBe(true);
+    expect(m('Response')).toBe(false);
+  });
+});
+
+describe('migrateLegacyQuickPatterns', () => {
+  test('migrates name and TYPE cells only', () => {
+    const next = migrateLegacyQuickPatterns({
+      target: { top: '1/2/*', bottom: 'Licht|Lampe' },
+      type: { top: 'write,read', bottom: '' },
+    });
+    expect(next.target?.top).toBe('1/2/*');
+    expect(next.target?.bottom).toBe('regex:Licht|Lampe');
+    expect(next.type?.top).toBe('regex:^(write|read)$');
   });
 });
 

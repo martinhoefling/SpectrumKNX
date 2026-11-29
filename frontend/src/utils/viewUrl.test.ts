@@ -60,6 +60,19 @@ describe('parseViewUrl', () => {
     expect(v!.filters.deltaContextEnabled).toBe(false);
     expect(v!.filters.qfDeltaContextEnabled).toBe(true);
   });
+
+  test('qf_before without a sidepanel max is not clamped to 0', () => {
+    const v = parseViewUrl('?view=viz&rel=1h&qf_before=500&qf_after=250');
+    expect(v!.filters.deltaBeforeMs).toBe(0);
+    expect(v!.filters.qfDeltaBeforeMs).toBe(500);
+    expect(v!.filters.qfDeltaAfterMs).toBe(250);
+  });
+
+  test('SP Time-Delta in play clamps qf_before down to the max', () => {
+    const v = parseViewUrl('?view=viz&rel=1h&type=Write&before=200&qf_before=500');
+    expect(v!.filters.deltaBeforeMs).toBe(200);
+    expect(v!.filters.qfDeltaBeforeMs).toBe(200);
+  });
 });
 
 describe('buildViewUrl', () => {
@@ -132,6 +145,48 @@ describe('buildViewUrl', () => {
     expect(url).toContain('delta_max_off=1');
     expect(url).not.toContain('delta_off=');
     expect(parseViewUrl(url.slice(url.indexOf('?')))!.filters.deltaContextEnabled).toBe(false);
+  });
+
+  test('round-trips two OR filter sets and master-off', () => {
+    const a = { ...DEFAULT_FILTERS, sources: ['1.1.1'] };
+    const b = { ...DEFAULT_FILTERS, targets: ['0/1/2'] };
+    const sets = [
+      { id: 'fs-a', name: 'Licht', enabled: true, filters: a },
+      { id: 'fs-b', name: 'HVAC', enabled: false, filters: b },
+    ];
+    const url = buildViewUrl({
+      plot: ['1/2/3'],
+      filters: a,
+      filterSets: sets,
+      activeFilterSetId: 'fs-b',
+      filtersEnabled: false,
+      range: { kind: 'relative', seconds: 3600 },
+    });
+    expect(url).toContain('filters_off=1');
+    expect(url).toContain('f0_src=1.1.1');
+    expect(url).toContain('f1_en=0');
+    const parsed = parseViewUrl(url.slice(url.indexOf('?')))!;
+    expect(parsed.filtersEnabled).toBe(false);
+    expect(parsed.filterSets).toHaveLength(2);
+    expect(parsed.filterSets![0]!.filters.sources).toEqual(['1.1.1']);
+    expect(parsed.filterSets![1]!.enabled).toBe(false);
+    expect(parsed.activeFilterSetId).toBe(parsed.filterSets![1]!.id);
+  });
+
+  test('round-trips a QF window with no sidepanel max', () => {
+    const url = buildViewUrl({
+      plot: [],
+      filters: { ...DEFAULT_FILTERS, qfDeltaBeforeMs: 500, qfDeltaAfterMs: 250 },
+      range: { kind: 'relative', seconds: 3600 },
+    });
+    const q = new URLSearchParams(url.slice(url.indexOf('?') + 1));
+    expect(q.get('qf_before')).toBe('500');
+    expect(q.get('qf_after')).toBe('250');
+    expect(q.has('before')).toBe(false);
+    expect(q.has('after')).toBe(false);
+    const parsed = parseViewUrl(url.slice(url.indexOf('?')));
+    expect(parsed!.filters.qfDeltaBeforeMs).toBe(500);
+    expect(parsed!.filters.qfDeltaAfterMs).toBe(250);
   });
 
   test('absolute ranges keep datetime-local strings', () => {

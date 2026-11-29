@@ -11,7 +11,7 @@ import {
   sameWorkspaceApartFromLayout,
   type WorkspaceState,
 } from './workspaceState';
-import { DEFAULT_FILTERS, filterSetsFromFilters, timeDeltaFromFilters } from '../types/filters';
+import { DEFAULT_FILTERS, createFilterSet, filterSetsFromFilters, timeDeltaFromFilters } from '../types/filters';
 
 const sampleWorkspace = (): WorkspaceState => {
   const filters = {
@@ -129,6 +129,45 @@ describe('monitor URL encoding', () => {
       filterSets,
       activeFilterSetId: filterSets[0]!.id,
     });
+  });
+
+  it('round-trips an empty middle filter set (presence marker)', () => {
+    const a = filterSetsFromFilters({ ...DEFAULT_FILTERS, sources: ['1.1.1'] }, 'Licht')[0]!;
+    const b = filterSetsFromFilters(DEFAULT_FILTERS, '2')[0]!;
+    b.id = 'fs-empty';
+    const c = filterSetsFromFilters({ ...DEFAULT_FILTERS, targets: ['0/1/2'] }, 'HVAC')[0]!;
+    c.id = 'fs-hvac';
+    const ws: WorkspaceState = {
+      ...DEFAULT_WORKSPACE,
+      filters: a.filters,
+      filterSets: [a, b, c],
+      activeFilterSetId: a.id,
+    };
+    const search = buildMonitorSearch(ws);
+    const p = new URLSearchParams(search);
+    expect(p.get('f0_en')).toBe('1');
+    expect(p.get('f1_en')).toBe('1');
+    expect(p.get('f2_en')).toBe('1');
+    const parsed = parseMonitorSearch('?' + search)!;
+    expect(parsed.filterSets).toHaveLength(3);
+    expect(parsed.filterSets[1]!.filters.sources).toEqual([]);
+    expect(parsed.filterSets[2]!.filters.targets).toEqual(['0/1/2']);
+  });
+
+  it('round-trips a disabled empty second set', () => {
+    const a = filterSetsFromFilters({ ...DEFAULT_FILTERS, sources: ['1.1.1'] }, 'Licht')[0]!;
+    const b = createFilterSet({ id: 'fs-off', name: '2', enabled: false });
+    const ws: WorkspaceState = {
+      ...DEFAULT_WORKSPACE,
+      filters: a.filters,
+      filterSets: [a, b],
+      activeFilterSetId: a.id,
+    };
+    const search = buildMonitorSearch(ws);
+    expect(new URLSearchParams(search).get('f1_en')).toBe('0');
+    const parsed = parseMonitorSearch('?' + search)!;
+    expect(parsed.filterSets).toHaveLength(2);
+    expect(parsed.filterSets[1]!.enabled).toBe(false);
   });
 
   it('round-trips two OR filter sets through indexed URL params', () => {

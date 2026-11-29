@@ -19,6 +19,8 @@ export function resolvePlottedTargets(opts: {
    */
   allowedGas?: ReadonlySet<string> | readonly string[];
 }): string[] {
+  if (opts.visualizedGas.length === 0 && opts.visualizedDevices.length === 0) return [];
+
   const allowed = opts.allowedGas == null
     ? null
     : opts.allowedGas instanceof Set

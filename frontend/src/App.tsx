@@ -377,7 +377,9 @@ function App() {
   const [lastSeenLive, setLastSeenLive] = useState(initialUiState.lastSeenLive);
   // Master enable/disable of the filter set (#370): when off the list shows all
   // telegrams while activeFilters is preserved.
-  const [filtersEnabled, setFiltersEnabled] = useState(initialUiState.filtersEnabled);
+  const [filtersEnabled, setFiltersEnabled] = useState(
+    initialView?.filtersEnabled ?? initialUiState.filtersEnabled,
+  );
   const [activeTab, setActiveTab] = useState<'live' | 'history' | 'import'>(
     initialView ? 'history' : initialWorkspace?.tab ?? 'live',
   );
@@ -519,13 +521,16 @@ function App() {
   // ── Filter State ────────────────────────────────────────────────────────────
   const [filterOptions, setFilterOptions] = useState<FilterOptions>(EMPTY_FILTER_OPTIONS);
   const [filterSets, setFilterSets] = useState<FilterSet[]>(() => {
+    if (initialView?.filterSets?.length) return initialView.filterSets;
     if (initialWorkspace?.filterSets?.length) return initialWorkspace.filterSets;
     // A fresh window starts with the last entered Quick-Filter Δt window (#530).
     const legacy = initialView?.filters ?? initialWorkspace?.filters ?? withStoredDeltaContext(DEFAULT_FILTERS);
     return filterSetsFromFilters(legacy);
   });
   const [activeFilterSetId, setActiveFilterSetId] = useState(
-    () => initialWorkspace?.activeFilterSetId
+    () => initialView?.activeFilterSetId
+      ?? initialWorkspace?.activeFilterSetId
+      ?? (initialView?.filterSets?.[0]?.id)
       ?? (initialWorkspace?.filterSets?.[0]?.id)
       ?? 'fs-default',
   );
@@ -594,11 +599,11 @@ function App() {
 
   const handleRemoveFilterSet = useCallback((id: string) => {
     setFilterSets(prev => {
-      const { sets, activeId } = removeFilterSet(prev, id);
+      const { sets, activeId } = removeFilterSet(prev, id, activeFilterSetId);
       pendingActiveFilterSetIdRef.current = activeId;
       return ensureSoleFilterSetActive(sets);
     });
-  }, []);
+  }, [activeFilterSetId]);
 
   // Apply pending selection after filterSets commit (pairs with add/remove updaters).
   useEffect(() => {
@@ -663,7 +668,6 @@ function App() {
     if (prev === null) return;
     const nextMaster = masterEnabledFromFilterSetTransition(prev, filterSets);
     if (nextMaster === null) return;
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- master follows set-Power edges
     setFiltersEnabled(nextMaster);
   }, [filterSets]);
   // Active set applied — QF delta / Focus source/target still read this.
@@ -1390,25 +1394,20 @@ function App() {
   }, [liveView.matchedItems, liveView.contextKeys]);
   // Filter pane: unfiltered buffer tallies (incl. pause backlog). Focus badges
   // count the SP+QF-matched `focusTelegrams` inside FocusPanel.
-  const optionCountsRaw = useMemo(
-    () => (needOptionCounts ? countFilterOptions(ingestedTelegrams) : liveView.counts),
-    [needOptionCounts, ingestedTelegrams, liveView.counts],
-  );
-  const optionCounts = useThrottledValue(optionCountsRaw, OPTION_COUNTS_INTERVAL_MS, needOptionCounts);
-  // The filter pane tallies and links the buffer itself, and draws every leaf
-  // of its trees again when the buffer changes. Like the counts it is read by
-  // a person: it gets the buffer and the counts together, a few times a second
-  // while it is open and now and then while it is closed, not with every frame.
-  // Opening it, or a change of what the counts stand for, starts on the
-  // current buffer.
-  const filterPaneBufferRaw = useMemo(
-    () => ({ counts: optionCountsRaw, telegrams: ingestedTelegrams }),
-    [optionCountsRaw, ingestedTelegrams],
-  );
-  const filterPaneBuffer = useThrottledValue(
-    filterPaneBufferRaw,
-    showFilterPane ? OPTION_COUNTS_INTERVAL_MS : CLOSED_FILTER_PANE_INTERVAL_MS,
+  // Throttle the buffer first so countFilterOptions does not run on every
+  // frame-batch; the counts follow the same (throttled) telegram list.
+  const filterPaneTelegrams = useThrottledValue(
+    ingestedTelegrams,
+    needOptionCounts ? OPTION_COUNTS_INTERVAL_MS : CLOSED_FILTER_PANE_INTERVAL_MS,
     `${showFilterPane}|${needOptionCounts}`,
+  );
+  const optionCounts = useMemo(
+    () => (needOptionCounts ? countFilterOptions(filterPaneTelegrams) : liveView.counts),
+    [needOptionCounts, filterPaneTelegrams, liveView.counts],
+  );
+  const filterPaneBuffer = useMemo(
+    () => ({ counts: optionCounts, telegrams: filterPaneTelegrams }),
+    [optionCounts, filterPaneTelegrams],
   );
   // Side panel filter or Quick Filter in effect: the buffer count shows how
   // many telegrams the list holds out of the buffer.

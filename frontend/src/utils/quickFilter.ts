@@ -166,6 +166,47 @@ export const makeTextMatcher = (pattern: string): ((s: string) => boolean) => {
   return makeLiteralSubstringMatcher(trimmed);
 };
 
+const REGEX_META = /[.+*?^${}()|[\]\\]/;
+
+/**
+ * Rewrites a stored quick-filter text cell from the pre-`regex:` matcher
+ * (bare regex / TYPE comma lists) so it still matches after the substring
+ * default.
+ */
+export function migrateLegacyQuickText(pattern: string, opts?: { commaList?: boolean }): string {
+  const trimmed = pattern.trim();
+  if (trimmed.length === 0) return pattern;
+  if (trimmed.toLowerCase().startsWith('regex:')) return pattern;
+  if (trimmed.startsWith('"')) return pattern;
+  if (opts?.commaList && !trimmed.includes('"')) {
+    const tokens = trimmed.split(',').map(t => t.trim()).filter(Boolean);
+    if (tokens.length >= 2 && tokens.every(t => /^[A-Za-z0-9_+-]+$/.test(t))) {
+      return `regex:^(${tokens.join('|')})$`;
+    }
+  }
+  if (REGEX_META.test(trimmed)) return `regex:${trimmed}`;
+  return pattern;
+}
+
+/** Migrates name/TYPE text cells; address/time/value cells stay as stored. */
+export function migrateLegacyQuickPatterns(patterns: QuickPatterns): QuickPatterns {
+  const next: QuickPatterns = { ...patterns };
+  const nameCols = ['source', 'target', 'dpt'] as const;
+  for (const col of nameCols) {
+    const cell = next[col];
+    if (!cell) continue;
+    const bottom = migrateLegacyQuickText(cell.bottom);
+    if (bottom !== cell.bottom) next[col] = { ...cell, bottom };
+  }
+  const type = next.type;
+  if (type) {
+    const top = migrateLegacyQuickText(type.top, { commaList: true });
+    const bottom = migrateLegacyQuickText(type.bottom, { commaList: true });
+    if (top !== type.top || bottom !== type.bottom) next.type = { top, bottom };
+  }
+  return next;
+}
+
 /**
  * Search over several fields of a row (Focus list): the returned test is true
  * when the pattern is empty or any value matches it. The pattern is compiled

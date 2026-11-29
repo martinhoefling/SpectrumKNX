@@ -2,6 +2,14 @@ import { describe, expect, test } from 'vitest';
 import { resolvePlottedTargets } from './plottedTargets';
 
 describe('resolvePlottedTargets', () => {
+  test('no visualize toggles plots nothing without scanning telegrams', () => {
+    expect(resolvePlottedTargets({
+      visualizedDevices: [],
+      visualizedGas: [],
+      telegrams: [{ source_address: '1.0.89', target_address: '1/1/2' }],
+    })).toEqual([]);
+  });
+
   test('plots explicit GAs with no project listing', () => {
     expect(resolvePlottedTargets({
       visualizedDevices: [],

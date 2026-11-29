@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { DEFAULT_FILTERS, READ_OUTCOME_ANSWERED_MULTI, READ_OUTCOME_ANSWERED_ONE, READ_OUTCOME_UNANSWERED, addressesFromSpMatchingTelegrams, adjustFilterCounts, answeredReadSelectionState, appliedFilterSets, appliedFilterSetsForFacets, buildTelegramMatchContext, categoryMasterState, clampQfDeltaToMax, clearCategorySelections, countFacetFilterOptions, countFilterOptions, countFilteredBufferOptions, countSelections, createFilterSet, dptKey, addFilterSet, ensureSoleFilterSetActive, effectiveDeltaContext, enabledFilters, ensureEmptyCategoriesDisabled, filterSetsFromFilters, filtersForFacetCounts, focusAddressesFromAppliedFilters, hasActiveCategoryPower, hasActiveFilters, hasAnyFilterSetEnabled, isCategoryEnabled, isFilterDisabled, masterEnabledFromFilterSetTransition, matchesAnyFilterSet, matchesDpt, matchesTelegram, needFilteredBufferCounts, pruneDisabled, readTypeSelectionState, resolveFilterCounts, setAllCategoriesEnabled, spCapsQfDelta, spFilterLeavesNothing, syncCategoryPowers, toggleAnsweredReadParent, toggleCategoryEnabled, toggleFilterDisabled, toggleReadOutcome, toggleReadTypeParent, typesForHistoryApi, unionAppliedFilterAddresses, withFilterSetEnabledFromCategories, withTimeDelta, type FilterSection } from './filters';
+import { DEFAULT_FILTERS, READ_OUTCOME_ANSWERED_MULTI, READ_OUTCOME_ANSWERED_ONE, READ_OUTCOME_UNANSWERED, addressesFromSpMatchingTelegrams, adjustFilterCounts, answeredReadSelectionState, appliedFilterSets, appliedFilterSetsForFacets, buildTelegramMatchContext, categoryMasterState, clampQfDeltaToMax, clearCategorySelections, countFacetFilterOptions, countFilterOptions, countFilteredBufferOptions, countSelections, createFilterSet, dptKey, addFilterSet, removeFilterSet, ensureSoleFilterSetActive, effectiveDeltaContext, enabledFilters, ensureEmptyCategoriesDisabled, filterSetsFromFilters, filtersForFacetCounts, focusAddressesFromAppliedFilters, hasActiveCategoryPower, hasActiveFilters, hasAnyFilterSetEnabled, isCategoryEnabled, isFilterDisabled, masterEnabledFromFilterSetTransition, matchesAnyFilterSet, matchesDpt, matchesTelegram, needFilteredBufferCounts, pruneDisabled, readTypeSelectionState, resolveFilterCounts, setAllCategoriesEnabled, spCapsQfDelta, spFilterLeavesNothing, syncCategoryPowers, toggleAnsweredReadParent, toggleCategoryEnabled, toggleFilterDisabled, toggleReadOutcome, toggleReadTypeParent, typesForHistoryApi, unionAppliedFilterAddresses, withFilterSetEnabledFromCategories, withTimeDelta, type FilterSection } from './filters';
 
 describe('clearCategorySelections / syncCategoryPowers', () => {
   test('clears one category and forces empty Power off', () => {
@@ -749,6 +749,27 @@ describe('filter sets OR (multi-filter-set-or)', () => {
     const focus = focusAddressesFromAppliedFilters(applied, telegrams);
     expect(focus.sources.sort()).toEqual(['1.1.1', '9.9.9']);
     expect(focus.targets).toEqual(['0/1/1']);
+  });
+
+  test('removeFilterSet keeps the active set when a different set is deleted', () => {
+    const a = createFilterSet({ id: 'a', name: '1' });
+    const b = createFilterSet({ id: 'b', name: '2' });
+    const c = createFilterSet({ id: 'c', name: '3' });
+    const kept = removeFilterSet([a, b, c], 'b', 'c');
+    expect(kept.sets.map(s => s.id)).toEqual(['a', 'c']);
+    expect(kept.activeId).toBe('c');
+  });
+
+  test('removeFilterSet selects the neighbor when the active set is deleted', () => {
+    const a = createFilterSet({ id: 'a', name: '1' });
+    const b = createFilterSet({ id: 'b', name: '2' });
+    const c = createFilterSet({ id: 'c', name: '3' });
+    const middle = removeFilterSet([a, b, c], 'b', 'b');
+    expect(middle.sets.map(s => s.id)).toEqual(['a', 'c']);
+    expect(middle.activeId).toBe('a');
+    const first = removeFilterSet([a, b, c], 'a', 'a');
+    expect(first.sets.map(s => s.id)).toEqual(['b', 'c']);
+    expect(first.activeId).toBe('b');
   });
 
   test('addFilterSet appends an empty set and selects it', () => {

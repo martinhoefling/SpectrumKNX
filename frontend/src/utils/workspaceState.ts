@@ -16,6 +16,15 @@ import {
   type TimeDeltaContextMax,
 } from '../types/filters';
 import { getBasePath } from './basePath';
+import {
+  MAX_INDEXED_FILTER_SETS,
+  parseIndexedFilterSets,
+  readFilterParams,
+  writeFilterParams,
+  writeIndexedFilterSets,
+} from './filterUrl';
+
+export { MAX_INDEXED_FILTER_SETS };
 
 /**
  * Group Monitor workspace persistence (#211).
@@ -240,55 +249,6 @@ const withPrunedFilters = (ws: WorkspaceState): WorkspaceState => {
 // Filter params reuse the share-link vocabulary from viewUrl.ts (#150) so the
 // two URL formats stay consistent.
 
-/** Writes one set's filter fields onto `p` with an optional `f{i}_` prefix. */
-function writeFilterParams(p: URLSearchParams, f: ActiveFilters, prefix = ''): void {
-  if (f.sources.length > 0) p.set(`${prefix}src`, f.sources.join(','));
-  if (f.targets.length > 0) p.set(`${prefix}tgt`, f.targets.join(','));
-  if (f.types.length > 0) p.set(`${prefix}type`, f.types.join(','));
-  if (f.directions.length > 0) p.set(`${prefix}dir`, f.directions.join(','));
-  if (f.dpts.length > 0) p.set(`${prefix}dpt`, f.dpts.join(','));
-  if (f.disabled.length > 0) p.set(`${prefix}off`, f.disabled.join(','));
-  if (f.disabledCategories.length > 0) p.set(`${prefix}cat_off`, f.disabledCategories.join(','));
-  if (f.deltaBeforeMs > 0) {
-    p.set(`${prefix}before`, String(f.deltaBeforeMs));
-    p.set(`${prefix}qf_before`, String(f.qfDeltaBeforeMs));
-  } else if (f.qfDeltaBeforeMs > 0) {
-    p.set(`${prefix}qf_before`, String(f.qfDeltaBeforeMs));
-  }
-  if (f.deltaAfterMs > 0) {
-    p.set(`${prefix}after`, String(f.deltaAfterMs));
-    p.set(`${prefix}qf_after`, String(f.qfDeltaAfterMs));
-  } else if (f.qfDeltaAfterMs > 0) {
-    p.set(`${prefix}qf_after`, String(f.qfDeltaAfterMs));
-  }
-  if (!f.qfDeltaContextEnabled) p.set(`${prefix}delta_off`, '1');
-  // Power only matters with a window. Without one the app switches it off by
-  // itself, which must not turn the default workspace into a non-empty URL.
-  if (!f.deltaContextEnabled && (f.deltaBeforeMs > 0 || f.deltaAfterMs > 0)) {
-    p.set(`${prefix}delta_max_off`, '1');
-  }
-}
-
-function readFilterParams(p: URLSearchParams, prefix = ''): ActiveFilters {
-  return {
-    ...DEFAULT_FILTERS,
-    sources: list(p.get(`${prefix}src`)),
-    targets: list(p.get(`${prefix}tgt`)),
-    types: list(p.get(`${prefix}type`)),
-    directions: list(p.get(`${prefix}dir`)),
-    dpts: list(p.get(`${prefix}dpt`)),
-    deltaBeforeMs: Number(p.get(`${prefix}before`)) || 0,
-    deltaAfterMs: Number(p.get(`${prefix}after`)) || 0,
-    qfDeltaBeforeMs: Number(p.has(`${prefix}qf_before`) ? p.get(`${prefix}qf_before`) : p.get(`${prefix}before`)) || 0,
-    qfDeltaAfterMs: Number(p.has(`${prefix}qf_after`) ? p.get(`${prefix}qf_after`) : p.get(`${prefix}after`)) || 0,
-    qfDeltaContextEnabled: p.get(`${prefix}delta_off`) !== '1',
-    deltaContextEnabled: p.get(`${prefix}delta_max_off`) !== '1',
-    sourceTargetRelation: p.get(`${prefix}rel_st`) === 'OR' ? 'OR' : 'AND',
-    disabled: list(p.get(`${prefix}off`)),
-    disabledCategories: sanitizeDisabledCategories(list(p.get(`${prefix}cat_off`))),
-  };
-}
-
 /** Builds the query string for a workspace; empty when everything is default. */
 export function buildMonitorSearch(state: WorkspaceState): string {
   const p = new URLSearchParams();
@@ -309,14 +269,7 @@ export function buildMonitorSearch(state: WorkspaceState): string {
     // Single set: flat params (backward compatible share links).
     writeFilterParams(p, sets[0]?.filters ?? state.filters);
   } else {
-    sets.forEach((set, i) => {
-      const prefix = `f${i}_`;
-      if (set.name && set.name !== String(i + 1)) p.set(`${prefix}name`, set.name);
-      if (set.enabled === false) p.set(`${prefix}en`, '0');
-      writeFilterParams(p, set.filters, prefix);
-    });
-    const activeIdx = Math.max(0, sets.findIndex(s => s.id === state.activeFilterSetId));
-    if (activeIdx > 0) p.set('factive', String(activeIdx));
+    writeIndexedFilterSets(p, sets, state.activeFilterSetId);
   }
   // `rel_st` is no longer written — within a set filters combine with AND (#275).
   if (state.plot.length > 0) p.set('plot', state.plot.join(','));
@@ -328,27 +281,6 @@ export function buildMonitorSearch(state: WorkspaceState): string {
 }
 
 const list = (v: string | null): string[] => (v ? v.split(',').filter(Boolean) : []);
-
-/** Parses indexed `f0_*` / `f1_*` sets from a monitor URL; empty when absent. */
-function parseIndexedFilterSets(p: URLSearchParams): FilterSet[] {
-  const sets: FilterSet[] = [];
-  for (let i = 0; i < 16; i += 1) {
-    const prefix = `f${i}_`;
-    const hasAny = [...p.keys()].some(k => k.startsWith(prefix));
-    if (!hasAny) {
-      if (i === 0) continue;
-      break;
-    }
-    const name = p.get(`${prefix}name`) || String(i + 1);
-    sets.push(createFilterSet({
-      id: `fs-url-${i}`,
-      name,
-      enabled: p.get(`${prefix}en`) !== '0',
-      filters: readFilterParams(p, prefix),
-    }));
-  }
-  return sets;
-}
 
 /** Parses a `view=monitor` workspace URL; null for any other query. */
 export function parseMonitorSearch(search: string): WorkspaceState | null {
