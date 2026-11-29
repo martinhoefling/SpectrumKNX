@@ -269,8 +269,10 @@ interface TelegramTableProps {
   headerTrailing?: ReactNode;
 
   /**
-   * Bottom of the QF status rule (or the shared header when QF is closed), in
-   * px from the top of the telegram chrome — for the filter pane status seam.
+   * Bottom of the orange/gray status rule in px from the top of the telegram
+   * chrome — for the filter pane status seam. Meets the QF bar when that rule
+   * is on; otherwise the column header when a Focus filter is filtering; else
+   * the shared pane header.
    */
   onFilterStatusSeamTopChange?: (topPx: number) => void;
 }
@@ -1692,32 +1694,84 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   const infoFold = useCollapse(infoOpen, 'end');
   const quickFold = useCollapse(quickOpen);
 
-  // Filter status seam: meet the QF orange/gray rule when that bar is open
-  // *and* its power is on (idle/filtering). Power-off or closed → header.
+  // SOURCE / TARGET header Focus-filter toggles. Set, they keep only the
+  // addresses whose filter toggle is on in that Focus tab. The first such
+  // toggle turns the header on; the last one turns it off.
+  const sourceFilterCount = focusSourceAddresses?.length ?? 0;
+  const targetFilterCount = focusTargetAddresses?.length ?? 0;
+  const [sourceFocusOn, setSourceFocusOn] = useState(sourceFilterCount > 0);
+  const [targetFocusOn, setTargetFocusOn] = useState(targetFilterCount > 0);
+  const sourceFilterCountRef = useRef(sourceFilterCount);
+  const targetFilterCountRef = useRef(targetFilterCount);
+  useEffect(() => {
+    const prev = sourceFilterCountRef.current;
+    sourceFilterCountRef.current = sourceFilterCount;
+    if (sourceFilterCount === 0) setSourceFocusOn(false);
+    else if (prev === 0) setSourceFocusOn(true);
+  }, [sourceFilterCount]);
+  useEffect(() => {
+    const prev = targetFilterCountRef.current;
+    targetFilterCountRef.current = targetFilterCount;
+    if (targetFilterCount === 0) setTargetFocusOn(false);
+    else if (prev === 0) setTargetFocusOn(true);
+  }, [targetFilterCount]);
+  // QF open + power on owns the orange/gray rule. When QF is off (closed or
+  // power off) but a Focus filter is actively filtering, the column header
+  // carries that rule instead — and becomes the SP status-seam upper bound.
+  const qfOwnsStatusRule = quickOpen && quickEnabled;
+  const focusIsFiltering =
+    (sourceFocusOn && sourceFilterCount > 0) ||
+    (targetFocusOn && targetFilterCount > 0);
+  const colHeaderOwnsStatusRule = !qfOwnsStatusRule && focusIsFiltering;
+
+  // Filter status seam: meet the orange/gray rule (QF bar, else Focus under
+  // the column header). Otherwise the shared pane header.
   useLayoutEffect(() => {
     if (!onFilterStatusSeamTopChange) return;
     const report = () => {
       const chrome = chromeRef.current;
-      const bar = qfBarRef.current;
-      // Open + power off still shows a dark rule, not the orange/gray status line.
-      if (!quickOpen || !quickEnabled || !chrome || !bar || bar.getBoundingClientRect().height < 1) {
+      if (!chrome) {
         onFilterStatusSeamTopChange(PANE_HEADER_H);
         return;
       }
-      const top = Math.round(
-        bar.getBoundingClientRect().bottom - chrome.getBoundingClientRect().top,
-      );
-      onFilterStatusSeamTopChange(top > 0 ? top : PANE_HEADER_H);
+      const chromeTop = chrome.getBoundingClientRect().top;
+      if (qfOwnsStatusRule) {
+        const bar = qfBarRef.current;
+        // Open + power off still shows a dark rule, not the orange/gray status line.
+        if (!bar || bar.getBoundingClientRect().height < 1) {
+          onFilterStatusSeamTopChange(PANE_HEADER_H);
+          return;
+        }
+        const top = Math.round(bar.getBoundingClientRect().bottom - chromeTop);
+        onFilterStatusSeamTopChange(top > 0 ? top : PANE_HEADER_H);
+        return;
+      }
+      if (colHeaderOwnsStatusRule) {
+        const col = colHRef.current;
+        if (!col || col.getBoundingClientRect().height < 1) {
+          onFilterStatusSeamTopChange(PANE_HEADER_H);
+          return;
+        }
+        const top = Math.round(col.getBoundingClientRect().bottom - chromeTop);
+        onFilterStatusSeamTopChange(top > 0 ? top : PANE_HEADER_H);
+        return;
+      }
+      onFilterStatusSeamTopChange(PANE_HEADER_H);
     };
     report();
     const chrome = chromeRef.current;
     const bar = qfBarRef.current;
+    const col = colHRef.current;
     if (!chrome) return;
     const ro = new ResizeObserver(report);
     ro.observe(chrome);
     if (bar) ro.observe(bar);
+    if (col) ro.observe(col);
     return () => ro.disconnect();
-  }, [onFilterStatusSeamTopChange, quickOpen, quickEnabled, quickFold.mounted, infoOpen]);
+  }, [
+    onFilterStatusSeamTopChange, qfOwnsStatusRule, colHeaderOwnsStatusRule,
+    quickFold.mounted, infoOpen,
+  ]);
   const infoShown = infoFold.mounted;
 
   // ── Icon-rail marks vs mouse selection ───────────────────────────────────
@@ -1885,27 +1939,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   // tests the new rows and re-tags the result, so the rows below are patched
   // instead of rebuilt. Anything else rescans the whole list.
   const [quickCache] = useState(createEdgeFilterCache);
-  // SOURCE / TARGET header toggles. Set, they keep only the addresses whose
-  // filter toggle is on in that Focus tab. The first such toggle turns the
-  // header on; the last one turns it off. Context rows the parent pulled in stay.
-  const sourceFilterCount = focusSourceAddresses?.length ?? 0;
-  const targetFilterCount = focusTargetAddresses?.length ?? 0;
-  const [sourceFocusOn, setSourceFocusOn] = useState(sourceFilterCount > 0);
-  const [targetFocusOn, setTargetFocusOn] = useState(targetFilterCount > 0);
-  const sourceFilterCountRef = useRef(sourceFilterCount);
-  const targetFilterCountRef = useRef(targetFilterCount);
-  useEffect(() => {
-    const prev = sourceFilterCountRef.current;
-    sourceFilterCountRef.current = sourceFilterCount;
-    if (sourceFilterCount === 0) setSourceFocusOn(false);
-    else if (prev === 0) setSourceFocusOn(true);
-  }, [sourceFilterCount]);
-  useEffect(() => {
-    const prev = targetFilterCountRef.current;
-    targetFilterCountRef.current = targetFilterCount;
-    if (targetFilterCount === 0) setTargetFocusOn(false);
-    else if (prev === 0) setTargetFocusOn(true);
-  }, [targetFilterCount]);
+  // Context rows the parent pulled in stay visible under Focus filters.
   const focusMatch = useMemo(() => {
     const src = sourceFocusOn && focusSourceAddresses?.length ? new Set(focusSourceAddresses) : null;
     const tgt = targetFocusOn && focusTargetAddresses?.length ? new Set(focusTargetAddresses) : null;
@@ -5224,6 +5258,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
       <div
         ref={colHRef}
         data-tt-col-header=""
+        data-col-header-status={colHeaderOwnsStatusRule ? 'filtering' : undefined}
         onWheel={e => {
           if (e.deltaX === 0 || !parentRef.current) return;
           parentRef.current.scrollLeft += e.deltaX;
@@ -5232,12 +5267,17 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
       >
       <div
         data-tt-h-wide=""
+        className={colHeaderOwnsStatusRule ? 'tt-col-header-status filtering' : undefined}
         style={{
           display: 'flex',
           background: 'var(--bg-tag)',
           zIndex: 10,
           backdropFilter: 'var(--glass-blur)',
-          borderBottom: '1px solid var(--border-color)',
+          // Inline border wins over stylesheet — set the status color here
+          // (same orange/gray rule as the QF bar when Focus owns it).
+          borderBottom: colHeaderOwnsStatusRule
+            ? '1px solid var(--warning)'
+            : '1px solid var(--border-color)',
           height: TABLE_BAR_H,
           boxSizing: 'border-box',
           width: '100%',
@@ -6325,6 +6365,14 @@ style.textContent = `
     border-bottom-color: var(--text-dim);
   }
   .quick-filter-bar.filtering {
+    border-bottom-color: var(--warning);
+  }
+  /* Focus filter owns the orange/gray status rule under the column header
+     when QF is off (closed or power off) and Focus is actively filtering. */
+  .tt-col-header-status {
+    transition: border-bottom-color 0.15s;
+  }
+  .tt-col-header-status.filtering {
     border-bottom-color: var(--warning);
   }
 

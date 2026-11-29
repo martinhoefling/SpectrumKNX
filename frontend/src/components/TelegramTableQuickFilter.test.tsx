@@ -2,6 +2,7 @@ import { render, fireEvent, screen, waitFor } from '@testing-library/react';
 import { expect, test, vi, beforeAll } from 'vitest';
 import { format } from 'date-fns';
 import { TelegramTable, type SortConfig } from './TelegramTable';
+import { PANE_HEADER_H } from './ResizablePane';
 import { makeTelegram } from '../test/telegramFactory';
 import type { Telegram } from '../hooks/useWebSocket';
 import { DEFAULT_FILTERS } from '../types/filters';
@@ -615,4 +616,53 @@ test('a live prepend under an active quick filter only adds the matching row and
   expect(screen.queryByText('Jalousie Flur')).not.toBeInTheDocument();
   // 'Licht Küche' now follows the 10:00:05 arrival: 2 s apart, the hidden row does not count.
   expect(after[1]).toContain('00:02.000');
+});
+
+test('with QF off, an active Focus filter paints the orange status rule under the column header and lifts the SP seam', () => {
+  const onSeam = vi.fn();
+  const telegrams = [
+    makeTelegram({ source_address: '1.1.1', target_address: '1/1/1', raw_hex: '0x01' }),
+    makeTelegram({ source_address: '1.1.2', target_address: '1/1/2', raw_hex: '0x02' }),
+  ];
+  const { container, rerender } = renderTable({
+    telegrams,
+    focusSourceAddresses: ['1.1.1'],
+    onFilterStatusSeamTopChange: onSeam,
+  });
+
+  expect(rowCount(container)).toBe(1);
+  const colHeader = container.querySelector('[data-tt-col-header]');
+  expect(colHeader).toHaveAttribute('data-col-header-status', 'filtering');
+  const colWide = colHeader?.querySelector('[data-tt-h-wide]') as HTMLElement;
+  expect(colWide).toHaveClass('tt-col-header-status', 'filtering');
+  expect(colWide.style.borderBottom).toContain('var(--warning)');
+  // jsdom rects share one box; Focus ownership still reports below the pane header.
+  expect(onSeam).toHaveBeenCalled();
+  expect(onSeam.mock.calls.at(-1)?.[0]).toBeGreaterThan(PANE_HEADER_H);
+
+  // Turning the Focus power off drops the status rule and seam back to the header.
+  fireEvent.click(screen.getByLabelText('Filter list by focused sources'));
+  expect(rowCount(container)).toBe(2);
+  expect(container.querySelector('[data-tt-col-header]')).not.toHaveAttribute('data-col-header-status');
+  expect(onSeam.mock.calls.at(-1)?.[0]).toBe(PANE_HEADER_H);
+
+  // QF open + power on owns the rule instead — column header stays structural.
+  onSeam.mockClear();
+  rerender(
+    <TelegramTable
+      telegrams={telegrams}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={DEFAULT_FILTERS}
+      onQuickFilter={vi.fn()}
+      onQuickVisualize={vi.fn()}
+      focusSourceAddresses={['1.1.1']}
+      quickFilterOpen
+      quickFilterEnabled
+      onFilterStatusSeamTopChange={onSeam}
+    />,
+  );
+  expect(container.querySelector('[data-tt-col-header]')).not.toHaveAttribute('data-col-header-status');
+  expect(container.querySelector('[data-qf-bar-status]')).toHaveAttribute('data-qf-bar-status', 'idle');
 });
