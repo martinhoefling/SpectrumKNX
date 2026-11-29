@@ -37,7 +37,7 @@ Drei Panels, die unabhängig ein-/ausklappbar sind:
 - Persistenz: Workspace + URL (`f0_*` / `f1_*` …); Legacy-`filters` → ein Set.
 - History-Load: ein AND-Query pro aktives Set, Union/Dedupe.
 
-**Handling:** Set-Power aus = Selections bleiben, Set fällt aus dem OR. Master-Power und Set-Power sind gekoppelt (Set an ⇒ Master an; letztes Set aus ⇒ Master aus).
+**Handling:** Set-Power aus = Selections bleiben, Set fällt aus dem OR. Kategorie ↔ Set (erste Kategorie an ⇒ Set an; letzte aus ⇒ Set aus). Master ↔ Set (erstes Set an ⇒ Master an; letztes Set aus ⇒ Master aus). Time-Delta-Power bleibt über Master/Set-inaktiv editierbar.
 
 ### 2. Filter-Panel Redesign
 

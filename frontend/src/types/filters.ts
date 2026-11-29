@@ -547,6 +547,26 @@ export interface FilterSet {
   filters: ActiveFilters;
 }
 
+/**
+ * Couple filter-set Power to category Power transitions:
+ * - first category on (none → some) ⇒ set Power on
+ * - last category off (some → none) ⇒ set Power off
+ * Manual set Power is left alone while category activity is unchanged.
+ */
+export function withFilterSetEnabledFromCategories(
+  set: FilterSet,
+  nextFilters: ActiveFilters,
+  prevFilters: ActiveFilters = set.filters,
+): FilterSet {
+  const wasActive = hasActiveCategoryPower(prevFilters);
+  const nowActive = hasActiveCategoryPower(nextFilters);
+  let enabled = set.enabled;
+  if (!wasActive && nowActive) enabled = true;
+  else if (wasActive && !nowActive) enabled = false;
+  if (set.filters === nextFilters && enabled === set.enabled) return set;
+  return { ...set, filters: nextFilters, enabled };
+}
+
 let filterSetSeq = 0;
 
 /** Stable-enough id for a new set in this session (not a UUID dependency). */
@@ -719,6 +739,23 @@ export function countFilterSetsSelections(sets: readonly FilterSet[]): number {
 /** True when at least one filter set has its Power on (independent of selections). */
 export function hasAnyFilterSetEnabled(sets: readonly FilterSet[]): boolean {
   return sets.some(s => s.enabled !== false);
+}
+
+/**
+ * Master filter Power from set-Power transitions:
+ * - first set on (none → some) ⇒ master on
+ * - last set off (some → none) ⇒ master off
+ * Returns the next master value, or `null` when unchanged.
+ */
+export function masterEnabledFromFilterSetTransition(
+  prevSets: readonly FilterSet[],
+  nextSets: readonly FilterSet[],
+): boolean | null {
+  const wasAny = hasAnyFilterSetEnabled(prevSets);
+  const nowAny = hasAnyFilterSetEnabled(nextSets);
+  if (!wasAny && nowAny) return true;
+  if (wasAny && !nowAny) return false;
+  return null;
 }
 
 /**

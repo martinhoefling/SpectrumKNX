@@ -35,8 +35,8 @@ interface ResizablePaneProps {
   edge?: 'end' | 'start';
   /**
    * Vertical seam start (px from pane top). Defaults to under the shared
-   * header row. Filter pane passes a chrome-aware offset so the status seam
-   * meets the QF rule or column-header bottom.
+   * header row. Filter pane: under the header, or under the QF orange/gray
+   * rule when that bar is open (structural cap fills the chrome above).
    */
   seamTop?: number;
   /** Seam color (CSS color / token). Defaults to structural `--border-color`. */

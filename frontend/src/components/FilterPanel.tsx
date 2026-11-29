@@ -25,6 +25,9 @@ import {
   countFilterOptions,
   filtersForFacetCounts,
   hasActiveFilters,
+  enabledFilters,
+  appliedFilterSets,
+  withFilterSetEnabledFromCategories,
   type FilterSection,
   READ_OUTCOME_UNANSWERED,
   READ_OUTCOME_ANSWERED_ONE,
@@ -273,9 +276,9 @@ interface FilterPanelProps {
   filtersEnabled?: boolean;
   onFiltersEnabledChange?: (enabled: boolean) => void;
   /**
-   * Time-Delta context-power may be on only while the side-panel window is set
-   * and the side panel would filter if its master were on. Quick-Filter power
-   * does not affect this checkbox. Absent behaves as possible.
+   * Optional hint that an SP filter would apply. Prefer deriving from
+   * `filtersEnabled` + applied filter sets; used as fallback without multi-sets.
+   * Time-Delta is undimmed only while the SP actually filters.
    */
   contextPossible?: boolean;
   /** When set, shows a left-aligned ChevronRight in the header to collapse the pane. */
@@ -397,6 +400,11 @@ interface SectionProps {
    * Time-Delta stays content-sized (`false`).
    */
   growWhenOpen?: boolean;
+  /**
+   * Visual-only dim (e.g. Time-Delta while SP is not filtering). Controls stay
+   * interactive; Power state is unchanged.
+   */
+  appearanceDimmed?: boolean;
 }
 
 /** Power look: filled when on+selected; blue outline when on+empty; blue icon when off+selected. */
@@ -531,6 +539,7 @@ const Section: React.FC<SectionProps> = ({
   enabledLabel, disabledLabel,
   collapsible = true, open: openProp = false, onOpenChange, toolbar, searchRule = 'idle',
   leadingChevron = false, growWhenOpen = true,
+  appearanceDimmed = false,
 }) => {
   const open = collapsible ? openProp : true;
   const collapseCategory = () => {
@@ -544,6 +553,7 @@ const Section: React.FC<SectionProps> = ({
   const showPower = typeof onEnabledChange === 'function' && enabledLabel != null && disabledLabel != null;
   const powerTitle = enabled ? enabledLabel : disabledLabel;
   // Off categories dim (including leading-chevron Source/Target/… rows).
+  // Whole-section appearanceDimmed is on the wrapper; keep title/power rules local.
   const powerDimmed = showPower && !enabled;
   /** Empty or powered-off categories: name looks inactive. */
   const titleDimmed = powerDimmed || !hasSelections;
@@ -643,6 +653,8 @@ const Section: React.FC<SectionProps> = ({
         display: 'flex',
         flexDirection: 'column',
         borderBottom: categoryEndBorder,
+        // Whole category (header + Power + body) when SP context is inactive.
+        opacity: appearanceDimmed ? 0.55 : 1,
       }
     : {
         flexShrink: 0,
@@ -650,9 +662,10 @@ const Section: React.FC<SectionProps> = ({
         flexDirection: 'column',
         borderTop: deltaTop ? '1px solid var(--border-color)' : undefined,
         borderBottom: categoryEndBorder ?? 'none',
+        opacity: appearanceDimmed ? 0.55 : 1,
       };
   return (
-    <div data-filter-category={id} style={wrapperStyle}>
+    <div data-filter-category={id} data-appearance-dimmed={appearanceDimmed ? '' : undefined} style={wrapperStyle}>
       <div
         role={collapsible ? 'button' : undefined}
         tabIndex={collapsible ? 0 : undefined}
@@ -804,7 +817,6 @@ const Section: React.FC<SectionProps> = ({
                   ? { flex: '0 1 auto', minHeight: 0, overflowY: 'auto' }
                   : { flexShrink: 0 }),
                 padding: toolbar != null ? '0.45rem 0.75rem 0.75rem' : '0 0.75rem 0.75rem',
-                // Category content stays full strength even when Power is off.
               }}
             >
               {children}
@@ -1403,7 +1415,8 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
     if (!filterSets || !onFilterSetsChange) return;
     const set = filterSets.find(s => s.id === id);
     if (!set) return;
-    // Checked / unchecked only — independent of leaf selections and master Power.
+    // Checked / unchecked only — independent of leaf selections.
+    // Master follows first-set-on / last-set-off in App.
     const on = set.enabled !== false;
     onFilterSetsChange(filterSets.map(s => (
       s.id === id ? { ...s, enabled: !on } : s
@@ -1746,7 +1759,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
     const targetId = openFilterSetId ?? resolvedActiveFilterSetId;
     // When the open accordion set is not the App-selected set yet (e.g. right
     // after "+"), write that set’s arrays directly so we never mutate another
-    // set via a stale activeFilterSetId.
+    // set via a stale activeFilterSetId. First category on ⇒ set on; last off ⇒ set off.
     if (
       filterSets &&
       onFilterSetsChange &&
@@ -1755,7 +1768,9 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
     ) {
       onActiveFilterSetIdChange?.(targetId);
       onFilterSetsChange(filterSets.map(s => (
-        s.id === targetId ? { ...s, filters: synced } : s
+        s.id === targetId
+          ? withFilterSetEnabledFromCategories(s, synced, s.filters)
+          : s
       )));
       return;
     }
@@ -1770,11 +1785,16 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
     : countSelections(activeFilters);
   const showMasterToggle = typeof onFiltersEnabledChange === 'function';
 
-  // Context-power: a side-panel before/after window, and a context that would
-  // exist if the filter master were on. Otherwise the checkbox stays off.
+  // Time-Delta Power: editable whenever a window is set. Undimmed only while the
+  // SP actually filters (master on + ≥1 applied set / selection).
   const deltaHas = categoryHasSelections(activeFilters, 'delta');
-  const deltaPowerInteractive = contextPossible && deltaHas;
-  const deltaPowerOn = activeFilters.deltaContextEnabled && deltaPowerInteractive;
+  const spActuallyFilters = filtersEnabled && (
+    filterSets && filterSets.length > 0
+      ? appliedFilterSets(filterSets).length > 0
+      : (contextPossible && hasActiveFilters(enabledFilters(activeFilters)))
+  );
+  const deltaSpContextPossible = spActuallyFilters;
+  const deltaPowerOn = activeFilters.deltaContextEnabled && deltaHas;
 
   /**
    * Drop focus / visualize / last-seen / colour for these addresses. A filter
@@ -1865,23 +1885,27 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
   const initializeFilterSet = useCallback((id: string) => {
     if (!filterSets || !onFilterSetsChange) return;
     const current = filterSets.find(s => s.id === id);
-    const before = current?.filters ?? activeFilters;
+    if (!current) return;
+    const before = current.filters;
     const cleared = resetFilterValues(before);
+    // Clearing every category turns set Power off (last category off).
     onFilterSetsChange(filterSets.map(s => (
-      s.id === id ? { ...s, filters: cloneActiveFilters(cleared), enabled: true } : s
+      s.id === id
+        ? withFilterSetEnabledFromCategories(s, cloneActiveFilters(cleared), before)
+        : s
     )));
     if (id === resolvedActiveFilterSetId) onFiltersChange(cleared);
     if (openFilterSetId === id) collapseAllCategories();
     clearLeafButtons(before.sources, 'pa');
     clearLeafButtons(before.targets, 'ga');
   }, [
-    filterSets, onFilterSetsChange, activeFilters, resolvedActiveFilterSetId,
+    filterSets, onFilterSetsChange, resolvedActiveFilterSetId,
     onFiltersChange, openFilterSetId, clearLeafButtons,
   ]);
 
   const handleMasterToggle = useCallback(() => {
     if (!onFiltersEnabledChange) return;
-    // Global master only flips filtersEnabled — independent of set checkboxes.
+    // Manual master flip. Set Power can also drive master (first on / last off) in App.
     // Full wipe is the header "Reset all" button (no Ctrl+Power).
     onFiltersEnabledChange(!filtersEnabled);
   }, [filtersEnabled, onFiltersEnabledChange]);
@@ -3319,17 +3343,20 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
           patchFilterPanelUi({ section: { id: 'delta', open: next } });
         }}
         enabled={deltaPowerOn}
+        appearanceDimmed={!deltaSpContextPossible}
         onEnabledChange={on => {
-          if (on && !deltaPowerInteractive) return;
+          if (on && !deltaHas) return;
           update({ deltaContextEnabled: on });
         }}
         onClearSelections={() => clearSection('delta')}
-        hasSelections={deltaPowerInteractive}
-        enabledLabel="Disable Time-Delta-Context max (keeps values)"
+        hasSelections={deltaHas}
+        enabledLabel={!deltaSpContextPossible
+          ? 'Disable Time-Delta-Context max (keeps values · inactive: SP is not filtering)'
+          : 'Disable Time-Delta-Context max (keeps values)'}
         disabledLabel={!deltaHas
           ? 'Enable Time-Delta-Context max (set a before/after window first)'
-          : !contextPossible
-            ? 'Time-Delta-Context needs a side-panel filter'
+          : !deltaSpContextPossible
+            ? 'Enable Time-Delta-Context max (inactive: SP is not filtering)'
             : 'Enable Time-Delta-Context max'}
       >
         <div style={{ padding: '0.25rem 0' }}>
@@ -3337,7 +3364,8 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
             Global Time-Delta-Context window around side-panel filter matches (all filter sets).
             While enabled, Quick-Filter before/after cannot exceed these values;
             when off the Quick-Filter window is free.
-            The checkbox stays off until a side-panel before/after window is set and the side panel would filter with the filter power on. Quick-Filter power does not change it.
+            Power stays editable with a before/after window set; the section is dimmed
+            while the SP is not filtering. Quick-Filter power does not change it.
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
             <DeltaMaxDurationField

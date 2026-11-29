@@ -267,6 +267,12 @@ interface TelegramTableProps {
   headerLeading?: ReactNode;
   headerCenter?: ReactNode;
   headerTrailing?: ReactNode;
+
+  /**
+   * Bottom of the QF status rule (or the shared header when QF is closed), in
+   * px from the top of the telegram chrome — for the filter pane status seam.
+   */
+  onFilterStatusSeamTopChange?: (topPx: number) => void;
 }
 
 export interface ListGotoRequest {
@@ -1262,12 +1268,15 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   headerLeading,
   headerCenter,
   headerTrailing,
+  onFilterStatusSeamTopChange,
 }) => {
   const parentRef = useRef<HTMLDivElement>(null);
   const overviewRef = useRef<HTMLCanvasElement>(null);
   const colHRef = useRef<HTMLDivElement>(null);
   const infoHRef = useRef<HTMLDivElement>(null);
   const qfHRef = useRef<HTMLDivElement>(null);
+  const chromeRef = useRef<HTMLDivElement>(null);
+  const qfBarRef = useRef<HTMLDivElement>(null);
   const hBarRef = useRef<HTMLDivElement>(null);
   const syncHScrollRef = useRef<(left: number, source: EventTarget | null) => void>(() => {});
 
@@ -1682,6 +1691,33 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   // and unfolds upward from it, the quick filter bar downward below it.
   const infoFold = useCollapse(infoOpen, 'end');
   const quickFold = useCollapse(quickOpen);
+
+  // Filter status seam: meet the QF orange/gray rule when that bar is open
+  // *and* its power is on (idle/filtering). Power-off or closed → header.
+  useLayoutEffect(() => {
+    if (!onFilterStatusSeamTopChange) return;
+    const report = () => {
+      const chrome = chromeRef.current;
+      const bar = qfBarRef.current;
+      // Open + power off still shows a dark rule, not the orange/gray status line.
+      if (!quickOpen || !quickEnabled || !chrome || !bar || bar.getBoundingClientRect().height < 1) {
+        onFilterStatusSeamTopChange(PANE_HEADER_H);
+        return;
+      }
+      const top = Math.round(
+        bar.getBoundingClientRect().bottom - chrome.getBoundingClientRect().top,
+      );
+      onFilterStatusSeamTopChange(top > 0 ? top : PANE_HEADER_H);
+    };
+    report();
+    const chrome = chromeRef.current;
+    const bar = qfBarRef.current;
+    if (!chrome) return;
+    const ro = new ResizeObserver(report);
+    ro.observe(chrome);
+    if (bar) ro.observe(bar);
+    return () => ro.disconnect();
+  }, [onFilterStatusSeamTopChange, quickOpen, quickEnabled, quickFold.mounted, infoOpen]);
   const infoShown = infoFold.mounted;
 
   // ── Icon-rail marks vs mouse selection ───────────────────────────────────
@@ -4952,6 +4988,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
         onCtrlSend={onCtrlSend}
       >
             <div
+        ref={chromeRef}
         data-tt-chrome=""
         style={{ flexShrink: 0, display: 'flex', flexDirection: 'column' }}
       >
@@ -5502,6 +5539,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
           style={{ overflowX: 'hidden', minWidth: 0 }}
         >
         <div
+          ref={qfBarRef}
           className={`quick-filter-bar${!quickEnabled ? '' : pillQuick ? ' filtering' : ' idle'}`}
           data-qf-bar-status={!quickEnabled ? 'inactive' : pillQuick ? 'filtering' : 'idle'}
           data-tt-h-wide=""

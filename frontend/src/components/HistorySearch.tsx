@@ -15,7 +15,7 @@ import { HistoryLoader } from './HistoryLoader';
 import { Visualizer } from './Visualizer';
 import { FilterPanel } from './FilterPanel';
 import { GaReadPhaseProvider } from './GaReadPhase';
-import { ResizablePane } from './ResizablePane';
+import { ResizablePane, PANE_HEADER_H } from './ResizablePane';
 import { loadHistoryTelegrams, type LoadedRange } from '../utils/historyLoad';
 import { buildViewUrl, type VizViewState } from '../utils/viewUrl';
 import { useOptionCounts } from '../hooks/useOptionCounts';
@@ -86,13 +86,15 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
   // Rail marks + mouse selection — force-included so they stay visible under QF.
   const [markedKeys, setMarkedKeys] = useState<string[]>([]);
   const [mouseSelectedKeys, setMouseSelectedKeys] = useState<string[]>([]);
-  // Quick filter bar state, lifted so its matches anchor the context (#520).
+  // Quick filter / info bar state, lifted so its matches anchor the context (#520)
+  // and the filter status seam can meet the QF rule.
   const [quickFilterOpen, setQuickFilterOpen] = useState(false);
   const [quickFilterEnabled, setQuickFilterEnabled] = useState(false);
   const [quickPatterns, setQuickPatterns] = useState<QuickPatterns>({});
   const [quickColumnEnabled, setQuickColumnEnabled] = useState<QuickFilterColumnEnabled>(
     () => ({ ...DEFAULT_QUICK_FILTER_COLUMN_ENABLED }),
   );
+  const [infoBarOpen, setInfoBarOpen] = useState(false);
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [isVisualizerOpen, setIsVisualizerOpen] = useState(false);
 
@@ -274,6 +276,17 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
   const filterCounts = useOptionCounts(telegrams, isFilterOpen);
 
   const activeFilterCount = countFilterSetsSelections(filterSets);
+  // Orange only while applied sets actually filter (same as `filtering`).
+  const filterPaneSeamColor = !filtersEnabled
+    ? 'var(--border-subtle)'
+    : filtering
+      ? 'var(--warning)'
+      : 'var(--text-dim)';
+  // Measured from TelegramTable so the seam meets the QF rule exactly.
+  const [filterPaneSeamTop, setFilterPaneSeamTop] = useState(PANE_HEADER_H);
+  useEffect(() => {
+    if (isVisualizerOpen || telegrams.length === 0) setFilterPaneSeamTop(PANE_HEADER_H);
+  }, [isVisualizerOpen, telegrams.length]);
 
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
@@ -380,7 +393,12 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
       {/* Content row: filter panel + table */}
       <div style={{ flex: 1, overflow: 'hidden', display: 'flex' }}>
         {/* Filter panel (slide-in) */}
-        <ResizablePane open={isFilterOpen} prefKey="filter-pane-width">
+        <ResizablePane
+          open={isFilterOpen}
+          prefKey="filter-pane-width"
+          seamTop={filterPaneSeamTop}
+          seamColor={filterPaneSeamColor}
+        >
             <FilterPanel
               active={isFilterOpen}
               options={filterOptions}
@@ -404,6 +422,24 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
 
         {/* Table/Chart area */}
         <div style={{ flex: 1, overflow: 'hidden', position: 'relative', display: 'flex', flexDirection: 'column' }}>
+          {!isFilterOpen && (
+            <div
+              aria-hidden
+              data-pane-seam=""
+              data-filter-status-seam=""
+              style={{
+                position: 'absolute',
+                left: 0,
+                top: filterPaneSeamTop,
+                bottom: 0,
+                width: 1,
+                background: filterPaneSeamColor,
+                transition: 'top 0.15s, background-color 0.15s',
+                pointerEvents: 'none',
+                zIndex: 1,
+              }}
+            />
+          )}
           {isVisualizerOpen && telegrams.length > 0 ? (
             <Visualizer
               telegrams={sortedTelegrams}
@@ -508,6 +544,9 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
                 mouseSelectedKeys={mouseSelectedKeys}
                 onMouseSelectedKeysChange={setMouseSelectedKeys}
                 contextKeys={contextTelegramKeys}
+                infoBarOpen={infoBarOpen}
+                onInfoBarOpenChange={setInfoBarOpen}
+                onFilterStatusSeamTopChange={setFilterPaneSeamTop}
               />
             </GaReadPhaseProvider>
           )}

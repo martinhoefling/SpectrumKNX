@@ -99,7 +99,9 @@ import {
   removeFilterSet,
   timeDeltaFromFilters,
   withTimeDelta,
+  withFilterSetEnabledFromCategories,
   hasActiveFilters,
+  masterEnabledFromFilterSetTransition,
   type ActiveFilters,
   type AddFilterSetOpts,
   type FilterOptions,
@@ -571,11 +573,14 @@ function App() {
       const nextTd = timeDeltaFromFilters(raw);
       setTimeDelta(nextTd);
       // Time-Delta is global: mirror it onto every set; selections stay per-set.
+      // Active set: first category on ⇒ set on; last category off ⇒ set off.
       const next = prev.map(set => {
-        const body = set.id === id ? pruneDisabled(raw) : set.filters;
-        return { ...set, filters: clampQfDeltaToMax(withTimeDelta(body, nextTd)) };
+        if (set.id !== id) {
+          return { ...set, filters: clampQfDeltaToMax(withTimeDelta(set.filters, nextTd)) };
+        }
+        const nextFilters = clampQfDeltaToMax(withTimeDelta(pruneDisabled(raw), nextTd));
+        return withFilterSetEnabledFromCategories(set, nextFilters, mergedPrev);
       });
-      // Sole set with checks stays Power-on.
       return ensureSoleFilterSetActive(next);
     });
   }, [activeFilterSetId, timeDelta]);
@@ -629,24 +634,23 @@ function App() {
 
   // Applied sets for matching (OR): each through enabledFilters, empty dropped.
   const appliedSets = useMemo(() => appliedFilterSets(filterSets), [filterSets]);
-  // Sidepanel context-power stays on only while the side-panel window is set
-  // and the side panel would filter if its master were on. Quick-Filter power
-  // does not affect this checkbox.
+  // SP Time-Delta checkbox stays interactive with a window set; whether the
+  // window actually expands rows still needs an applied SP filter (master on).
   const contextPossibleIfFiltersOn = useMemo(
     () => appliedSets.some(hasActiveFilters),
     [appliedSets],
   );
+  // First set on ⇒ master on; last set off ⇒ master off.
+  const filterSetsPowerRef = useRef<FilterSet[] | null>(null);
   useEffect(() => {
-    const spWindow = timeDelta.beforeMs > 0 || timeDelta.afterMs > 0;
-    if (!timeDelta.enabled || (contextPossibleIfFiltersOn && spWindow)) return;
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- context power cannot stay on without a window and a filter
-    handleFiltersChange(prev => (
-      prev.deltaContextEnabled ? { ...prev, deltaContextEnabled: false } : prev
-    ));
-  }, [
-    contextPossibleIfFiltersOn, timeDelta.enabled, timeDelta.beforeMs, timeDelta.afterMs,
-    handleFiltersChange,
-  ]);
+    const prev = filterSetsPowerRef.current;
+    filterSetsPowerRef.current = filterSets;
+    if (prev === null) return;
+    const nextMaster = masterEnabledFromFilterSetTransition(prev, filterSets);
+    if (nextMaster === null) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- master follows set-Power edges
+    setFiltersEnabled(nextMaster);
+  }, [filterSets]);
   // Active set applied — QF delta / Focus source/target still read this.
   const appliedFilters = useMemo(() => enabledFilters(activeFilters), [activeFilters]);
 
@@ -1395,6 +1399,17 @@ function App() {
   // overlay. One element per layout, so the memoized list is not handed a new
   // one with every render.
   const hasFilterSelections = totalFilterCount > 0;
+  // Filter status seam: orange only while the SP actually filters (applied
+  // sets), gray while master is on but idle, subtle when master is off.
+  // Raw leaf counts can be non-zero with category/set Power off — those must
+  // not turn the seam orange. Top is measured from TelegramTable.
+  const filterPaneSeamColor = !filtersEnabled
+    ? 'var(--border-subtle)'
+    : appliedSets.length > 0
+      ? 'var(--warning)'
+      : 'var(--text-dim)';
+  const [listFilterSeamTop, setListFilterSeamTop] = useState(PANE_HEADER_H);
+  const filterPaneSeamTop = activePanel === 'list' ? listFilterSeamTop : PANE_HEADER_H;
   const selectMainPanel = useCallback((p: MainPanel) => {
     if (p !== 'building') setStatusDevice(null);
     setActivePanel(p);
@@ -2167,6 +2182,8 @@ function App() {
               <ResizablePane
                 open={showFilterPane}
                 prefKey="filter-pane-width"
+                seamTop={filterPaneSeamTop}
+                seamColor={filterPaneSeamColor}
               >
                   <FilterPanel
                     ref={filterPanelRef}
@@ -2216,7 +2233,26 @@ function App() {
                     paddingLeft: isFilterOpen ? 0 : '0.85rem',
                     paddingRight: isFocusOpen ? 0 : '0.85rem',
                     boxSizing: 'border-box',
+                    position: 'relative',
                   }}>
+                    {!isFilterOpen && (
+                      <div
+                        aria-hidden
+                        data-pane-seam=""
+                        data-filter-status-seam=""
+                        style={{
+                          position: 'absolute',
+                          left: 0,
+                          top: filterPaneSeamTop,
+                          bottom: 0,
+                          width: 1,
+                          background: filterPaneSeamColor,
+                          transition: 'top 0.15s, background-color 0.15s',
+                          pointerEvents: 'none',
+                          zIndex: 1,
+                        }}
+                      />
+                    )}
                     <div
                       data-tt-header=""
                       style={{
@@ -2362,6 +2398,24 @@ function App() {
                       flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column',
                       position: 'relative',
                     }}>
+                    {!isFilterOpen && (
+                      <div
+                        aria-hidden
+                        data-pane-seam=""
+                        data-filter-status-seam=""
+                        style={{
+                          position: 'absolute',
+                          left: 0,
+                          top: filterPaneSeamTop,
+                          bottom: 0,
+                          width: 1,
+                          background: filterPaneSeamColor,
+                          transition: 'top 0.15s, background-color 0.15s',
+                          pointerEvents: 'none',
+                          zIndex: 1,
+                        }}
+                      />
+                    )}
                     {!isFocusOpen && (
                       <div
                         aria-hidden
@@ -2448,6 +2502,7 @@ function App() {
                     infoBarOpen={infoBarOpen}
                     onInfoBarOpenChange={setInfoBarOpen}
                     gotoRequest={listGoto}
+                    onFilterStatusSeamTopChange={setListFilterSeamTop}
                   />
                     </div>
                   </div>

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { DEFAULT_FILTERS, READ_OUTCOME_ANSWERED_MULTI, READ_OUTCOME_ANSWERED_ONE, READ_OUTCOME_UNANSWERED, addressesFromSpMatchingTelegrams, adjustFilterCounts, answeredReadSelectionState, appliedFilterSets, appliedFilterSetsForFacets, buildTelegramMatchContext, categoryMasterState, clampQfDeltaToMax, clearCategorySelections, countFacetFilterOptions, countFilterOptions, countFilteredBufferOptions, countSelections, createFilterSet, dptKey, addFilterSet, ensureSoleFilterSetActive, effectiveDeltaContext, enabledFilters, ensureEmptyCategoriesDisabled, filterSetsFromFilters, filtersForFacetCounts, focusAddressesFromAppliedFilters, hasActiveCategoryPower, hasActiveFilters, hasAnyFilterSetEnabled, isCategoryEnabled, isFilterDisabled, matchesAnyFilterSet, matchesDpt, matchesTelegram, needFilteredBufferCounts, pruneDisabled, readTypeSelectionState, resolveFilterCounts, setAllCategoriesEnabled, spCapsQfDelta, spFilterLeavesNothing, syncCategoryPowers, toggleAnsweredReadParent, toggleCategoryEnabled, toggleFilterDisabled, toggleReadOutcome, toggleReadTypeParent, typesForHistoryApi, unionAppliedFilterAddresses, withTimeDelta, type FilterSection } from './filters';
+import { DEFAULT_FILTERS, READ_OUTCOME_ANSWERED_MULTI, READ_OUTCOME_ANSWERED_ONE, READ_OUTCOME_UNANSWERED, addressesFromSpMatchingTelegrams, adjustFilterCounts, answeredReadSelectionState, appliedFilterSets, appliedFilterSetsForFacets, buildTelegramMatchContext, categoryMasterState, clampQfDeltaToMax, clearCategorySelections, countFacetFilterOptions, countFilterOptions, countFilteredBufferOptions, countSelections, createFilterSet, dptKey, addFilterSet, ensureSoleFilterSetActive, effectiveDeltaContext, enabledFilters, ensureEmptyCategoriesDisabled, filterSetsFromFilters, filtersForFacetCounts, focusAddressesFromAppliedFilters, hasActiveCategoryPower, hasActiveFilters, hasAnyFilterSetEnabled, isCategoryEnabled, isFilterDisabled, masterEnabledFromFilterSetTransition, matchesAnyFilterSet, matchesDpt, matchesTelegram, needFilteredBufferCounts, pruneDisabled, readTypeSelectionState, resolveFilterCounts, setAllCategoriesEnabled, spCapsQfDelta, spFilterLeavesNothing, syncCategoryPowers, toggleAnsweredReadParent, toggleCategoryEnabled, toggleFilterDisabled, toggleReadOutcome, toggleReadTypeParent, typesForHistoryApi, unionAppliedFilterAddresses, withFilterSetEnabledFromCategories, withTimeDelta, type FilterSection } from './filters';
 
 describe('clearCategorySelections / syncCategoryPowers', () => {
   test('clears one category and forces empty Power off', () => {
@@ -76,6 +76,40 @@ describe('hasActiveCategoryPower', () => {
       deltaContextEnabled: true,
       disabledCategories: ['sources', 'targets', 'types', 'dpts'],
     })).toBe(false);
+  });
+});
+
+describe('withFilterSetEnabledFromCategories', () => {
+  const none = {
+    ...DEFAULT_FILTERS,
+    disabledCategories: ['sources', 'targets', 'types', 'dpts'] as FilterSection[],
+  };
+  const sourcesOn = {
+    ...DEFAULT_FILTERS,
+    sources: ['1.1.1'],
+    disabledCategories: ['targets', 'types', 'dpts'] as FilterSection[],
+  };
+
+  test('first category on turns a Power-off set on', () => {
+    const set = createFilterSet({ id: 'a', enabled: false, filters: none });
+    const next = withFilterSetEnabledFromCategories(set, sourcesOn, none);
+    expect(next.enabled).toBe(true);
+    expect(next.filters.sources).toEqual(['1.1.1']);
+  });
+
+  test('last category off turns a Power-on set off', () => {
+    const set = createFilterSet({ id: 'a', enabled: true, filters: sourcesOn });
+    const next = withFilterSetEnabledFromCategories(set, none, sourcesOn);
+    expect(next.enabled).toBe(false);
+  });
+
+  test('leaves set Power alone while category activity is unchanged', () => {
+    const off = createFilterSet({ id: 'a', enabled: false, filters: sourcesOn });
+    // Still has active category power — manual set-off stays off.
+    expect(withFilterSetEnabledFromCategories(off, sourcesOn, sourcesOn).enabled).toBe(false);
+    const on = createFilterSet({ id: 'b', enabled: true, filters: none });
+    // Still no active category — manual set-on stays on.
+    expect(withFilterSetEnabledFromCategories(on, none, none).enabled).toBe(true);
   });
 });
 
@@ -667,6 +701,16 @@ describe('filter sets OR (multi-filter-set-or)', () => {
     expect(hasAnyFilterSetEnabled([
       createFilterSet({ id: 'a', enabled: false }),
     ])).toBe(false);
+  });
+
+  test('masterEnabledFromFilterSetTransition: first set on / last set off', () => {
+    const aOn = createFilterSet({ id: 'a', enabled: true });
+    const aOff = createFilterSet({ id: 'a', enabled: false });
+    const bOff = createFilterSet({ id: 'b', enabled: false });
+    expect(masterEnabledFromFilterSetTransition([aOff, bOff], [aOn, bOff])).toBe(true);
+    expect(masterEnabledFromFilterSetTransition([aOn, bOff], [aOff, bOff])).toBe(false);
+    expect(masterEnabledFromFilterSetTransition([aOn, bOff], [aOn, bOff])).toBe(null);
+    expect(masterEnabledFromFilterSetTransition([aOff], [aOff])).toBe(null);
   });
 
   test('unionAppliedFilterAddresses unions PA/GA across applied sets', () => {

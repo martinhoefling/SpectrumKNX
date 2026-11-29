@@ -1883,11 +1883,13 @@ test('header Reset all and Plus align with filter-set ± (Write-to-bus parity)',
   expect(onAdd).toHaveBeenLastCalledWith({ afterId: a.id });
 
   // Ctrl+Minus initializes that set (keeps id/name); plain Minus removes when allowed.
+  // Clearing every category turns set Power off.
   fireEvent.click(screen.getByRole('button', { name: 'Remove filter set Licht' }), { ctrlKey: true });
   expect(onFilterSetsChange).toHaveBeenCalledWith([
     expect.objectContaining({
       id: a.id,
       name: 'Licht',
+      enabled: false,
       filters: expect.objectContaining({ sources: [], targets: [] }),
     }),
     expect.objectContaining({ id: b.id }),
@@ -2539,7 +2541,7 @@ test('clearing the last selection via compact list syncs disabledCategories', ()
   }));
 });
 
-test('Time-Delta checkbox is not dimmed when the App master is off', () => {
+test('Time-Delta stays editable but section is dimmed when SP is not filtering', () => {
   const options: FilterOptions = {
     ...GA_OPTIONS,
     dpts: [{ main: 1, sub: 1, label: 'Switch' }],
@@ -2559,14 +2561,86 @@ test('Time-Delta checkbox is not dimmed when the App master is off', () => {
       projectLoaded
       filtersEnabled={false}
       onFiltersEnabledChange={() => {}}
+      contextPossible={false}
     />,
   );
   expect(screen.queryByRole('button', { name: /Source filters/ })).not.toBeInTheDocument();
-  // Window is set → checkbox operable (off) even with master Filter off / no SP categories on.
-  const deltaCheck = screen.getByRole('checkbox', { name: 'Enable Time-Delta-Context max' });
+  // Window is set → checkbox operable; whole section dimmed while SP does not filter.
+  const deltaCheck = screen.getByRole('checkbox', {
+    name: 'Enable Time-Delta-Context max (inactive: SP is not filtering)',
+  });
   expect(deltaCheck).toHaveAttribute('aria-checked', 'false');
   expect(deltaCheck).not.toHaveAttribute('aria-disabled');
-  expect(deltaCheck.style.opacity).toBe('');
+  const deltaSection = document.querySelector('[data-filter-category="delta"]') as HTMLElement;
+  expect(deltaSection).toHaveAttribute('data-appearance-dimmed');
+  expect(deltaSection.style.opacity).toBe('0.55');
+});
+
+test('Time-Delta undimmed only while master on and an applied set filters', () => {
+  const options: FilterOptions = {
+    ...GA_OPTIONS,
+    dpts: [{ main: 1, sub: 1, label: 'Switch' }],
+  };
+  const withWindow = {
+    ...ACTIVE,
+    deltaBeforeMs: 500,
+    deltaAfterMs: 0,
+    deltaContextEnabled: true,
+  };
+  const sets: FilterSet[] = [{
+    id: 's1',
+    name: 'A',
+    enabled: false,
+    filters: { ...ACTIVE, sources: ['1.1.1'] },
+  }];
+  const { rerender } = render(
+    <FilterPanel
+      options={options}
+      activeFilters={withWindow}
+      onFiltersChange={() => {}}
+      filterSets={sets}
+      activeFilterSetId="s1"
+      onFilterSetsChange={() => {}}
+      projectLoaded
+      filtersEnabled={false}
+      onFiltersEnabledChange={() => {}}
+    />,
+  );
+  const delta = () => document.querySelector('[data-filter-category="delta"]') as HTMLElement;
+  expect(delta()).toHaveAttribute('data-appearance-dimmed');
+
+  // Master on alone is not enough — set still disabled → still dimmed.
+  rerender(
+    <FilterPanel
+      options={options}
+      activeFilters={withWindow}
+      onFiltersChange={() => {}}
+      filterSets={sets}
+      activeFilterSetId="s1"
+      onFilterSetsChange={() => {}}
+      projectLoaded
+      filtersEnabled
+      onFiltersEnabledChange={() => {}}
+    />,
+  );
+  expect(delta()).toHaveAttribute('data-appearance-dimmed');
+
+  // Set enabled with a selection → undimmed.
+  rerender(
+    <FilterPanel
+      options={options}
+      activeFilters={{ ...withWindow, sources: ['1.1.1'] }}
+      onFiltersChange={() => {}}
+      filterSets={[{ ...sets[0]!, enabled: true, filters: { ...ACTIVE, sources: ['1.1.1'] } }]}
+      activeFilterSetId="s1"
+      onFilterSetsChange={() => {}}
+      projectLoaded
+      filtersEnabled
+      onFiltersEnabledChange={() => {}}
+    />,
+  );
+  expect(delta()).not.toHaveAttribute('data-appearance-dimmed');
+  expect(delta().style.opacity).toBe('1');
 });
 
 test('remembers per-category Flat view, option search, and which trees are open', () => {
