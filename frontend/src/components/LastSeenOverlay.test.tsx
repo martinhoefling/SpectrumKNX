@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { LastSeenOverlay } from './LastSeenOverlay';
 import type { FilterOptions } from '../types/filters';
@@ -36,127 +36,18 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-test('write row renders inactive/active for a DPT 1.011 GA and sends a boolean, like the send bar (#213)', async () => {
-  const fetchMock = mockFetch({
-    '/api/telegrams': { telegrams: [] },
-    '/api/knx/send': { status: 'sent' },
-  });
-  vi.stubGlobal('fetch', fetchMock);
-
-  render(
-    <LastSeenOverlay
-      filterOptions={FILTER_OPTIONS}
-      initialAddresses={['16/0/1']}
-      initialMode="ga"
-      writeEnabled
-      onClose={() => {}}
-    />
-  );
-
-  // DPT-aware controls instead of a free value field that would cause a ConversionError.
-  expect(screen.queryByPlaceholderText(/Value/)).not.toBeInTheDocument();
-  // DPT 1.011 (state) offers inactive/active, not On/Off.
-  fireEvent.click(screen.getByText('active'));
-
-  await waitFor(() => {
-    const sendCall = fetchMock.mock.calls.find(([u]) => String(u).includes('/api/knx/send'));
-    expect(sendCall).toBeTruthy();
-    const body = JSON.parse((sendCall![1] as RequestInit).body as string);
-    expect(body).toMatchObject({ address: '16/0/1', payload: true, dpt: '1.011' });
-  });
-});
-
-test('write row keeps the value field and Write button for non-boolean DPTs', async () => {
-  render(
-    <LastSeenOverlay
-      filterOptions={FILTER_OPTIONS}
-      initialAddresses={['1/1/97']}
-      initialMode="ga"
-      writeEnabled
-      onClose={() => {}}
-    />
-  );
-
-  expect(await screen.findByPlaceholderText(/Value/)).toBeInTheDocument();
-  expect(screen.getByText('Write', { selector: 'button' })).toBeInTheDocument();
-  expect(screen.queryByText('on')).not.toBeInTheDocument();
-});
-
-test('renders instruction when no addresses are selected, and clicking a sidebar address selects it', async () => {
-  const fetchMock = mockFetch({
-    '/api/telegrams': {
-      telegrams: [
-        {
-          timestamp: '2026-07-18T10:00:00Z',
-          source_address: '1.1.1',
-          source_name: 'Btn',
-          target_address: '16/0/1',
-          target_name: 'SRV_Alive',
-          telegram_type: 'GroupValueWrite',
-          simplified_type: 'Write',
-          dpt: '1.011',
-          dpt_main: 1,
-          dpt_sub: 11,
-          value_numeric: 1,
-          value_formatted: 'On',
-          raw_data: '0x01',
-        },
-      ],
-    },
-  });
-  vi.stubGlobal('fetch', fetchMock);
-
+test('shows an empty state when no addresses are selected', () => {
   render(
     <LastSeenOverlay
       filterOptions={FILTER_OPTIONS}
       initialAddresses={[]}
       initialMode="ga"
       writeEnabled
-      onClose={() => {}}
     />
   );
 
-  // Verify empty instruction
-  expect(screen.getByText('Select one or more addresses on the left sidebar to view their last seen values.')).toBeInTheDocument();
-
-  // Click on the address in the sidebar
-  const sidebarBtn = screen.getByText('16/0/1');
-  fireEvent.click(sidebarBtn);
-
-  // It should select and fetch
-  await waitFor(() => {
-    expect(screen.getByText('SRV_Alive')).toBeInTheDocument();
-    // 1.011 maps formatted "On" → active
-    expect(screen.getByText('active')).toBeInTheDocument();
-  });
-});
-
-test('sidebar address list is ordered numerically by main/middle/sub, not as text (#348)', () => {
-  const scrambled: FilterOptions = {
-    ...FILTER_OPTIONS,
-    targets: [
-      { address: '1/1/10', name: 'ten', main: 1, sub: 1 },
-      { address: '1/1/2', name: 'two', main: 1, sub: 1 },
-      { address: '0/1/1', name: 'zero', main: 0, sub: 1 },
-      { address: '1/1/1', name: 'one', main: 1, sub: 1 },
-    ],
-  };
-  render(
-    <LastSeenOverlay
-      filterOptions={scrambled}
-      initialAddresses={[]}
-      initialMode="ga"
-      onClose={() => {}}
-    />
-  );
-
-  const rendered = ['0/1/1', '1/1/1', '1/1/2', '1/1/10'].map(a => screen.getByText(a));
-  // Each address appears strictly before the next in document order.
-  for (let i = 0; i < rendered.length - 1; i++) {
-    expect(
-      rendered[i].compareDocumentPosition(rendered[i + 1]) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-  }
+  expect(screen.getByText('No addresses selected.')).toBeInTheDocument();
+  expect(screen.queryByText('16/0/1')).not.toBeInTheDocument();
 });
 
 // ── Live / frozen (#374) ─────────────────────────────────────────────────────
@@ -176,7 +67,7 @@ const telegram = (second: number, value: string) => ({
 } as never);
 
 const renderLastSeen = (props: Partial<React.ComponentProps<typeof LastSeenOverlay>>) => {
-  const base = { filterOptions: FILTER_OPTIONS, initialAddresses: ['1/1/97'], initialMode: 'ga' as const, onClose: () => {} };
+  const base = { filterOptions: FILTER_OPTIONS, initialAddresses: ['1/1/97'], initialMode: 'ga' as const };
   const view = render(<LastSeenOverlay {...base} {...props} />);
   return { ...view, update: (next: Partial<React.ComponentProps<typeof LastSeenOverlay>>) => view.rerender(<LastSeenOverlay {...base} {...next} />) };
 };
@@ -200,6 +91,21 @@ test('live shows a matching telegram the moment it arrives, without a refresh ti
   }
 });
 
+test('does not push selection back to the parent on every render (avoids address thrash)', async () => {
+  const onSelectionChange = vi.fn();
+  const fetchMock = mockFetch({ '/api/telegrams': { telegrams: [] } });
+  vi.stubGlobal('fetch', fetchMock);
+  const { update } = renderLastSeen({ autoRefresh: true, onSelectionChange });
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+  // New callback identity + a live telegram must not re-emit the selection.
+  const nextCb = vi.fn();
+  update({ autoRefresh: true, onSelectionChange: nextCb, latestTelegram: telegram(1, '111 lx') });
+  expect(await screen.findByText('111 lx')).toBeInTheDocument();
+  expect(onSelectionChange).not.toHaveBeenCalled();
+  expect(nextCb).not.toHaveBeenCalled();
+});
+
 test('frozen holds new telegrams back, counts them, and catches up when going live (#374)', async () => {
   const fetchMock = mockFetch({ '/api/telegrams': { telegrams: [] } });
   vi.stubGlobal('fetch', fetchMock);
@@ -209,17 +115,17 @@ test('frozen holds new telegrams back, counts them, and catches up when going li
   update({ autoRefresh: false, latestTelegram: telegram(1, '111 lx') });
   update({ autoRefresh: false, latestTelegram: telegram(2, '222 lx') });
   expect(screen.queryByText('111 lx')).not.toBeInTheDocument();
-  expect(screen.getByText('2 new')).toBeInTheDocument();
+  expect(screen.getByText('Live · 2')).toBeInTheDocument();
   expect(screen.getByTitle(/^Frozen: 2 newer telegrams not shown/)).toBeInTheDocument();
 
   // A telegram for another address is not counted.
   update({ autoRefresh: false, latestTelegram: { ...(telegram(3, '333 lx') as object), target_address: '9/9/9' } as never });
-  expect(screen.getByText('2 new')).toBeInTheDocument();
+  expect(screen.getByText('Live · 2')).toBeInTheDocument();
 
   // Going live re-reads the list and clears the hint.
   fetchMock.mockImplementation(async () => ({ ok: true, json: async () => ({ telegrams: [telegram(2, '222 lx'), telegram(1, '111 lx')] }) }) as Response);
   update({ autoRefresh: true, latestTelegram: { ...(telegram(3, '333 lx') as object), target_address: '9/9/9' } as never });
   expect(await screen.findByText('222 lx')).toBeInTheDocument();
-  expect(screen.queryByText('2 new')).not.toBeInTheDocument();
+  expect(screen.queryByText('Live · 2')).not.toBeInTheDocument();
   expect(fetchMock).toHaveBeenCalledTimes(2);
 });

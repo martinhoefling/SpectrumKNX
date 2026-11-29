@@ -27,18 +27,3 @@ export const ROW_OUTLINE_FLASH_CSS = `
     to { box-shadow: inset 0 0 0 1px var(--focus-ring); opacity: 0; }
   }
 `;
-
-/**
- * Apply the flash class to an element and remove it after the animation.
- * Re-applying (remove + add) restarts the animation.
- */
-export function applyRowOutlineFlash(el: HTMLElement | null | undefined): void {
-  if (!el) return;
-  el.classList.remove(ROW_OUTLINE_FLASH_CLASS);
-  // Force reflow so re-adding the class restarts the animation.
-  void el.offsetWidth;
-  el.classList.add(ROW_OUTLINE_FLASH_CLASS);
-  window.setTimeout(() => {
-    el.classList.remove(ROW_OUTLINE_FLASH_CLASS);
-  }, ROW_OUTLINE_FLASH_MS);
-}

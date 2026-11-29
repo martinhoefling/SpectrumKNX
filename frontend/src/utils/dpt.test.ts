@@ -1,5 +1,41 @@
 import { describe, expect, test } from 'vitest';
-import { buildWriteDptOptions, COMMON_DPTS } from './dpt';
+import { buildWriteDptOptions, COMMON_DPTS, formatDptCell, formatDptSubtitle } from './dpt';
+
+describe('formatDptSubtitle', () => {
+  test('strips the key prefix from a catalog label', () => {
+    expect(formatDptSubtitle({ key: '5.001', label: '5.001 - Percent' })).toBe('Percent');
+  });
+
+  test('appends unit in parentheses when not already present', () => {
+    expect(formatDptSubtitle({ key: '9.001', label: '9.001 - Temperature', unit: '°C' }))
+      .toBe('Temperature (°C)');
+  });
+
+  test('does not duplicate an embedded unit', () => {
+    expect(formatDptSubtitle({ key: '9.001', label: '9.001 - Temperature (°C)', unit: '°C' }))
+      .toBe('Temperature (°C)');
+  });
+
+  test('falls back to the static designation catalog', () => {
+    expect(formatDptSubtitle({ key: '9.001' })).toBe('Temperature (°C)');
+  });
+});
+
+describe('formatDptCell', () => {
+  test('builds key and subtitle with unit from main/sub/label/unit', () => {
+    expect(formatDptCell({
+      main: 9,
+      sub: 1,
+      label: '9.001 - Temperature',
+      unit: '°C',
+    })).toEqual({ key: '9.001', subtitle: 'Temperature (°C)' });
+  });
+
+  test('pads the subtype like filter keys', () => {
+    expect(formatDptCell({ main: 5, sub: 1, label: '5.001 - Percent' }).key).toBe('5.001');
+  });
+});
+
 
 describe('buildWriteDptOptions', () => {
   test('seeds common subtypes and bare main types when the catalog is empty', () => {

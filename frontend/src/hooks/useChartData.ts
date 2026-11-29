@@ -1,8 +1,27 @@
 import { useMemo } from 'react';
 import type { Telegram } from '../hooks/useWebSocket';
 import { decodeRawDpt, rawDptUnit } from '../utils/rawDpt';
-import { formatBusValueForDpt } from '../utils/dptValues';
+import { formatBusValueForDpt, type BusValueView } from '../utils/dptValues';
 import { formatDpt } from '../utils/knxSend';
+import { telegramTimeMs } from '../utils/telegramTime';
+
+/** Bus fields needed to render click-cycle legend values. */
+export type ChartValueView = BusValueView & { raw_data?: string | null };
+
+function telegramView(t: Telegram): ChartValueView {
+  return {
+    value_formatted: t.value_formatted,
+    value_numeric: t.value_numeric,
+    value_json: t.value_json as BusValueView['value_json'],
+    raw_hex: t.raw_hex,
+    unit: t.unit,
+    raw_data: t.raw_data,
+  };
+}
+
+function seriesDpt(addr: string, t: Telegram, dptOverrides: Record<string, string>): string | undefined {
+  return dptOverrides[addr] || formatDpt(t.dpt_main, t.dpt_sub) || t.dpt || undefined;
+}
 
 export interface ChartSeries {
   address: string;
@@ -12,6 +31,13 @@ export interface ChartSeries {
    * forward-filled hold). Drives the telegram dots (#195), so cyclic repeats of
    * the same value are visible instead of hidden inside a flat segment. */
   real: boolean[];
+  /** Effective DPT for BusValueText in the legend / value band. */
+  dpt?: string;
+  /**
+   * Bus value per column for click-cycle display. Metric/binary series are
+   * forward-filled like `data`; events series stay sparse (null between hits).
+   */
+  views: (ChartValueView | null)[];
   /** Formatted value text per column, only for an "events" bucket (#341) —
    * unchartable telegrams (e.g. DPT16 text) have no numeric `data` to plot,
    * just a discrete occurrence with a label shown in the dot's tooltip/legend. */
@@ -36,6 +62,76 @@ export interface ChartDataResult {
   /** Each plotted GA's metric/unit bucket key, so callers can group selection
    * order by unit without redoing this classification (#349's chart lock). */
   addressToUnit: Record<string, string>;
+}
+
+interface ChartRow {
+  t: Telegram;
+  ts: number;
+}
+
+// The chart data is made again with every live telegram, from every plotted
+// telegram in the buffer. The helpers below rely on the rows being in time
+// order, so that each is one walk along them: no search per column, no set
+// of times to sort.
+
+/** `rows` (in time order) per group address, in order of first appearance. */
+function rowsByAddress(rows: readonly ChartRow[]): Map<string, ChartRow[]> {
+  const byAddress = new Map<string, ChartRow[]>();
+  for (const row of rows) {
+    const own = byAddress.get(row.t.target_address);
+    if (own) own.push(row);
+    else byAddress.set(row.t.target_address, [row]);
+  }
+  return byAddress;
+}
+
+/** The distinct times of `rows` (in time order), ending on `maxTime`. */
+function columnTimes(rows: readonly ChartRow[], maxTime: number): number[] {
+  const times: number[] = [];
+  let last = NaN;
+  for (const row of rows) {
+    if (row.ts === last) continue;
+    last = row.ts;
+    times.push(last);
+  }
+  if (last !== maxTime) times.push(maxTime);
+  return times;
+}
+
+/**
+ * Per column of `times`, the telegram `own` has at that instant: the first
+ * one where several share it, undefined where it has none. `own` is in time
+ * order and all its times are among `times`.
+ */
+function telegramsAt(times: readonly number[], own: readonly ChartRow[]): (Telegram | undefined)[] {
+  const at = new Array<Telegram | undefined>(times.length);
+  let next = 0;
+  for (let col = 0; col < times.length; col++) {
+    const time = times[col];
+    while (next < own.length && own[next].ts < time) next++;
+    at[col] = next < own.length && own[next].ts === time ? own[next].t : undefined;
+  }
+  return at;
+}
+
+// The label of an event telegram, kept with the datatype it was made for: a
+// telegram's text does not change, and formatting it is the costly part of an
+// events lane.
+const eventLabels = new WeakMap<Telegram, { key: string; label: string | null }>();
+
+function eventLabel(t: Telegram, override: string | undefined): string | null {
+  const key = override || formatDpt(t.dpt_main, t.dpt_sub);
+  const known = eventLabels.get(t);
+  if (known && known.key === key) return known.label;
+  const shown = formatBusValueForDpt(t, key);
+  let label: string | null = null;
+  if (shown.text && shown.text !== '—') {
+    // Fixed-width text DPTs pad the bus field; a chart label keeps the text.
+    const text = shown.text.trimEnd();
+    if (text) label = shown.unit ? `${text} ${shown.unit}` : text;
+  }
+  eventLabels.set(t, { key, label });
+  return label;
 }
 
 export function useChartData(
@@ -63,26 +159,33 @@ export function useChartData(
     // same GA in an "unknown" bucket next to its real-unit bucket — two graphs
     // for one address (#206). Once a GA has any decoded telegram, ignore its
     // undecoded ones so it collapses to a single, correctly-scaled series.
-    const decodedGas = new Set(
-      telegrams
-        .filter(t => t.target_address && selectedTargets.includes(t.target_address) && t.dpt_main != null)
-        .map(t => t.target_address)
-    );
+    // This runs again with every live telegram, over the whole buffer: each
+    // step below is a single pass, with set and map lookups instead of
+    // searching the selection or the rows per telegram.
+    const selected = new Set(selectedTargets);
+    const decodedGas = new Set<string>();
+    for (const t of telegrams) {
+      if (t.dpt_main != null && t.target_address && selected.has(t.target_address)) {
+        decodedGas.add(t.target_address);
+      }
+    }
 
     // 1. Filter out only relevant telegrams and parse timestamps
-    const relevant = telegrams
-      .filter(t => t.target_address && selectedTargets.includes(t.target_address))
+    const relevant: ChartRow[] = [];
+    for (const t of telegrams) {
+      if (!t.target_address || !selected.has(t.target_address)) continue;
       // Filter out reads/responses if they don't have a value (to keep plot clean), usually we plot values.
       // Easiest is to ensure value_numeric or value_json is != null
-      .filter(t => t.value_numeric !== null || t.value_json !== null)
+      if (t.value_numeric === null && t.value_json === null) continue;
       // Drop pre-import undecoded rows for GAs that are decoded elsewhere (#206).
-      .filter(t => t.dpt_main != null || !decodedGas.has(t.target_address))
-      .map(t => ({
-        ...t,
-        ts: new Date(t.timestamp).getTime()
-      }))
-      // Sort strictly by time ascending, important for uPlot's X-axis requirement
-      .sort((a, b) => a.ts - b.ts);
+      if (t.dpt_main == null && decodedGas.has(t.target_address)) continue;
+      const ts = telegramTimeMs(t);
+      // A time that did not parse is no point on the time axis.
+      if (Number.isNaN(ts)) continue;
+      relevant.push({ t, ts });
+    }
+    // Sort strictly by time ascending, important for uPlot's X-axis requirement
+    relevant.sort((a, b) => a.ts - b.ts);
 
     if (relevant.length === 0) {
       return { buckets: [], minTime: null, maxTime: null, addressToUnit: {} };
@@ -98,7 +201,7 @@ export function useChartData(
     // of discrete dots instead (#341).
     const binaryAddrs = new Set<string>();
     const decodableAddrs = new Set<string>();
-    for (const t of relevant) {
+    for (const { t } of relevant) {
       if (t.dpt_main === 1 || typeof t.value_json === 'boolean') {
         binaryAddrs.add(t.target_address);
         continue;
@@ -109,18 +212,20 @@ export function useChartData(
       else if (val === null && overrideKey) val = overrideValue(t);
       if (val !== null) decodableAddrs.add(t.target_address);
     }
-    const eventAddrs = new Set(
-      relevant
-        .map(t => t.target_address)
-        .filter((a, i, arr) => arr.indexOf(a) === i && !binaryAddrs.has(a) && !decodableAddrs.has(a))
-    );
+    // In order of first appearance, which is the order of their lanes.
+    const eventAddrs = new Set<string>();
+    for (const { t } of relevant) {
+      const a = t.target_address;
+      if (!binaryAddrs.has(a) && !decodableAddrs.has(a)) eventAddrs.add(a);
+    }
 
     // 2. Group into physical units / buckets
     // We treat DPT1 (boolean/binary) as a special bucket called 'binary'
-    const grouped = new Map<string, typeof relevant>();
+    const grouped = new Map<string, ChartRow[]>();
     const addressToUnit: Record<string, string> = {};
 
-    for (const t of relevant) {
+    for (const row of relevant) {
+      const t = row.t;
       if (eventAddrs.has(t.target_address)) continue; // built as the shared 'events' bucket below
 
       const overrideKey = t.dpt_main == null ? dptOverrides[t.target_address] : undefined;
@@ -134,8 +239,12 @@ export function useChartData(
       // Also catch anything with a boolean value_json if type is unknown
       if (typeof t.value_json === 'boolean') bucketKey = 'binary';
 
-      if (!grouped.has(bucketKey)) grouped.set(bucketKey, []);
-      grouped.get(bucketKey)!.push(t);
+      let rows = grouped.get(bucketKey);
+      if (!rows) {
+        rows = [];
+        grouped.set(bucketKey, rows);
+      }
+      rows.push(row);
       addressToUnit[t.target_address] = bucketKey;
     }
 
@@ -145,9 +254,7 @@ export function useChartData(
     for (const [unit, rows] of grouped.entries()) {
       const isBinary = unit === 'binary';
 
-      // Get all unique timestamps for this bucket
-      const tsSet = new Set<number>();
-      rows.forEach(r => tsSet.add(r.ts));
+      // All unique timestamps of this bucket, plus the newest telegram's:
       // Extend every series' last segment to the newest telegram across all
       // plotted GAs, so a state still held after its last telegram is drawn as
       // a visible segment out to the right edge instead of a zero-width sliver
@@ -156,22 +263,23 @@ export function useChartData(
       // wall-clock "now" keeps it correct for loaded history and needs no
       // ticking redraw. (The single newest series still ends at its own
       // telegram — advancing past it is left to the time-axis brush, #193.)
-      tsSet.add(maxTime);
-      const timestamps = Array.from(tsSet).sort((a, b) => a - b);
+      const timestamps = columnTimes(rows, maxTime);
 
-      // Find all unique targets within this bucket
-      const targetsInBucket = Array.from(new Set(rows.map(r => r.target_address)));
+      // All unique targets within this bucket, each with its telegrams by time
+      const targetsInBucket = rowsByAddress(rows);
 
-      const series: ChartSeries[] = targetsInBucket.map(addr => {
-        // Find the friendly name
-        const name = rows.find(r => r.target_address === addr)?.target_name || addr;
+      const series: ChartSeries[] = Array.from(targetsInBucket, ([addr, own]) => {
+        // The friendly name
+        const name = own[0].t.target_name || addr;
+        const dpt = seriesDpt(addr, own[0].t, dptOverrides);
 
         // Map timestamps to values
         let lastVal: number | null = null;
+        let lastView: ChartValueView | null = null;
         const real: boolean[] = [];
-        const data = timestamps.map(ts => {
-          // Find if there's a telegram for this exact target at this exact timestamp
-          const match = rows.find(r => r.target_address === addr && r.ts === ts);
+        const views: (ChartValueView | null)[] = [];
+        // The telegram for this exact target at each exact timestamp, if any
+        const data = telegramsAt(timestamps, own).map(match => {
           real.push(!!match);
           if (match) {
             let val = match.value_numeric;
@@ -184,11 +292,13 @@ export function useChartData(
               val = overrideValue(match);
             }
             if (val !== null) lastVal = Number(val);
+            lastView = telegramView(match);
           }
+          views.push(lastView);
           return lastVal;
         });
 
-        return { address: addr, name, data, real };
+        return { address: addr, name, data, real, dpt, views };
       });
 
       buckets.push({
@@ -204,33 +314,25 @@ export function useChartData(
     // GA, dots only — no forward-fill, since each is a discrete occurrence
     // rather than a held state.
     if (eventAddrs.size > 0) {
-      const eventRows = relevant.filter(t => eventAddrs.has(t.target_address));
-      const tsSet = new Set<number>();
-      eventRows.forEach(r => tsSet.add(r.ts));
-      tsSet.add(maxTime);
-      const timestamps = Array.from(tsSet).sort((a, b) => a - b);
+      const eventRows = relevant.filter(r => eventAddrs.has(r.t.target_address));
+      const timestamps = columnTimes(eventRows, maxTime);
+      const eventsByAddress = rowsByAddress(eventRows);
 
       const series: ChartSeries[] = Array.from(eventAddrs).map(addr => {
-        const rows = eventRows.filter(r => r.target_address === addr);
-        const name = rows[0]?.target_name || addr;
+        const own = eventsByAddress.get(addr) ?? [];
+        const name = own[0]?.t.target_name || addr;
+        const dpt = own[0] ? seriesDpt(addr, own[0].t, dptOverrides) : dptOverrides[addr];
         const real: boolean[] = [];
         const data: (number | null)[] = [];
         const labels: (string | null)[] = [];
-        for (const ts of timestamps) {
-          const match = rows.find(r => r.ts === ts);
+        const views: (ChartValueView | null)[] = [];
+        for (const match of telegramsAt(timestamps, own)) {
           real.push(!!match);
           data.push(match ? 1 : null);
-          labels.push(match ? (() => {
-            const key = dptOverrides[addr] || formatDpt(match.dpt_main, match.dpt_sub);
-            const shown = formatBusValueForDpt(match, key);
-            if (!shown.text || shown.text === '—') return null;
-            // Fixed-width text DPTs pad the bus field; a chart label keeps the text.
-            const text = shown.text.trimEnd();
-            if (!text) return null;
-            return shown.unit ? `${text} ${shown.unit}` : text;
-          })() : null);
+          labels.push(match ? eventLabel(match, dptOverrides[addr]) : null);
+          views.push(match ? telegramView(match) : null);
         }
-        return { address: addr, name, data, real, labels };
+        return { address: addr, name, data, real, dpt, views, labels };
       });
 
       buckets.push({ unit: 'events', isBinary: false, isEvents: true, timestamps, series });

@@ -1,7 +1,13 @@
 import React, { useState, useMemo } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { dptKey, type FilterOption } from '../types/filters';
-import { dptWidthLabel } from '../utils/dpt';
+import { dptWidthLabel, formatDptCell } from '../utils/dpt';
+import { patchFilterPanelUi, readFilterPanelUi, treeAllCollapsedKey } from '../utils/filterPanelUi';
+import type { Tristate, TristateTarget } from '../utils/tristate';
+import { CHEVRON_SIZE, ChevronSpacer } from './filterTreeLabel';
+import { TriCheckbox } from './TriCheckbox';
+import { TtDptStack } from './TtCellLabels';
+import { BadgeColumn, FilterCountBadge } from './BadgeColumn';
 
 interface DptTypeTreeProps {
   entries: FilterOption[];
@@ -9,59 +15,59 @@ interface DptTypeTreeProps {
   selected: string[];
   onChange: (keys: string[]) => void;
   counts?: Record<string, number>;
+  /** Side-panel-filtered tallies (x in x/y badges). Absent → show y only. */
+  filteredCounts?: Record<string, number>;
   searchQuery: string;
+  /** When false, the leaf stays in selection math but is not rendered (Verdichten). */
+  keepLeaf?: (key: string) => boolean;
+  /** Persists expand/collapse under this id (the filter pane uses `dpt`). */
+  persistKey?: string;
 }
-
-type CheckState = 'checked' | 'partial' | 'unchecked';
-
-const TriCheckbox: React.FC<{ state: CheckState; onClick: () => void; label: string }> = ({ state, onClick, label }) => (
-  <div
-    role="checkbox"
-    aria-checked={state === 'checked' ? true : state === 'partial' ? 'mixed' : false}
-    aria-label={label}
-    onClick={e => { e.stopPropagation(); onClick(); }}
-    style={{
-      width: 14, height: 14, flexShrink: 0, borderRadius: 3, cursor: 'pointer',
-      border: `1.5px solid ${state !== 'unchecked' ? 'var(--accent-primary)' : 'var(--border-color)'}`,
-      background: state === 'checked' ? 'var(--accent-primary)' : 'transparent',
-      display: 'flex', alignItems: 'center', justifyContent: 'center',
-      transition: 'all 0.15s',
-    }}
-  >
-    {state === 'checked' && (
-      <svg width="8" height="8" viewBox="0 0 8 8" fill="none">
-        <path d="M1.5 4L3.5 6L6.5 2" stroke="white" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-    )}
-    {state === 'partial' && (
-      <div style={{ width: 6, height: 2, background: 'var(--accent-primary)', borderRadius: 1 }} />
-    )}
-  </div>
-);
-
-const CountBubble: React.FC<{ count: number }> = ({ count }) => (
-  <span style={{
-    fontSize: '0.65rem', fontWeight: 600, minWidth: '1.8rem', textAlign: 'center',
-    padding: '0.1rem 0.4rem', borderRadius: '999px', flexShrink: 0,
-    background: count > 0 ? 'rgba(99,102,241,0.15)' : 'var(--bg-tag)',
-    color: count > 0 ? 'var(--accent-primary)' : 'var(--text-dim)',
-    border: count > 0 ? '1px solid rgba(99,102,241,0.3)' : '1px solid var(--border-color)',
-  }}>
-    {count}
-  </span>
-);
 
 /**
  * DPT filter as a tree of main data types (grouped by bit/byte width, #273).
  * The group checkbox toggles the bare main-type key, which the filter logic
  * (`matchesDpt`) already treats as "every subtype of this main type".
  */
+function storedMains(persistKey: string | undefined): Record<number, boolean> {
+  if (!persistKey) return {};
+  const prefix = `${persistKey}:`;
+  const map: Record<number, boolean> = {};
+  for (const [key, open] of Object.entries(readFilterPanelUi().trees)) {
+    if (!key.startsWith(prefix)) continue;
+    const main = Number(key.slice(prefix.length));
+    if (Number.isInteger(main)) map[main] = open;
+  }
+  return map;
+}
+
+function storedAllCollapsed(persistKey: string | undefined): boolean {
+  if (!persistKey) return false;
+  return readFilterPanelUi().trees[treeAllCollapsedKey(persistKey)] === true;
+}
+
 export const DptTypeTree: React.FC<DptTypeTreeProps> = ({
-  entries, selected, onChange, counts, searchQuery,
+  entries, selected, onChange, counts, searchQuery, keepLeaf, persistKey,
 }) => {
   // Explicit user choice wins; otherwise groups with a selection (or an active
   // search, whose matches would be invisible in collapsed groups) start open.
-  const [openState, setOpenState] = useState<Record<number, boolean>>({});
+  // After the DPT category was collapsed, every group stays closed until opened.
+  const [openState, setOpenState] = useState<Record<number, boolean>>(() => storedMains(persistKey));
+  const [allCollapsed, setAllCollapsed] = useState(() => storedAllCollapsed(persistKey));
+  const setOpen = (mains: number[], open: boolean) => {
+    setOpenState(prev => {
+      const next = { ...prev };
+      for (const main of mains) next[main] = open;
+      return next;
+    });
+    if (open && allCollapsed) setAllCollapsed(false);
+    if (persistKey) {
+      const trees: Record<string, boolean> = {};
+      if (open) trees[treeAllCollapsedKey(persistKey)] = false;
+      for (const main of mains) trees[`${persistKey}:${main}`] = open;
+      patchFilterPanelUi({ trees });
+    }
+  };
 
   const groups = useMemo(() => {
     const byMain = new Map<number, FilterOption[]>();
@@ -82,16 +88,16 @@ export const DptTypeTree: React.FC<DptTypeTreeProps> = ({
 
   const inGroup = (main: number, key: string) => key === `${main}` || key.startsWith(`${main}.`);
 
-  const groupState = (main: number, childKeys: string[]): CheckState => {
-    if (selected.includes(`${main}`)) return 'checked';
+  const groupState = (main: number, childKeys: string[]): Tristate => {
+    if (selected.includes(`${main}`)) return 'on';
     const picked = childKeys.filter(k => selected.includes(k)).length;
-    if (picked === 0) return 'unchecked';
-    return picked === childKeys.length ? 'checked' : 'partial';
+    if (picked === 0) return 'off';
+    return picked === childKeys.length ? 'on' : 'partial';
   };
 
-  const toggleGroup = (main: number, childKeys: string[]) => {
+  const applyGroup = (main: number, target: TristateTarget) => {
     const rest = selected.filter(k => !inGroup(main, k));
-    onChange(groupState(main, childKeys) === 'checked' ? rest : [...rest, `${main}`]);
+    onChange(target === 'on' ? [...rest, `${main}`] : rest);
   };
 
   const toggleChild = (main: number, childKeys: string[], key: string) => {
@@ -106,21 +112,39 @@ export const DptTypeTree: React.FC<DptTypeTreeProps> = ({
     }
   };
 
-  const groupCount = (main: number): number =>
-    Object.entries(counts ?? {})
-      .filter(([k]) => inGroup(main, k))
-      .reduce((sum, [, c]) => sum + c, 0);
+  const applyChild = (main: number, childKeys: string[], key: string, target: TristateTarget) => {
+    const currentlyOn = selected.includes(`${main}`) || selected.includes(key);
+    if ((target === 'on') === currentlyOn) return;
+    toggleChild(main, childKeys, key);
+  };
+
+  // tally already stores the main aggregate under the bare key ("1");
+  // summing subtypes + bare would double-count.
+  const groupCount = (main: number, map: Record<string, number> | undefined): number =>
+    map?.[`${main}`] ?? 0;
+
+  const allMains = groups.map(g => g.main);
 
   return (
     <div>
       {groups.map(({ main, options, childKeys }) => {
         const state = groupState(main, childKeys);
-        const open = openState[main] ?? (searchQuery !== '' || state !== 'unchecked');
+        const open = openState[main] ?? (
+          searchQuery !== '' || (!allCollapsed && state !== 'off')
+        );
         const width = dptWidthLabel(main);
+        const visibleOptions = options.filter(o => {
+          const key = dptKey(o.main!, o.sub);
+          return !keepLeaf || keepLeaf(key);
+        });
+        if (visibleOptions.length === 0) return null;
         return (
           <div key={main}>
             <div
-              onClick={() => setOpenState(prev => ({ ...prev, [main]: !open }))}
+              onClick={e => setOpen(
+                e.ctrlKey || e.metaKey ? allMains : [main],
+                !open,
+              )}
               style={{
                 display: 'flex', alignItems: 'center', gap: '0.4rem', padding: '0.3rem 0.25rem',
                 borderRadius: '5px', cursor: 'pointer', userSelect: 'none',
@@ -130,11 +154,15 @@ export const DptTypeTree: React.FC<DptTypeTreeProps> = ({
               onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = 'transparent'; }}
             >
               {open ? (
-                <ChevronDown size={13} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
+                <ChevronDown size={CHEVRON_SIZE} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
               ) : (
-                <ChevronRight size={13} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
+                <ChevronRight size={CHEVRON_SIZE} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
               )}
-              <TriCheckbox state={state} onClick={() => toggleGroup(main, childKeys)} label={`DPT ${main}`} />
+              <TriCheckbox
+                state={state}
+                label={`DPT ${main}`}
+                onChange={(target) => applyGroup(main, target)}
+              />
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{
                   fontSize: '0.8125rem', color: 'var(--text-main)', fontFamily: "'JetBrains Mono', monospace",
@@ -147,42 +175,63 @@ export const DptTypeTree: React.FC<DptTypeTreeProps> = ({
                   }}>{width}</div>
                 )}
               </div>
-              {counts && <CountBubble count={groupCount(main)} />}
+              {counts && (
+                <BadgeColumn>
+                  <FilterCountBadge y={groupCount(main, counts)} />
+                </BadgeColumn>
+              )}
             </div>
 
-            {open && options.map(o => {
-              const key = dptKey(o.main!, o.sub);
-              const checked = selected.includes(`${main}`) || selected.includes(key);
-              return (
-                <div
-                  key={key}
-                  onClick={() => toggleChild(main, childKeys, key)}
-                  style={{
-                    display: 'flex', alignItems: 'center', gap: '0.4rem',
-                    padding: '0.3rem 0.25rem', paddingLeft: '1.55rem',
-                    borderRadius: '5px', cursor: 'pointer', userSelect: 'none',
-                    transition: 'background 0.15s',
-                  }}
-                  onMouseEnter={e => { (e.currentTarget as HTMLElement).style.background = 'var(--bg-hover)'; }}
-                  onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = 'transparent'; }}
-                >
-                  <TriCheckbox state={checked ? 'checked' : 'unchecked'} onClick={() => toggleChild(main, childKeys, key)} label={key} />
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div title={key} style={{
-                      fontSize: '0.8125rem', color: 'var(--text-main)', fontFamily: "'JetBrains Mono', monospace",
-                      overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                    }}>{key}</div>
-                    {o.label && o.label !== key && (
-                      <div title={o.label} style={{
-                        fontSize: '0.65rem', color: 'var(--text-dim)',
-                        overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                      }}>{o.label}</div>
-                    )}
-                  </div>
-                  {counts && <CountBubble count={counts[key] ?? 0} />}
-                </div>
-              );
-            })}
+            {open && (
+              <div style={{ paddingLeft: '1.25rem' }}>
+                {visibleOptions.map(o => {
+                  const { key, subtitle } = formatDptCell({
+                    main: o.main,
+                    sub: o.sub,
+                    label: o.label,
+                    unit: o.unit,
+                  });
+                  const checked = selected.includes(`${main}`) || selected.includes(key);
+                  const leafCount = counts?.[key] ?? 0;
+                  return (
+                    <div
+                      key={key}
+                      onClick={() => toggleChild(main, childKeys, key)}
+                      style={{
+                        display: 'flex', alignItems: 'flex-start', gap: '0.35rem',
+                        padding: '0.28rem 0.25rem',
+                        borderRadius: '5px', cursor: 'pointer', userSelect: 'none',
+                        transition: 'background 0.15s',
+                      }}
+                      onMouseEnter={e => { (e.currentTarget as HTMLElement).style.background = 'var(--bg-hover)'; }}
+                      onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = 'transparent'; }}
+                    >
+                      <div style={{ height: '1.625rem', display: 'flex', alignItems: 'center', flexShrink: 0 }}>
+                        <ChevronSpacer />
+                      </div>
+                      <div style={{ height: '1.625rem', display: 'flex', alignItems: 'center', flexShrink: 0 }}>
+                        <TriCheckbox
+                          state={checked ? 'on' : 'off'}
+                          label={key}
+                          onChange={(target) => applyChild(main, childKeys, key, target)}
+                        />
+                      </div>
+                      <TtDptStack
+                        dptKey={key}
+                        subtitle={subtitle || undefined}
+                        reserveSubtitleLine
+                        style={{ flex: 1 }}
+                        keyTrailing={counts ? (
+                          <BadgeColumn>
+                            <FilterCountBadge y={leafCount} showZero />
+                          </BadgeColumn>
+                        ) : undefined}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         );
       })}

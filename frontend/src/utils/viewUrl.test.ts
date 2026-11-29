@@ -26,6 +26,9 @@ describe('parseViewUrl', () => {
     expect(v!.filters.dpts).toEqual(['1.001', '9']);
     expect(v!.filters.deltaBeforeMs).toBe(500);
     expect(v!.filters.deltaAfterMs).toBe(1000);
+    // Legacy URLs without qf_* copy the max into the applied QF window.
+    expect(v!.filters.qfDeltaBeforeMs).toBe(500);
+    expect(v!.filters.qfDeltaAfterMs).toBe(1000);
     expect(v!.limit).toBe(5000);
     expect(v!.embed).toBe(false);
   });
@@ -43,11 +46,19 @@ describe('parseViewUrl', () => {
     expect(v!.filters.sourceTargetRelation).toBe('OR');
   });
 
-  test('deltaContextEnabled defaults true and honors delta_off=1 (#318)', () => {
+  test('qfDeltaContextEnabled defaults true and honors delta_off=1 (#318)', () => {
+    expect(parseViewUrl('?view=viz&rel=1h&before=500')!.filters.qfDeltaContextEnabled).toBe(true);
     expect(parseViewUrl('?view=viz&rel=1h&before=500')!.filters.deltaContextEnabled).toBe(true);
     const disabled = parseViewUrl('?view=viz&rel=1h&before=500&delta_off=1');
-    expect(disabled!.filters.deltaContextEnabled).toBe(false);
+    expect(disabled!.filters.qfDeltaContextEnabled).toBe(false);
+    expect(disabled!.filters.deltaContextEnabled).toBe(true); // SP Power independent
     expect(disabled!.filters.deltaBeforeMs).toBe(500); // stored value survives being disabled
+  });
+
+  test('delta_max_off disables only the sidepanel category Power', () => {
+    const v = parseViewUrl('?view=viz&rel=1h&before=500&delta_max_off=1');
+    expect(v!.filters.deltaContextEnabled).toBe(false);
+    expect(v!.filters.qfDeltaContextEnabled).toBe(true);
   });
 });
 
@@ -96,13 +107,30 @@ describe('buildViewUrl', () => {
     expect(url).not.toContain('delta_off='); // enabled is the default (#318)
   });
 
-  test('writes delta_off=1 only when the context is disabled', () => {
+  test('writes delta_off=1 only when the QF applied window is disabled', () => {
     const url = buildViewUrl({
       plot: [],
-      filters: { ...DEFAULT_FILTERS, deltaBeforeMs: 500, deltaContextEnabled: false },
+      filters: { ...DEFAULT_FILTERS, deltaBeforeMs: 500, qfDeltaContextEnabled: false },
       range: { kind: 'relative', seconds: 3600 },
     });
     expect(url).toContain('delta_off=1');
+    expect(url).not.toContain('delta_max_off=');
+    expect(parseViewUrl(url.slice(url.indexOf('?')))!.filters.qfDeltaContextEnabled).toBe(false);
+  });
+
+  test('writes delta_max_off=1 only when the sidepanel category Power is off', () => {
+    const url = buildViewUrl({
+      plot: [],
+      filters: {
+        ...DEFAULT_FILTERS,
+        deltaBeforeMs: 500,
+        deltaContextEnabled: false,
+        qfDeltaContextEnabled: true,
+      },
+      range: { kind: 'relative', seconds: 3600 },
+    });
+    expect(url).toContain('delta_max_off=1');
+    expect(url).not.toContain('delta_off=');
     expect(parseViewUrl(url.slice(url.indexOf('?')))!.filters.deltaContextEnabled).toBe(false);
   });
 

@@ -2,31 +2,35 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { saveDeltaContextPref } from '../utils/deltaContextPref';
 import { TelegramTable, type ListGotoRequest, type SortConfig, type SortKey } from './TelegramTable';
 import { readSortConfigPref, writeSortConfigPref, toggleSortLevel, sortTelegrams } from '../utils/sortConfig';
-import { expandWithDeltaContext } from '../utils/deltaContextExpansion';
-import { activeQuickFilter, type QuickPatterns } from '../utils/quickFilter';
-import { anchorKey } from '../utils/anchorKey';
+import {
+  DEFAULT_QUICK_FILTER_COLUMN_ENABLED,
+  type QuickFilterColumnEnabled,
+  type QuickPatterns,
+} from '../utils/quickFilter';
+import { selectVisibleTelegrams } from '../utils/selectVisibleTelegrams';
+import type { MarkReasonsMap } from '../utils/markReasons';
 import type { Telegram } from '../hooks/useWebSocket';
-import { History, Download, AlertTriangle, Trash2, SlidersHorizontal, LineChart, RefreshCw } from 'lucide-react';
+import { History, Download, AlertTriangle, Trash2, ChevronLeft, LineChart, RefreshCw } from 'lucide-react';
 import { HistoryLoader } from './HistoryLoader';
 import { Visualizer } from './Visualizer';
 import { FilterPanel } from './FilterPanel';
+import { GaReadPhaseProvider } from './GaReadPhase';
 import { ResizablePane } from './ResizablePane';
 import { loadHistoryTelegrams, type LoadedRange } from '../utils/historyLoad';
 import { buildViewUrl, type VizViewState } from '../utils/viewUrl';
+import { useOptionCounts } from '../hooks/useOptionCounts';
 import {
-  countFilterOptions,
-  countSelections,
+  countFilterSetsSelections,
   enabledFilters,
-  effectiveDeltaContext,
   withoutSelections,
-  hasActiveFilters,
-  matchesTelegram,
+  clampQfDeltaToMax,
+  appliedFilterSets,
+  filterSetsFromFilters,
   type ActiveFilters,
+  type AddFilterSetOpts,
   type FilterOptions,
+  type FilterSet,
 } from '../types/filters';
-
-// Stable identity so passing "no flags" doesn't churn memo deps (#319).
-const EMPTY_FLAG_SET: ReadonlySet<string> = new Set();
 
 export type LoaderTimeRange = {
   relValue: number;
@@ -43,6 +47,12 @@ interface HistorySearchProps {
   filterOptions: FilterOptions;
   activeFilters: ActiveFilters;
   onFiltersChange: (f: ActiveFilters) => void;
+  filterSets?: FilterSet[];
+  activeFilterSetId?: string;
+  onActiveFilterSetIdChange?: (id: string) => void;
+  onFilterSetsChange?: (sets: FilterSet[]) => void;
+  onAddFilterSet?: (opts?: AddFilterSetOpts) => void;
+  onRemoveFilterSet?: (id: string) => void;
   onOpenSettings: () => void;
   projectLoaded?: boolean;
   selectedVisualizationTargets: string[];
@@ -55,21 +65,34 @@ interface HistorySearchProps {
 }
 
 export const HistorySearch: React.FC<HistorySearchProps> = ({
-  visibleColumns, loadLimit, filterOptions, activeFilters, onFiltersChange, onOpenSettings,
+  visibleColumns, loadLimit, filterOptions, activeFilters, onFiltersChange,
+  filterSets: filterSetsProp, activeFilterSetId, onActiveFilterSetIdChange,
+  onFilterSetsChange, onAddFilterSet, onRemoveFilterSet,
+  onOpenSettings,
   projectLoaded, selectedVisualizationTargets, onVisualizationTargetsChange, initialView,
   filtersEnabled = true, onFiltersEnabledChange,
 }) => {
+  const filterSets = filterSetsProp?.length
+    ? filterSetsProp
+    : filterSetsFromFilters(activeFilters);
   const [telegrams, setTelegrams] = useState<Telegram[]>([]);
   const [isLoaderOpen, setIsLoaderOpen] = useState(false);
   const [metadata, setMetadata] = useState<{ total_count: number; limit_reached: boolean } | null>(null);
   const [sortConfig, setSortConfig] = useState<SortConfig>(readSortConfigPref);
   // Per-message Time-Delta-Context flags (#319) — local to this view, like marks.
-  const [flaggedKeys, setFlaggedKeys] = useState<string[]>([]);
+  const [flaggedBeforeKeys, setFlaggedBeforeKeys] = useState<string[]>([]);
+  const [flaggedAfterKeys, setFlaggedAfterKeys] = useState<string[]>([]);
   const [contextForAllMatches, setContextForAllMatches] = useState(true);
+  // Rail marks + mouse selection — force-included so they stay visible under QF.
+  const [markedKeys, setMarkedKeys] = useState<string[]>([]);
+  const [mouseSelectedKeys, setMouseSelectedKeys] = useState<string[]>([]);
   // Quick filter bar state, lifted so its matches anchor the context (#520).
   const [quickFilterOpen, setQuickFilterOpen] = useState(false);
   const [quickFilterEnabled, setQuickFilterEnabled] = useState(false);
   const [quickPatterns, setQuickPatterns] = useState<QuickPatterns>({});
+  const [quickColumnEnabled, setQuickColumnEnabled] = useState<QuickFilterColumnEnabled>(
+    () => ({ ...DEFAULT_QUICK_FILTER_COLUMN_ENABLED }),
+  );
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [isVisualizerOpen, setIsVisualizerOpen] = useState(false);
 
@@ -127,18 +150,18 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
     setIsFilterOpen(false);
   };
 
-  // Time-Delta-Context window, edited from the telegram list's DELTA TIME
-  // quick-filter cell rather than the filter pane (#309, #371).
+  // Quick-Filter edits its own window; the sidepanel window caps it only while in play.
   // Edits are remembered for the next window (#530).
-  const handleDeltaContextChange = (deltaBeforeMs: number, deltaAfterMs: number) => {
-    const next = { ...activeFilters, deltaBeforeMs, deltaAfterMs };
+  const handleDeltaContextChange = (qfDeltaBeforeMs: number, qfDeltaAfterMs: number) => {
+    const next = clampQfDeltaToMax({ ...activeFilters, qfDeltaBeforeMs, qfDeltaAfterMs });
     saveDeltaContextPref(next);
     onFiltersChange(next);
   };
 
-  // Toggles the window on/off without losing the entered values (#318).
-  const handleDeltaContextEnabledChange = (deltaContextEnabled: boolean) => {
-    const next = { ...activeFilters, deltaContextEnabled };
+  // Toggles the QF applied window on/off without losing the entered values (#318).
+  // Independent of the sidepanel Time-Delta category Power.
+  const handleDeltaContextEnabledChange = (qfDeltaContextEnabled: boolean) => {
+    const next = { ...activeFilters, qfDeltaContextEnabled };
     saveDeltaContextPref(next);
     onFiltersChange(next);
   };
@@ -149,13 +172,17 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
   );
 
   // Master switch off (#436): behave as if no filter were set — for the rows
-  // shown and for what the next load asks the server for — but keep the set.
+  // shown and for what the next load asks the server for — but keep the sets.
   // Entries switched off one by one (#437) are left out as well.
+  const effectiveFilterSets = useMemo(
+    () => (filtersEnabled ? appliedFilterSets(filterSets) : []),
+    [filtersEnabled, filterSets],
+  );
   const effectiveFilters = useMemo(
     () => (filtersEnabled ? enabledFilters(activeFilters) : withoutSelections(activeFilters)),
-    [filtersEnabled, activeFilters]
+    [filtersEnabled, activeFilters],
   );
-  const filtering = hasActiveFilters(effectiveFilters);
+  const filtering = effectiveFilterSets.length > 0;
 
   const [gotoRequest, setGotoRequest] = useState<ListGotoRequest | null>(null);
   const gotoSeq = useRef(0);
@@ -188,18 +215,36 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
 
   // In-memory filter pass — mirrors live view filtering so changing filters
   // immediately applies to already-loaded data without a re-fetch. Also
-  // applies the Time-Delta-Context window client-side (#309/#319), since
-  // per-message flags are set after the historical load already happened.
-  const deltaExpandedHistory = useMemo(() => {
-    const noFilter = !filtering;
-    const quick = activeQuickFilter(quickFilterOpen, quickFilterEnabled, quickPatterns);
-    const matches = sortedTelegrams.map(t =>
-      (noFilter || matchesTelegram(t, effectiveFilters)) && (!quick || quick(t))
-    );
-    const { before, after } = effectiveDeltaContext(activeFilters);
-    const flags = activeFilters.deltaContextEnabled ? new Set(flaggedKeys) : EMPTY_FLAG_SET;
-    return expandWithDeltaContext(sortedTelegrams, matches, anchorKey, flags, before, after, contextForAllMatches);
-  }, [sortedTelegrams, activeFilters, effectiveFilters, filtering, flaggedKeys, contextForAllMatches, quickFilterOpen, quickFilterEnabled, quickPatterns]);
+  // applies the Time-Delta-Context window client-side (#309/#319), and
+  // force-includes rail marks so they stay visible under filters.
+  const markReasons = useMemo<MarkReasonsMap>(() => {
+    if (markedKeys.length === 0 && mouseSelectedKeys.length === 0) return {};
+    const map: MarkReasonsMap = {};
+    for (const key of markedKeys) map[key] = ['manual'];
+    for (const key of mouseSelectedKeys) {
+      const cur = map[key];
+      map[key] = cur ? (cur.includes('mouse') ? cur : [...cur, 'mouse']) : ['mouse'];
+    }
+    return map;
+  }, [markedKeys, mouseSelectedKeys]);
+  const deltaExpandedHistory = useMemo(() => selectVisibleTelegrams(sortedTelegrams, {
+    // `effectiveFilterSets` already respects the master switch (empty when off).
+    filterSets: effectiveFilterSets,
+    activeFilters: effectiveFilters,
+    filtersEnabled: true,
+    quickFilterOpen,
+    quickFilterEnabled,
+    quickPatterns,
+    quickColumnEnabled,
+    flaggedBeforeKeys,
+    flaggedAfterKeys,
+    contextForAllMatches,
+    markReasons,
+  }), [
+    sortedTelegrams, effectiveFilterSets, effectiveFilters, flaggedBeforeKeys, flaggedAfterKeys,
+    contextForAllMatches, quickFilterOpen, quickFilterEnabled, quickPatterns, quickColumnEnabled,
+    markReasons,
+  ]);
   const filteredSortedTelegrams = deltaExpandedHistory.items;
   // Keys of rows shown only as unfiltered context around a match/flag (#343).
   const contextTelegramKeys = deltaExpandedHistory.contextKeys;
@@ -222,14 +267,11 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
     );
   }, [effectiveFilters, filtersAtLoad, telegrams.length]);
 
-  // Count bubbles for the filter pane (#446), over everything loaded — not just
-  // the rows passing the current filters — so they match the Group Monitor's.
-  const filterCounts = useMemo(
-    () => (telegrams.length > 0 ? countFilterOptions(telegrams) : undefined),
-    [telegrams]
-  );
+  // Unfiltered buffer tallies; FilterPanel derives per-set facet leaf/header y.
+  // Tallied only once the pane is open, as in the Group Monitor (#446).
+  const filterCounts = useOptionCounts(telegrams, isFilterOpen);
 
-  const activeFilterCount = countSelections(enabledFilters(activeFilters));
+  const activeFilterCount = countFilterSetsSelections(filterSets);
 
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
@@ -271,27 +313,30 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
         </div>
 
         <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-          {/* Filter toggle */}
-          <button
-            className="icon-button"
-            onClick={() => setIsFilterOpen(o => { const next = !o; if (next) setIsVisualizerOpen(false); return next; })}
-            title="Toggle filter panel"
-            style={{
-              position: 'relative',
-              color: isFilterOpen || filtering ? 'var(--accent-primary)' : 'var(--text-dim)',
-            }}
-          >
-            <SlidersHorizontal size={18} />
-            {activeFilterCount > 0 && (
-              <span style={{
-                position: 'absolute', top: -5, right: -5,
-                fontSize: '0.55rem', fontWeight: 700, minWidth: 14, height: 14,
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                background: filtersEnabled ? 'var(--accent-primary)' : 'var(--text-dim)',
-                color: 'white', borderRadius: '999px',
-              }}>{activeFilterCount}</span>
-            )}
-          </button>
+          {/* Filter open-toggle only while closed; open pane uses its header control. */}
+          {!isFilterOpen && (
+            <button
+              className="icon-button"
+              onClick={() => { setIsVisualizerOpen(false); setIsFilterOpen(true); }}
+              title="Toggle filter panel"
+              aria-label="Toggle filter panel"
+              style={{
+                position: 'relative',
+                color: filtering ? 'var(--accent-primary)' : 'var(--text-dim)',
+              }}
+            >
+              <ChevronLeft size={18} />
+              {activeFilterCount > 0 && (
+                <span style={{
+                  position: 'absolute', top: -5, right: -5,
+                  fontSize: '0.55rem', fontWeight: 700, minWidth: 14, height: 14,
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  background: filtersEnabled ? 'var(--accent-primary)' : 'var(--text-dim)',
+                  color: 'white', borderRadius: '999px',
+                }}>{activeFilterCount}</span>
+              )}
+            </button>
+          )}
 
           {telegrams.length > 0 && (
             <button
@@ -335,14 +380,23 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
         {/* Filter panel (slide-in) */}
         <ResizablePane open={isFilterOpen} prefKey="filter-pane-width">
             <FilterPanel
+              active={isFilterOpen}
               options={filterOptions}
               activeFilters={activeFilters}
               onFiltersChange={onFiltersChange}
+              filterSets={filterSets}
+              activeFilterSetId={activeFilterSetId ?? filterSets[0]?.id}
+              onActiveFilterSetIdChange={onActiveFilterSetIdChange}
+              onFilterSetsChange={onFilterSetsChange}
+              onAddFilterSet={onAddFilterSet}
+              onRemoveFilterSet={onRemoveFilterSet}
               counts={filterCounts}
+              telegrams={telegrams}
               filtersEnabled={filtersEnabled}
               onFiltersEnabledChange={onFiltersEnabledChange}
               projectLoaded={projectLoaded}
               onUploadProject={onOpenSettings}
+              onTogglePanel={() => setIsFilterOpen(false)}
             />
         </ResizablePane>
 
@@ -352,8 +406,6 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
             <Visualizer
               telegrams={sortedTelegrams}
               selectedTargets={selectedVisualizationTargets}
-              onTargetsChange={onVisualizationTargetsChange}
-              onClose={() => setIsVisualizerOpen(false)}
               getShareLink={loadedRange ? () => buildViewUrl({
                 plot: selectedVisualizationTargets,
                 // A shared link carries what is applied, not what is parked.
@@ -387,29 +439,75 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
               </button>
             </div>
           ) : (
-            <TelegramTable
-              gotoRequest={gotoRequest}
-              telegrams={filteredSortedTelegrams}
-              visibleColumns={visibleColumns}
-              sortConfig={sortConfig}
-              onSort={handleSort}
-              activeFilters={activeFilters}
-              onQuickFilter={handleQuickFilter}
-              onQuickVisualize={handleQuickVisualize}
-              quickFilterOpen={quickFilterOpen}
-              onQuickFilterOpenChange={setQuickFilterOpen}
-              quickFilterEnabled={quickFilterEnabled}
-              onQuickFilterEnabledChange={setQuickFilterEnabled}
-              quickPatterns={quickPatterns}
-              onQuickPatternsChange={setQuickPatterns}
-              onDeltaContextChange={handleDeltaContextChange}
-              onDeltaContextEnabledChange={handleDeltaContextEnabledChange}
-              flaggedKeys={flaggedKeys}
-              onFlaggedKeysChange={setFlaggedKeys}
-              contextForAllMatches={contextForAllMatches}
-              onContextForAllMatchesChange={setContextForAllMatches}
-              contextKeys={contextTelegramKeys}
-            />
+            <GaReadPhaseProvider mode="replace" rows={sortedTelegrams}>
+              <TelegramTable
+                gotoRequest={gotoRequest}
+                headerLeading={(
+                  <button
+                    type="button"
+                    className="icon-button"
+                    onClick={() => setIsFilterOpen(open => !open)}
+                    title="Toggle filter panel"
+                    aria-label="Toggle filter panel"
+                    style={{
+                      position: 'relative',
+                      color: isFilterOpen || filtering ? 'var(--accent-primary)' : 'var(--text-dim)',
+                    }}
+                  >
+                    <ChevronLeft size={18} style={{ transform: isFilterOpen ? 'scaleX(-1)' : undefined }} />
+                    {activeFilterCount > 0 && (
+                      <span style={{
+                        position: 'absolute', top: -5, right: -5,
+                        fontSize: '0.55rem', fontWeight: 700, minWidth: 14, height: 14,
+                        display: 'flex', alignItems: 'center', justifyContent: 'center',
+                        background: filtersEnabled ? 'var(--accent-primary)' : 'var(--text-dim)',
+                        color: 'white', borderRadius: '999px',
+                      }}>{activeFilterCount}</span>
+                    )}
+                  </button>
+                )}
+                headerCenter={(
+                  <span style={{
+                    fontSize: '0.75rem', color: 'var(--text-dim)', background: 'var(--bg-tag)',
+                    padding: '0.2rem 0.6rem', borderRadius: '999px', border: '1px solid var(--border-color)',
+                    fontWeight: 500,
+                  }}>
+                    {filtering
+                      ? <>{filteredSortedTelegrams.length.toLocaleString()}<span style={{ fontWeight: 400 }}> / {telegrams.length.toLocaleString()}</span></>
+                      : telegrams.length.toLocaleString()}
+                  </span>
+                )}
+                telegrams={filteredSortedTelegrams}
+                readPhaseTelegrams={sortedTelegrams}
+                visibleColumns={visibleColumns}
+                sortConfig={sortConfig}
+                onSort={handleSort}
+                activeFilters={activeFilters}
+                onQuickFilter={handleQuickFilter}
+                onQuickVisualize={handleQuickVisualize}
+                quickFilterOpen={quickFilterOpen}
+                onQuickFilterOpenChange={setQuickFilterOpen}
+                quickFilterEnabled={quickFilterEnabled}
+                onQuickFilterEnabledChange={setQuickFilterEnabled}
+                quickPatterns={quickPatterns}
+                onQuickPatternsChange={setQuickPatterns}
+                quickColumnEnabled={quickColumnEnabled}
+                onQuickColumnEnabledChange={setQuickColumnEnabled}
+                onDeltaContextChange={handleDeltaContextChange}
+                onDeltaContextEnabledChange={handleDeltaContextEnabledChange}
+                flaggedBeforeKeys={flaggedBeforeKeys}
+                onFlaggedBeforeKeysChange={setFlaggedBeforeKeys}
+                flaggedAfterKeys={flaggedAfterKeys}
+                onFlaggedAfterKeysChange={setFlaggedAfterKeys}
+                contextForAllMatches={contextForAllMatches}
+                onContextForAllMatchesChange={setContextForAllMatches}
+                markedKeys={markedKeys}
+                onMarkedKeysChange={setMarkedKeys}
+                mouseSelectedKeys={mouseSelectedKeys}
+                onMouseSelectedKeysChange={setMouseSelectedKeys}
+                contextKeys={contextTelegramKeys}
+              />
+            </GaReadPhaseProvider>
           )}
         </div>
       </div>
@@ -419,7 +517,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
           onClose={() => setIsLoaderOpen(false)}
           onLoad={handleLoad}
           limit={loadLimit}
-          filters={effectiveFilters}
+          filters={effectiveFilterSets.length > 0 ? effectiveFilterSets : undefined}
           timeRange={timeRange}
           onTimeRangeChange={setTimeRange}
         />

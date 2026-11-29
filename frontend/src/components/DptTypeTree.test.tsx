@@ -89,3 +89,70 @@ test('toggling a subtype adds and removes its exact key', () => {
   fireEvent.click(screen.getByText('Boolean'));
   expect(onChange).toHaveBeenCalledWith(['1.001', '1.002']);
 });
+
+test('group badge uses bare-main tally, not subtype + bare sum', () => {
+  render(
+    <DptTypeTree
+      entries={ENTRIES}
+      selected={[]}
+      onChange={vi.fn()}
+      searchQuery=""
+      counts={{ '1': 2, '1.001': 2, '1.002': 0, '9': 1, '9.001': 1 }}
+    />,
+  );
+  const badges = [...document.querySelectorAll('[data-badge-slot]')].map(el => el.textContent);
+  expect(badges).toContain('2'); // DPT 1 group = bare "1", not 2+2
+  expect(badges).toContain('1'); // DPT 9
+  expect(badges.filter(t => t === '4')).toHaveLength(0);
+});
+
+test('leaf and group badges show single y (facet counts from caller)', () => {
+  render(
+    <DptTypeTree
+      entries={ENTRIES}
+      selected={['1.001']}
+      onChange={vi.fn()}
+      searchQuery="1.001"
+      counts={{ '1': 4, '1.001': 4, '1.002': 0, '9': 1, '9.001': 1 }}
+    />,
+  );
+  const badges = [...document.querySelectorAll('[data-badge-slot]')].map(el => el.textContent);
+  expect(badges).toContain('4'); // group + leaf
+  expect(badges.filter(t => t === '4')).toHaveLength(2);
+  expect(badges.filter(t => t?.includes('/'))).toEqual([]);
+});
+
+test('fully checked group still shows single y', () => {
+  render(
+    <DptTypeTree
+      entries={ENTRIES}
+      selected={['1']}
+      onChange={vi.fn()}
+      searchQuery=""
+      counts={{ '1': 4, '1.001': 4, '1.002': 0, '9': 1, '9.001': 1 }}
+    />,
+  );
+  const badges = [...document.querySelectorAll('[data-badge-slot]')].map(el => el.textContent);
+  expect(badges).toContain('4');
+  expect(badges).toContain('1');
+  expect(badges.filter(t => t?.includes('/'))).toEqual([]);
+});
+
+test('zero group totals stay hidden; zero leaf badges stay visible', () => {
+  render(
+    <DptTypeTree
+      entries={ENTRIES}
+      selected={[]}
+      onChange={vi.fn()}
+      searchQuery=""
+      counts={{ '1': 5, '1.001': 5, '9': 0, '9.001': 0 }}
+    />,
+  );
+  const groupBadges = [...document.querySelectorAll('[data-badge-slot]')].map(el => el.textContent);
+  expect(groupBadges).toContain('5');
+  expect(groupBadges).not.toContain('0');
+
+  fireEvent.click(screen.getByText('DPT 9'));
+  const badges = [...document.querySelectorAll('[data-badge-slot]')].map(el => el.textContent);
+  expect(badges).toContain('0');
+});

@@ -17,6 +17,30 @@ describe('expandWithDeltaContext', () => {
     expect(out.contextKeys).toEqual(new Set());
   });
 
+  it('builds no identity key when nothing is flagged', () => {
+    const items = [
+      item('a', '2024-01-01T10:00:00.000Z'),
+      item('b', '2024-01-01T10:00:00.500Z'),
+      item('c', '2024-01-01T10:00:05.000Z'),
+    ];
+    let keysBuilt = 0;
+    const countingKeyOf = (t: (typeof items)[number]) => {
+      keysBuilt++;
+      return keyOf(t);
+    };
+
+    // Plain filtering: a key per telegram of the buffer would be wasted work.
+    const plain = expandWithDeltaContext(items, [true, false, true], countingKeyOf, new Set(), 0, 0);
+    expect(plain.items.map(keyOf)).toEqual(['a', 'c']);
+    expect(keysBuilt).toBe(0);
+
+    // With a window, only the pulled-in context rows are keyed.
+    const windowed = expandWithDeltaContext(items, [true, false, false], countingKeyOf, new Set(), 0, 1000);
+    expect(windowed.items.map(keyOf)).toEqual(['a', 'b']);
+    expect(windowed.contextKeys).toEqual(new Set(['b']));
+    expect(keysBuilt).toBe(1);
+  });
+
   it('pulls in non-matching items within the before/after window of a match, tagged as context (#343)', () => {
     const items = [
       item('a', '2024-01-01T10:00:00.000Z'),
@@ -94,5 +118,53 @@ describe('expandWithDeltaContext', () => {
     const out = expandWithDeltaContext(items, [false, false, true], keyOf, new Set(), 0, 1000);
     expect(out.items.map(keyOf)).toEqual(['b', 'a']);
     expect(out.contextKeys).toEqual(new Set(['b']));
+  });
+});
+
+describe('expandWithDeltaContext per-side flags', () => {
+  const items = [
+    item('before', '2024-01-01T09:59:59.500Z'), // -500ms of the anchor
+    item('anchor', '2024-01-01T10:00:00.000Z'), // flagged, no match
+    item('after', '2024-01-01T10:00:00.500Z'), // +500ms of the anchor
+  ];
+  const none = [false, false, false];
+
+  it('a before flag pulls in only the older rows', () => {
+    const out = expandWithDeltaContext(
+      items, none, keyOf, { before: new Set(['anchor']), after: new Set() }, 1000, 1000, false,
+    );
+    expect(out.items.map(keyOf)).toEqual(['before', 'anchor']);
+    expect(out.contextKeys).toEqual(new Set(['before']));
+  });
+
+  it('an after flag pulls in only the newer rows', () => {
+    const out = expandWithDeltaContext(
+      items, none, keyOf, { before: new Set(), after: new Set(['anchor']) }, 1000, 1000, false,
+    );
+    expect(out.items.map(keyOf)).toEqual(['anchor', 'after']);
+    expect(out.contextKeys).toEqual(new Set(['after']));
+  });
+
+  it('a side without a window pulls nothing, but the flagged row stays', () => {
+    const out = expandWithDeltaContext(
+      items, none, keyOf, { before: new Set(['anchor']), after: new Set() }, 0, 1000, false,
+    );
+    expect(out.items.map(keyOf)).toEqual(['anchor']);
+  });
+
+  it('both flags behave like the plain flag set', () => {
+    const both = expandWithDeltaContext(
+      items, none, keyOf, { before: new Set(['anchor']), after: new Set(['anchor']) }, 1000, 1000, false,
+    );
+    const plain = expandWithDeltaContext(items, none, keyOf, new Set(['anchor']), 1000, 1000, false);
+    expect(both.items.map(keyOf)).toEqual(plain.items.map(keyOf));
+    expect(both.items.map(keyOf)).toEqual(['before', 'anchor', 'after']);
+  });
+
+  it('matches anchor both sides when anchorMatches is on', () => {
+    const out = expandWithDeltaContext(
+      items, [false, true, false], keyOf, { before: new Set(), after: new Set() }, 1000, 1000, true,
+    );
+    expect(out.items.map(keyOf)).toEqual(['before', 'anchor', 'after']);
   });
 });

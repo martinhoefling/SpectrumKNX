@@ -71,8 +71,6 @@ export function EmbedView({ view }: { view: VizViewState }) {
       <Visualizer
         telegrams={telegrams}
         selectedTargets={view.plot}
-        onTargetsChange={() => {}}
-        onClose={() => {}}
         embed
       />
     </div>

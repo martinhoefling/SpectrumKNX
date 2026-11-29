@@ -1,5 +1,8 @@
 import { expect, test } from 'vitest';
-import { LABEL_GUTTER, MAX_LABEL_GUTTER, gutterWidthFor, labelGutterWidth, metricGutterWidth, sharedLeftGutter } from './chartGutter';
+import {
+  LABEL_GUTTER, MAX_LABEL_GUTTER, MIN_METRIC_LEGEND,
+  gutterWidthFor, labelGutterWidth, metricAxisWidth, metricLegendWidth, sharedLeftGutter,
+} from './chartGutter';
 import type { ChartBucket } from '../hooks/useChartData';
 
 // 7px per character stands in for the canvas measurement.
@@ -11,20 +14,41 @@ const bucket = (over: Partial<ChartBucket>, values: (number | null)[] = [1]): Ch
   ...over,
 });
 
-test('a metric chart needs room for its widest tick label, within limits', () => {
+const named = (...names: string[]) =>
+  names.map(name => ({ address: '1/2/3', name, data: [1] }) as ChartBucket['series'][number]);
+
+test('a metric chart\'s axis needs room for its widest tick label, within limits', () => {
   // "24 °C" → 5 chars → 35 + 30 = 65
-  expect(metricGutterWidth(bucket({}, [21.5, 23.4]).series, '°C', measure)).toBe(65);
+  expect(metricAxisWidth(bucket({}, [21.5, 23.4]).series, '°C', measure)).toBe(65);
   // tiny label: clamped up to the minimum
-  expect(metricGutterWidth(bucket({ unit: '' }, [1]).series, '', measure)).toBe(60);
+  expect(metricAxisWidth(bucket({ unit: '' }, [1]).series, '', measure)).toBe(60);
   // absurdly long unit: clamped down to the maximum
-  expect(metricGutterWidth(bucket({}, [1]).series, 'x'.repeat(80), measure)).toBe(220);
+  expect(metricAxisWidth(bucket({}, [1]).series, 'x'.repeat(80), measure)).toBe(220);
   // negative values count by magnitude; gaps are ignored
-  expect(metricGutterWidth(bucket({}, [null, -30000, 5]).series, 'lx', measure))
+  expect(metricAxisWidth(bucket({}, [null, -30000, 5]).series, 'lx', measure))
     .toBe(`${(30000).toLocaleString()} lx`.length * 7 + 30);
 });
 
-test('without a canvas the metric gutter falls back to a safe fixed width', () => {
-  expect(metricGutterWidth(bucket({}).series, '°C', () => null)).toBe(150);
+test('without a canvas the metric axis falls back to a safe fixed width', () => {
+  expect(metricAxisWidth(bucket({}).series, '°C', () => null)).toBe(150);
+});
+
+test('a metric chart\'s legend grows with the longest GA name, within limits', () => {
+  // short names: the minimum, which still fits a value
+  expect(metricLegendWidth(named('Licht'), measure)).toBe(MIN_METRIC_LEGEND);
+  // "Wohnzimmer Temperatur" → 21 chars → 147 + 40 = 187
+  expect(metricLegendWidth(named('Licht', 'Wohnzimmer Temperatur'), measure)).toBe(187);
+  // very long names: the maximum, the rest is cut with an ellipsis
+  expect(metricLegendWidth(named('x'.repeat(80)), measure)).toBe(MAX_LABEL_GUTTER);
+  // without a canvas: the fixed minimum
+  expect(metricLegendWidth(named('Wohnzimmer Temperatur'), () => null)).toBe(MIN_METRIC_LEGEND);
+});
+
+test('a metric chart needs its legend and its tick labels side by side', () => {
+  // legend at its minimum, "24 °C" tick labels: 100 + 65
+  expect(gutterWidthFor(bucket({}, [21.5, 23.4]), measure)).toBe(MIN_METRIC_LEGEND + 65);
+  // a long GA name widens the legend, not the axis ("1 °C": the minimum, 60)
+  expect(gutterWidthFor(bucket({ series: named('Wohnzimmer Temperatur') }), measure)).toBe(187 + 60);
 });
 
 test('binary and event charts need their label gutter', () => {
@@ -33,33 +57,28 @@ test('binary and event charts need their label gutter', () => {
 });
 
 test('all charts on screen share the widest gutter any of them needs', () => {
-  const temperature = bucket({}, [23.4]);                    // 65
+  const temperature = bucket({}, [23.4]);                    // 100 + 65
   const lux = bucket({ unit: 'lx' }, [30000]);               // wider tick labels
   const luxWidth = gutterWidthFor(lux, measure);
-  expect(luxWidth).toBeGreaterThan(65);
+  expect(luxWidth).toBeGreaterThan(165);
 
   // metric charts only: the widest of them
   expect(sharedLeftGutter([temperature, lux], measure)).toBe(luxWidth);
-  // with a timeline or events chart present: its label gutter, since it is wider
-  expect(sharedLeftGutter([temperature, lux, bucket({ isBinary: true })], measure)).toBe(LABEL_GUTTER);
-  // a metric chart wider than the label gutter wins over it
-  const huge = bucket({ unit: 'x'.repeat(40) }, [1]);
-  expect(sharedLeftGutter([huge, bucket({ isEvents: true })], measure)).toBe(220);
+  // a timeline or events chart with short names needs less than they do
+  expect(sharedLeftGutter([temperature, lux, bucket({ isBinary: true })], measure)).toBe(luxWidth);
+  // one with a long name needs more
+  const timeline = bucket({ isBinary: true, series: named('Wohnzimmer Deckenlicht Status') });
+  expect(sharedLeftGutter([temperature, lux, timeline], measure)).toBe(243);
   expect(sharedLeftGutter([], measure)).toBe(0);
 });
 
 test('the label gutter grows with the longest GA name, within limits (#521)', () => {
-  const named = (...names: string[]) =>
-    names.map(name => ({ address: '1/2/3', name, data: [1] }) as ChartBucket['series'][number]);
   // short names: the minimum
   expect(labelGutterWidth(named('Licht'), measure)).toBe(LABEL_GUTTER);
-  // "Wohnzimmer Deckenlicht Status" → 29 chars → 203 + 24 = 227
-  expect(labelGutterWidth(named('Licht', 'Wohnzimmer Deckenlicht Status'), measure)).toBe(227);
+  // "Wohnzimmer Deckenlicht Status" → 29 chars → 203 + 40 = 243
+  expect(labelGutterWidth(named('Licht', 'Wohnzimmer Deckenlicht Status'), measure)).toBe(243);
   // very long names: the maximum, the rest is cut with an ellipsis
   expect(labelGutterWidth(named('x'.repeat(80)), measure)).toBe(MAX_LABEL_GUTTER);
   // without a canvas: the fixed minimum
   expect(labelGutterWidth(named('Wohnzimmer Deckenlicht Status'), () => null)).toBe(LABEL_GUTTER);
-  // the shared gutter follows a wide timeline label
-  const timeline = bucket({ isBinary: true, series: named('Wohnzimmer Deckenlicht Status') });
-  expect(sharedLeftGutter([bucket({}, [23.4]), timeline], measure)).toBe(227);
 });

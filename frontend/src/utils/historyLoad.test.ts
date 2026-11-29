@@ -2,18 +2,51 @@ import { expect, test } from 'vitest';
 import { applyFilterParams, buildHistoryUrl, rangeToMs } from './historyLoad';
 import { DEFAULT_FILTERS } from '../types/filters';
 
-test('applyFilterParams sends the Time-Delta-Context window when enabled', () => {
-  const url = applyFilterParams('/api/telegrams', { ...DEFAULT_FILTERS, deltaBeforeMs: 500, deltaAfterMs: 250 });
-  expect(url).toContain('delta_before_ms=500');
-  expect(url).toContain('delta_after_ms=250');
+test('applyFilterParams sends the sidepanel Time-Delta-Context window (QF off on history load)', () => {
+  const url = applyFilterParams('/api/telegrams', {
+    ...DEFAULT_FILTERS,
+    sources: ['1.1.1'],
+    deltaBeforeMs: 1000,
+    deltaAfterMs: 500,
+    deltaContextEnabled: true,
+    qfDeltaBeforeMs: 500,
+    qfDeltaAfterMs: 250,
+    qfDeltaContextEnabled: true,
+  });
+  expect(url).toContain('delta_before_ms=1000');
+  expect(url).toContain('delta_after_ms=500');
 });
 
-test('applyFilterParams omits the window while disabled, even with stored values (#318)', () => {
+test('applyFilterParams omits the window while nothing filters: context needs a filter', () => {
   const url = applyFilterParams('/api/telegrams', {
-    ...DEFAULT_FILTERS, deltaBeforeMs: 500, deltaAfterMs: 250, deltaContextEnabled: false,
+    ...DEFAULT_FILTERS,
+    deltaBeforeMs: 1000,
+    deltaAfterMs: 500,
+    deltaContextEnabled: true,
+  });
+  expect(url).toBe('/api/telegrams');
+});
+
+test('applyFilterParams omits the window while sidepanel Power is off, even with stored values', () => {
+  const url = applyFilterParams('/api/telegrams', {
+    ...DEFAULT_FILTERS,
+    sources: ['1.1.1'],
+    deltaBeforeMs: 500,
+    deltaAfterMs: 250,
+    deltaContextEnabled: false,
+    qfDeltaBeforeMs: 500,
+    qfDeltaAfterMs: 250,
+    qfDeltaContextEnabled: true,
   });
   expect(url).not.toContain('delta_before_ms');
   expect(url).not.toContain('delta_after_ms');
+});
+
+test('applyFilterParams sends direction filter to the history query', () => {
+  const url = applyFilterParams('/api/telegrams', {
+    ...DEFAULT_FILTERS, directions: ['Incoming', 'Outgoing'],
+  });
+  expect(url).toContain('direction=Incoming%2COutgoing');
 });
 
 test('buildHistoryUrl handles relative ranges correctly', () => {

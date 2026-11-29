@@ -5,6 +5,7 @@ import {
   ListChecks, ListX, Folder, Briefcase,
 } from 'lucide-react';
 import { apiUrl } from '../utils/basePath';
+import { ClearableFieldFrame, FIELD_CLEAR_PAD_RIGHT } from './FieldClearButton';
 import { useExpanded } from '../utils/buildingExpansion';
 import { clearDeviceSelection, setOnlySelected, useBuildingSelection, useDeviceSelected } from '../utils/buildingSelection';
 import { GaNameWidthContext } from '../utils/gaNameWidth';
@@ -13,7 +14,10 @@ import { SendToGaPopover } from './SendToGaPopover';
 import { GaValuesTable } from './GaValuesTable';
 import { BusValueText } from './BusValueText';
 import { TelegramWhenJump, telegramEventType } from './TelegramWhenJump';
+import { TriCheckbox } from './TriCheckbox';
 import { formatDpt as formatDptKey } from '../utils/knxSend';
+import { SENDING_GA_FRAME } from '../utils/sendingGaHighlight';
+import { ttAddrClass } from '../utils/telegramCellStyles';
 import type { Telegram } from '../hooks/useWebSocket';
 
 // GA name column width is clamped to keep a single very long name from blowing
@@ -97,7 +101,7 @@ export interface FunctionNode {
   group_addresses: FunctionGA[];
 }
 
-interface SpaceNode {
+export interface SpaceNode {
   kind: 'space';
   type: string;
   name: string;
@@ -106,7 +110,7 @@ interface SpaceNode {
   functions?: FunctionNode[];
 }
 
-interface BuildingData {
+export interface BuildingData {
   status: string;
   tree: SpaceNode[];
   unassigned_devices: DeviceNode[];
@@ -131,6 +135,8 @@ interface BuildingOverlayProps {
   /** Jump the telegram list to a last-seen telegram. */
   onGotoTelegram?: (telegram: Telegram) => void;
   writeEnabled?: boolean;
+  sendPanelAddresses?: ReadonlySet<string>;
+  activeSendJobAddresses?: ReadonlySet<string>;
   /** Newest telegram from the live websocket feed; keeps expanded GA tables current. */
   latestTelegram?: Telegram | null;
   searchQuery?: string;
@@ -299,8 +305,11 @@ const KoRow: React.FC<{
   onVisualizeGAs: (addresses: string[]) => void;
   onGotoTelegram?: (telegram: Telegram) => void;
   writeEnabled?: boolean;
+  sendPanelAddresses?: ReadonlySet<string>;
+  activeSendJobAddresses?: ReadonlySet<string>;
   latestTelegram?: Telegram | null;
-}> = ({ ko, koKey, depth, onFilterGAs, onLastSeen, onVisualizeGAs, onGotoTelegram, writeEnabled, latestTelegram }) => {
+}> = ({ ko, koKey, depth, onFilterGAs, onLastSeen, onVisualizeGAs, onGotoTelegram, writeEnabled,
+  sendPanelAddresses, activeSendJobAddresses, latestTelegram }) => {
   const [open, toggle] = useExpanded(`ko:${koKey}`, false);
   const dpt = formatDpt(ko.dpts);
   const gaAddresses = useMemo(() => ko.group_addresses.map(g => g.address), [ko.group_addresses]);
@@ -357,19 +366,36 @@ const KoRow: React.FC<{
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.25rem', marginTop: '0.15rem' }}>
           {ko.group_addresses.map(ga => {
             const sending = ga.address === sendingGA;
+            const showSend = writeEnabled && gaAddresses.length === 1;
             return (
               <span
                 key={ga.address}
-                title={`${ga.name || ga.address}${sending ? ' — sending group address' : ''}`}
-                style={{
-                  fontFamily: "'JetBrains Mono', monospace", fontSize: '0.65rem',
-                  padding: '0.05rem 0.3rem', borderRadius: '3px',
-                  background: sending ? 'rgba(99,102,241,0.22)' : 'rgba(99,102,241,0.1)',
-                  color: 'var(--accent-primary)',
-                  border: sending ? '1px solid rgba(99,102,241,0.6)' : '1px solid rgba(99,102,241,0.25)',
-                  fontWeight: sending ? 700 : 400,
-                }}
-              >{ga.address}</span>
+                data-ga-row=""
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.15rem' }}
+              >
+                <span
+                  className={ttAddrClass('target')}
+                  title={`${ga.name || ga.address}${sending ? ' — sending group address' : ''}`}
+                  style={{
+                    fontSize: '0.7rem',
+                    ...(sending ? SENDING_GA_FRAME : null),
+                  }}
+                >{ga.address}</span>
+                {showSend && (
+                  <span onClick={e => e.stopPropagation()}>
+                    <SendToGaPopover
+                      address={ga.address}
+                      name={ga.name}
+                      dptMain={ko.dpts[0]?.main}
+                      dptSub={ko.dpts[0]?.sub}
+                      panelMatched={!!sendPanelAddresses?.has(ga.address)}
+                      jobActive={!!activeSendJobAddresses?.has(ga.address)}
+                      onGotoTelegram={onGotoTelegram}
+                      latestTelegram={latestTelegram}
+                    />
+                  </span>
+                )}
+              </span>
             );
           })}
         </div>
@@ -436,19 +462,6 @@ const KoRow: React.FC<{
       )}
       {gaAddresses.length > 0 && (
         <>
-          {writeEnabled && gaAddresses.length === 1 && (
-            <div style={{ display: 'flex', alignItems: 'center' }}>
-              <SendToGaPopover
-                address={gaAddresses[0]}
-                name={ko.group_addresses[0].name}
-                dptMain={ko.dpts[0]?.main}
-                dptSub={ko.dpts[0]?.sub}
-                buttonStyle={iconBtnStyle}
-                onGotoTelegram={onGotoTelegram}
-                latestTelegram={latestTelegram}
-              />
-            </div>
-          )}
           <button
             style={iconBtnStyle}
             title={`Visualize connected group address${gaAddresses.length > 1 ? 'es' : ''}`}
@@ -490,6 +503,8 @@ const KoRow: React.FC<{
           depth={depth + 1}
           latestTelegram={latestTelegram}
           writeEnabled={writeEnabled}
+          sendPanelAddresses={sendPanelAddresses}
+          activeSendJobAddresses={activeSendJobAddresses}
           onFilterGAs={onFilterGAs}
           onLastSeen={onLastSeen}
           onVisualizeGAs={onVisualizeGAs}
@@ -513,8 +528,11 @@ const DeviceRow: React.FC<{
   onDeviceStatus: (device: DeviceNode) => void;
   onGotoTelegram?: (telegram: Telegram) => void;
   writeEnabled?: boolean;
+  sendPanelAddresses?: ReadonlySet<string>;
+  activeSendJobAddresses?: ReadonlySet<string>;
   latestTelegram?: Telegram | null;
-}> = ({ device, depth, query, onFilterDevice, onFilterGAs, onLastSeen, onVisualizeGAs, onDeviceStatus, onGotoTelegram, writeEnabled, latestTelegram }) => {
+}> = ({ device, depth, query, onFilterDevice, onFilterGAs, onLastSeen, onVisualizeGAs, onDeviceStatus, onGotoTelegram, writeEnabled,
+  sendPanelAddresses, activeSendJobAddresses, latestTelegram }) => {
   const [open, toggle] = useExpanded(`dev:${device.address}`, false);
   const koCount = device.channels.reduce((s, c) => s + c.kos.length, 0) + device.kos.length;
   const hasChildren = koCount > 0;
@@ -532,14 +550,11 @@ const DeviceRow: React.FC<{
       >
         <Caret open={effectiveOpen} hasChildren={hasChildren} />
         {/* Tick devices to look at them together; the header can then hide the rest (#505). */}
-        <input
-          type="checkbox"
-          checked={ticked}
-          onChange={toggleTicked}
-          onClick={e => e.stopPropagation()}
-          aria-label={`Select device ${device.address}`}
+        <TriCheckbox
+          state={ticked ? 'on' : 'off'}
+          label={`Select device ${device.address}`}
           title="Tick to keep this device when hiding the others"
-          style={{ margin: 0, flexShrink: 0, cursor: 'pointer', accentColor: 'var(--accent-primary)' }}
+          onChange={(target) => { if ((target === 'on') !== ticked) toggleTicked(); }}
         />
         <Cpu size={13} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
         <span style={{
@@ -623,7 +638,7 @@ const DeviceRow: React.FC<{
               <ChannelRow
                 key={ch.id} channel={ch} deviceAddress={device.address} visibleKos={visibleKos} depth={depth + 1}
                 query={query} onFilterGAs={onFilterGAs} onLastSeen={onLastSeen} onVisualizeGAs={onVisualizeGAs}
-                onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} latestTelegram={latestTelegram}
+                onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} sendPanelAddresses={sendPanelAddresses} activeSendJobAddresses={activeSendJobAddresses} latestTelegram={latestTelegram}
               />
             );
           })}
@@ -631,7 +646,7 @@ const DeviceRow: React.FC<{
             <KoRow
               key={`${ko.number}-${i}`} ko={ko} koKey={`${device.address}:${ko.number}-${i}`}
               depth={depth + 1} onFilterGAs={onFilterGAs} onLastSeen={onLastSeen} onVisualizeGAs={onVisualizeGAs}
-              onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} latestTelegram={latestTelegram}
+              onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} sendPanelAddresses={sendPanelAddresses} activeSendJobAddresses={activeSendJobAddresses} latestTelegram={latestTelegram}
             />
           ))}
         </div>
@@ -746,8 +761,11 @@ const ChannelRow: React.FC<{
   onVisualizeGAs: (addresses: string[]) => void;
   onGotoTelegram?: (telegram: Telegram) => void;
   writeEnabled?: boolean;
+  sendPanelAddresses?: ReadonlySet<string>;
+  activeSendJobAddresses?: ReadonlySet<string>;
   latestTelegram?: Telegram | null;
-}> = ({ channel, deviceAddress, visibleKos, depth, query, onFilterGAs, onLastSeen, onVisualizeGAs, onGotoTelegram, writeEnabled, latestTelegram }) => {
+}> = ({ channel, deviceAddress, visibleKos, depth, query, onFilterGAs, onLastSeen, onVisualizeGAs, onGotoTelegram, writeEnabled,
+  sendPanelAddresses, activeSendJobAddresses, latestTelegram }) => {
   const [open, toggle] = useExpanded(`ch:${deviceAddress}:${channel.id}`, false);
   const effectiveOpen = open || !!query;
   const allGAs = useMemo(() => channelGAs(channel), [channel]);
@@ -783,7 +801,7 @@ const ChannelRow: React.FC<{
         <KoRow
           key={`${ko.number}-${i}`} ko={ko} koKey={`${deviceAddress}:${channel.id}:${ko.number}-${i}`}
           depth={depth + 1} onFilterGAs={onFilterGAs} onLastSeen={onLastSeen} onVisualizeGAs={onVisualizeGAs}
-          onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} latestTelegram={latestTelegram}
+          onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} sendPanelAddresses={sendPanelAddresses} activeSendJobAddresses={activeSendJobAddresses} latestTelegram={latestTelegram}
         />
       ))}
     </div>
@@ -801,8 +819,11 @@ const FunctionRow: React.FC<{
   onVisualizeGAs: (addresses: string[]) => void;
   onGotoTelegram?: (telegram: Telegram) => void;
   writeEnabled?: boolean;
+  sendPanelAddresses?: ReadonlySet<string>;
+  activeSendJobAddresses?: ReadonlySet<string>;
   latestTelegram?: Telegram | null;
-}> = ({ func, depth, query, onFilterGAs, onLastSeen, onVisualizeGAs, onGotoTelegram, writeEnabled, latestTelegram }) => {
+}> = ({ func, depth, query, onFilterGAs, onLastSeen, onVisualizeGAs, onGotoTelegram, writeEnabled,
+  sendPanelAddresses, activeSendJobAddresses, latestTelegram }) => {
   const [open, toggle] = useExpanded(`func:${func.id}`, false);
   const effectiveOpen = open || !!query;
   const allGAs = useMemo(() => func.group_addresses.map(g => g.address), [func]);
@@ -885,6 +906,8 @@ const FunctionRow: React.FC<{
           depth={depth + 1}
           latestTelegram={latestTelegram}
           writeEnabled={writeEnabled}
+          sendPanelAddresses={sendPanelAddresses}
+          activeSendJobAddresses={activeSendJobAddresses}
           onFilterGAs={onFilterGAs}
           onLastSeen={onLastSeen}
           onVisualizeGAs={onVisualizeGAs}
@@ -909,8 +932,11 @@ const SpaceRow: React.FC<{
   onDeviceStatus: (device: DeviceNode) => void;
   onGotoTelegram?: (telegram: Telegram) => void;
   writeEnabled?: boolean;
+  sendPanelAddresses?: ReadonlySet<string>;
+  activeSendJobAddresses?: ReadonlySet<string>;
   latestTelegram?: Telegram | null;
-}> = ({ space, path, depth, query, onFilterDevice, onFilterGAs, onLastSeen, onVisualizeGAs, onDeviceStatus, onGotoTelegram, writeEnabled, latestTelegram }) => {
+}> = ({ space, path, depth, query, onFilterDevice, onFilterGAs, onLastSeen, onVisualizeGAs, onDeviceStatus, onGotoTelegram, writeEnabled,
+  sendPanelAddresses, activeSendJobAddresses, latestTelegram }) => {
   const [open, toggle] = useExpanded(`space:${path}`, depth < 2);
   const { selected, hideOthers } = useBuildingSelection();
   if (query && !spaceMatches(space, query)) return null;
@@ -951,21 +977,21 @@ const SpaceRow: React.FC<{
             <SpaceRow
               key={`${sub.name}-${i}`} space={sub} path={`${path}/${sub.type}:${sub.name}#${i}`} depth={depth + 1} query={query}
               onFilterDevice={onFilterDevice} onFilterGAs={onFilterGAs} onLastSeen={onLastSeen} onVisualizeGAs={onVisualizeGAs}
-              onDeviceStatus={onDeviceStatus} onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} latestTelegram={latestTelegram}
+              onDeviceStatus={onDeviceStatus} onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} sendPanelAddresses={sendPanelAddresses} activeSendJobAddresses={activeSendJobAddresses} latestTelegram={latestTelegram}
             />
           ))}
           {visibleFunctions.map((func, i) => (
             <FunctionRow
               key={`${func.id}-${i}`} func={func} depth={depth + 1} query={query}
               onFilterGAs={onFilterGAs} onLastSeen={onLastSeen} onVisualizeGAs={onVisualizeGAs}
-              onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} latestTelegram={latestTelegram}
+              onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} sendPanelAddresses={sendPanelAddresses} activeSendJobAddresses={activeSendJobAddresses} latestTelegram={latestTelegram}
             />
           ))}
           {visibleDevices.map(device => (
             <DeviceRow
               key={device.address} device={device} depth={depth + 1} query={query}
               onFilterDevice={onFilterDevice} onFilterGAs={onFilterGAs} onLastSeen={onLastSeen} onVisualizeGAs={onVisualizeGAs}
-              onDeviceStatus={onDeviceStatus} onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} latestTelegram={latestTelegram}
+              onDeviceStatus={onDeviceStatus} onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} sendPanelAddresses={sendPanelAddresses} activeSendJobAddresses={activeSendJobAddresses} latestTelegram={latestTelegram}
             />
           ))}
         </div>
@@ -1097,7 +1123,8 @@ const devicesByAddress = (data: BuildingData): Map<string, DeviceNode> => {
 // ── Main overlay ────────────────────────────────────────────────────────────────
 
 export const BuildingOverlay: React.FC<BuildingOverlayProps> = ({
-  onClose, onFilterDevice, onFilterDevices, onFilterGAs, onLastSeen, onVisualizeGAs, onDeviceStatus, onGotoTelegram, writeEnabled, latestTelegram,
+  onClose, onFilterDevice, onFilterDevices, onFilterGAs, onLastSeen, onVisualizeGAs, onDeviceStatus, onGotoTelegram, writeEnabled,
+  sendPanelAddresses, activeSendJobAddresses, latestTelegram,
   searchQuery: searchQueryProp, onSearchQueryChange,
 }) => {
   const [data, setData] = useState<BuildingData | null>(null);
@@ -1214,13 +1241,19 @@ export const BuildingOverlay: React.FC<BuildingOverlayProps> = ({
             </button>
           </div>
         )}
-        <input
+        <ClearableFieldFrame
           value={searchQuery}
-          onChange={e => setSearchQuery(e.target.value)}
-          placeholder="Filter…"
-          className="glass-input"
-          style={{ padding: '0.3rem 0.6rem', fontSize: '0.78rem', borderRadius: 6, width: 180 }}
-        />
+          onClear={() => setSearchQuery('')}
+          style={{ width: 180 }}
+        >
+          <input
+            value={searchQuery}
+            onChange={e => setSearchQuery(e.target.value)}
+            placeholder="filter..."
+            className="glass-input"
+            style={{ padding: '0.3rem 0.6rem', paddingRight: FIELD_CLEAR_PAD_RIGHT, fontSize: '0.78rem', borderRadius: 6, width: '100%', boxSizing: 'border-box' }}
+          />
+        </ClearableFieldFrame>
         <button
           onClick={fetchBuilding}
           disabled={isLoading}
@@ -1276,7 +1309,7 @@ export const BuildingOverlay: React.FC<BuildingOverlayProps> = ({
             <SpaceRow
               key={`${space.name}-${i}`} space={space} path={`${space.type}:${space.name}#${i}`} depth={0} query={query}
               onFilterDevice={onFilterDevice} onFilterGAs={onFilterGAs} onLastSeen={onLastSeen} onVisualizeGAs={onVisualizeGAs}
-              onDeviceStatus={onDeviceStatus} onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} latestTelegram={latestTelegram}
+              onDeviceStatus={onDeviceStatus} onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} sendPanelAddresses={sendPanelAddresses} activeSendJobAddresses={activeSendJobAddresses} latestTelegram={latestTelegram}
             />
           ))}
 
@@ -1289,7 +1322,7 @@ export const BuildingOverlay: React.FC<BuildingOverlayProps> = ({
                 <DeviceRow
                   key={device.address} device={device} depth={1} query={query}
                   onFilterDevice={onFilterDevice} onFilterGAs={onFilterGAs} onLastSeen={onLastSeen} onVisualizeGAs={onVisualizeGAs}
-                  onDeviceStatus={onDeviceStatus} onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} latestTelegram={latestTelegram}
+                  onDeviceStatus={onDeviceStatus} onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} sendPanelAddresses={sendPanelAddresses} activeSendJobAddresses={activeSendJobAddresses} latestTelegram={latestTelegram}
                 />
               ))}
             </div>

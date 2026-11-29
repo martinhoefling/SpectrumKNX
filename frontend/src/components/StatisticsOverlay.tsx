@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { X, RefreshCw, BarChart2, ChevronDown, ChevronRight } from 'lucide-react';
 import { apiUrl } from '../utils/basePath';
+import { ClearableFieldFrame, FIELD_CLEAR_PAD_RIGHT } from './FieldClearButton';
 import type { FilterOptions } from '../types/filters';
 
 interface StatEntry {
@@ -420,13 +421,19 @@ export const StatisticsOverlay: React.FC<StatisticsOverlayProps> = ({
           </button>
         ))}
         <div style={{ flex: 1 }} />
-        <input
+        <ClearableFieldFrame
           value={searchQuery}
-          onChange={e => setSearchQuery(e.target.value)}
-          placeholder="Filter…"
-          className="glass-input"
-          style={{ padding: '0.3rem 0.6rem', fontSize: '0.78rem', borderRadius: 6, width: 160, margin: '0.25rem 0' }}
-        />
+          onClear={() => setSearchQuery('')}
+          style={{ width: 160, margin: '0.25rem 0' }}
+        >
+          <input
+            value={searchQuery}
+            onChange={e => setSearchQuery(e.target.value)}
+            placeholder="filter..."
+            className="glass-input"
+            style={{ padding: '0.3rem 0.6rem', paddingRight: FIELD_CLEAR_PAD_RIGHT, fontSize: '0.78rem', borderRadius: 6, width: '100%', boxSizing: 'border-box' }}
+          />
+        </ClearableFieldFrame>
       </div>
 
       {/* Content */}

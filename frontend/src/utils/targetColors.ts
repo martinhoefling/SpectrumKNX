@@ -1,23 +1,23 @@
 import { useSyncExternalStore } from 'react';
 import { getPref, setPref } from './prefs';
+import {
+  getLastPaletteColorIndex,
+  MARK_COLOR_PALETTE,
+  rememberPaletteColorIndex,
+} from './markColors';
 
-// Colours the user gives to group addresses in the target filter, so their
-// telegrams can be told apart in the list while several are filtered (#509).
+// Colours the user gives to group addresses and devices in the side panel, so
+// their telegrams can be told apart in the list while several are filtered (#509).
 //
 // Module scope mirrored to the stored preferences: the filter panel sets a
 // colour and the telegram table reads it, in the Group Monitor and in History
 // Search alike, without the state being threaded through both.
+//
+// Empty swatches reuse the app-wide last palette colour (shared with the
+// telegram-table row rail and Focus list swatches).
 
-/** Offered in this order; distinct on the light and the dark theme. */
-export const TARGET_COLORS = [
-  '#3b82f6', // blue
-  '#ef4444', // red
-  '#eab308', // yellow
-  '#22c55e', // green
-  '#a855f7', // purple
-  '#f97316', // orange
-  '#14b8a6', // teal
-] as const;
+/** Same order as MARK_COLOR_PALETTE — one palette for every SpectrumKNX swatch. */
+export const TARGET_COLORS = MARK_COLOR_PALETTE;
 
 const PREF = 'targetColors';
 
@@ -56,30 +56,74 @@ const update = (next: Record<string, string>) => {
 };
 
 /**
- * The colour a click on an address's swatch leads to: from none to the first
- * colour no other address in `inUse` has yet, then on through the palette, and
- * after the last one back to none (null).
+ * The colour a click on an address's swatch leads to: from none to the last
+ * colour set anywhere in the app (or the first free among `inUse`), then on
+ * through the palette (wrapping). Clearing is Ctrl/Cmd only — a plain click
+ * never returns to none.
  */
 export function nextTargetColor(
   current: Record<string, string>,
   address: string,
   inUse: readonly string[] = Object.keys(current),
-): string | null {
+  preferredWhenUnset?: string | null,
+): string {
   const own = current[address];
   if (!own) {
+    const preferred = preferredWhenUnset
+      ?? (() => {
+        const idx = getLastPaletteColorIndex();
+        return idx != null ? TARGET_COLORS[idx] : null;
+      })();
+    if (preferred && (TARGET_COLORS as readonly string[]).includes(preferred)) {
+      return preferred;
+    }
     const taken = new Set(inUse.filter(a => a !== address).map(a => current[a]));
     return TARGET_COLORS.find(c => !taken.has(c)) ?? TARGET_COLORS[0];
   }
   const at = TARGET_COLORS.indexOf(own as (typeof TARGET_COLORS)[number]);
-  return at === TARGET_COLORS.length - 1 ? null : TARGET_COLORS[at + 1];
+  const idx = at < 0 ? 0 : (at + 1) % TARGET_COLORS.length;
+  return TARGET_COLORS[idx];
 }
 
-/** Sets or, with null, removes the colour of a group address. */
+/** Removes the colours of these addresses in one update. Other addresses stay. */
+export function clearTargetColors(addresses: readonly string[]): void {
+  if (addresses.length === 0) return;
+  const drop = new Set(addresses);
+  let changed = false;
+  const next: Record<string, string> = {};
+  for (const [address, color] of Object.entries(colors)) {
+    if (drop.has(address)) changed = true;
+    else next[address] = color;
+  }
+  if (changed) update(next);
+}
+
+/** Sets or, with null, removes the colour of a group address or device. */
 export function setTargetColor(address: string, color: string | null): void {
+  assignTargetColors([address], color);
+}
+
+/** Sets or clears the colour of many addresses in one update (branch swatch). */
+export function assignTargetColors(addresses: readonly string[], color: string | null): void {
+  if (addresses.length === 0) return;
   const next = { ...colors };
-  if (color === null) delete next[address];
-  else next[address] = color;
-  update(next);
+  let changed = false;
+  for (const address of addresses) {
+    if (color === null) {
+      if (address in next) {
+        delete next[address];
+        changed = true;
+      }
+    } else if (next[address] !== color) {
+      next[address] = color;
+      changed = true;
+    }
+  }
+  if (color != null) {
+    const at = TARGET_COLORS.indexOf(color as (typeof TARGET_COLORS)[number]);
+    if (at >= 0) rememberPaletteColorIndex(at);
+  }
+  if (changed) update(next);
 }
 
 /** The colours by group address; re-renders the caller when one changes. */

@@ -304,6 +304,18 @@ def test_get_telegrams_dpt_filter_pairs(mock_query):
     assert query.dpt_mains == []
 
 
+@patch("database.store.query", new_callable=AsyncMock)
+def test_get_telegrams_direction_filter(mock_query):
+    """Direction query param is forwarded to TelegramQuery.directions."""
+    mock_query.return_value = TelegramQueryResult(telegrams=[], total_count=0, limit_reached=False)
+
+    response = client.get("/api/telegrams?direction=Incoming,Outgoing")
+    assert response.status_code == 200
+
+    query = mock_query.call_args.args[0]
+    assert query.directions == ["Incoming", "Outgoing"]
+
+
 def _stored_telegram(destination: str, value: float) -> StoredTelegram:
     return StoredTelegram(
         timestamp=datetime(2023, 1, 1),

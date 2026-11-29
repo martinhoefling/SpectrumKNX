@@ -1,0 +1,694 @@
+import React, { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Filter, FoldVertical, ListChecks, X } from 'lucide-react';
+import type { FilterOption } from '../types/filters';
+import { compareKnxAddress } from '../utils/knxAddress';
+import { useStickyChecked } from '../hooks/useStickyChecked';
+import { usePersistedScroll } from '../hooks/usePersistedScroll';
+import { AddressActions } from './telegramCell';
+import { SendToGaPopover } from './SendToGaPopover';
+import { assignTargetColors, nextTargetColor } from '../utils/targetColors';
+import { badgeColumnWidth, COUNT_PILL_STYLE } from './BadgeColumn';
+import { toggleButtonColors } from './filterControls';
+import { TriCheckbox } from './TriCheckbox';
+import { ttAddrClass, ttAddrSubtitleClass } from '../utils/telegramCellStyles';
+import { makeAnyTextMatcher } from '../utils/quickFilter';
+import {
+  applyToggleMany,
+  checkboxGesture,
+  checkboxTitle,
+  invertOthers,
+  toggleGesture,
+  type ToggleGesture,
+} from '../utils/toggleClick';
+
+/** Selection wash — same accent mix as the telegram-list mouse selection. */
+const SELECTED_WASH = 'color-mix(in srgb, var(--accent-primary) 16%, transparent)';
+const LATEST_SELECTED_WASH = 'color-mix(in srgb, var(--accent-primary) 34%, transparent)';
+
+/** Height of an icon column, so the controls line up with the address. Width follows the button. */
+const ICON_SLOT = '1.625rem';
+
+const IconSlot: React.FC<{ children?: React.ReactNode }> = ({ children }) => (
+  <span data-icon-slot="" style={{ height: ICON_SLOT, flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
+    {children}
+  </span>
+);
+
+interface FocusListProps {
+  mode: 'ga' | 'pa';
+  entries: FilterOption[];
+  /**
+   * Addresses the Filter pane limits this list to. Entries outside it are not
+   * listed, focused or not. `undefined` = no limit (full project); `[]` = none.
+   */
+  limitTo?: readonly string[];
+  /** Addresses pinned to the top of this list. */
+  focused: string[];
+  onFocusedChange: (focused: string[]) => void;
+  writeEnabled?: boolean;
+  sendPanelAddresses?: ReadonlySet<string>;
+  activeSendJobAddresses?: ReadonlySet<string>;
+  /** Colours of group addresses; only the GA list offers the swatch. */
+  targetColors?: Record<string, string>;
+  /** Live filter of this list. Persisted by the owner. */
+  search: string;
+  onSearchChange: (search: string) => void;
+  /** Hide entries with no telegram in the buffer. A row with a quick-filter or last-seen toggle on stays. */
+  compact: boolean;
+  onCompactChange: (compact: boolean) => void;
+  /** Show only focused entries. Disabled while this list has none. */
+  checkedOnly?: boolean;
+  onCheckedOnlyChange?: (checkedOnly: boolean) => void;
+  /**
+   * Telegrams per address in the unfiltered buffer. Absent until counts load.
+   * Shown as the badge, read by Verdichten, and an address with at least one
+   * telegram is highlighted.
+   */
+  counts?: Record<string, number>;
+  /** Addresses whose last-seen toggle is on. The Last Seen table reads this. */
+  lastSeen?: string[];
+  onLastSeenChange?: (addresses: string[]) => void;
+  /** Addresses whose filter toggle is on. Controlled when `onQuickFilterChange` is set. */
+  quickFilter?: string[];
+  onQuickFilterChange?: (addresses: string[]) => void;
+  /** Addresses whose visualization toggle is on. Independent of `focused`. */
+  visualized?: string[];
+  onVisualizedChange?: (addresses: string[]) => void;
+  /** Rendered at the end of the search row, after Compact and Verdichten. */
+  toolbarExtra?: React.ReactNode;
+  /** Shift or alt on a toggle opens the matching panel. */
+  onNavigateFocus?: () => void;
+  onNavigateList?: () => void;
+  onNavigateVisualizer?: () => void;
+  onNavigateLastSeen?: () => void;
+}
+
+type FocusEntry = FilterOption & { address: string };
+
+/** A controlled toggle list the owner left out. One array, so memos keyed on it hold. */
+const NO_ADDRESSES: string[] = [];
+
+interface FocusRowProps {
+  entry: FocusEntry;
+  mode: 'ga' | 'pa';
+  focused: boolean;
+  /** Mouse multi-selection (independent of the focus checkbox). */
+  selected: boolean;
+  /** Last row clicked into the selection — stronger wash. */
+  latestSelected: boolean;
+  /** Quick filter is a local toggle. It does not change the source or target filter. */
+  quickFilter: boolean;
+  /** Last-seen toggle. The Last Seen table lists these addresses. */
+  lastSeen: boolean;
+  /** Absent hides the badge. A loaded count of 0 is still shown. */
+  count?: number;
+  /** The buffer holds a telegram of this address, which highlights it. */
+  inBuffer: boolean;
+  writeEnabled?: boolean;
+  panelMatched?: boolean;
+  jobActive?: boolean;
+  color?: string;
+  /** Shared width of this list's telegram column, sized to its widest count. */
+  badgeWidth: string;
+  visualized: boolean;
+  actions: FocusRowActions;
+}
+
+/**
+ * What a row can do, keyed by address. The list hands every row the same
+ * object for its whole life, so a row renders for its own values only.
+ */
+interface FocusRowActions {
+  focus: (address: string, gesture: ToggleGesture) => void;
+  quickFilter: (address: string, gesture: ToggleGesture) => void;
+  lastSeen: (address: string, gesture: ToggleGesture) => void;
+  visualize: (address: string, gesture: ToggleGesture) => void;
+  color: (address: string) => void;
+  clearColor: (address: string) => void;
+  /** Mouse selection (plain / Ctrl / Shift). */
+  select: (address: string, e: React.MouseEvent) => void;
+}
+
+// Memoized: the list holds every address of the project, and a new tally
+// changes the count of only a few of them.
+const FocusRow = memo(function FocusRow({
+  entry, mode, focused, selected, latestSelected, quickFilter, lastSeen, visualized, count, inBuffer,
+  writeEnabled, panelMatched = false, jobActive = false, color, badgeWidth, actions,
+}: FocusRowProps) {
+  const [hovered, setHovered] = useState(false);
+  const address = entry.address;
+  const name = (entry.name ?? '').trim();
+  const addrRole = mode === 'ga' ? 'target' : 'source';
+  const onFocus = (gesture: ToggleGesture) => actions.focus(address, gesture);
+  // Checkbox: additive toggle / Alt inverts others.
+  const onCheck = (gesture: ToggleGesture) =>
+    onFocus(gesture.kind === 'toggle' ? { ...gesture, exclusive: false } : gesture);
+  const onQuickFilter = (gesture: ToggleGesture) => actions.quickFilter(address, gesture);
+  const onLastSeen = (gesture: ToggleGesture) => actions.lastSeen(address, gesture);
+  const onVisualize = (gesture: ToggleGesture) => actions.visualize(address, gesture);
+  const showActions = focused || hovered || selected || quickFilter || lastSeen || visualized || !!color;
+  const control = (
+    e: React.MouseEvent,
+    act: (gesture: ToggleGesture) => void,
+    readGesture: typeof toggleGesture = toggleGesture,
+  ) => {
+    e.stopPropagation();
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) e.preventDefault();
+    const gesture = readGesture(e);
+    if (gesture.kind === 'none') return;
+    act(gesture);
+  };
+  const background = latestSelected
+    ? LATEST_SELECTED_WASH
+    : selected
+      ? SELECTED_WASH
+      : hovered
+        ? 'var(--bg-hover)'
+        : 'transparent';
+
+  return (
+    <div
+      data-focus-address={address}
+      data-focus-selected={selected ? '' : undefined}
+      aria-selected={selected}
+      onClick={e => actions.select(address, e)}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      style={{
+        width: '100%', boxSizing: 'border-box',
+        display: 'flex', alignItems: 'flex-start', gap: '0.35rem', padding: '0.28rem 0.45rem',
+        borderRadius: '6px', transition: 'background 0.15s', userSelect: 'none',
+        cursor: 'pointer',
+        background,
+      }}
+    >
+      {/* The slot is the click target; the box inside takes the filter pane's look. */}
+      <div
+        onClick={e => control(e, onCheck, checkboxGesture)}
+        style={{ flexShrink: 0, cursor: 'pointer', display: 'flex', alignItems: 'center', height: ICON_SLOT }}
+      >
+        <TriCheckbox
+          state={focused ? 'on' : 'off'}
+          label={`Focus ${address}`}
+          title={checkboxTitle('Focus this address')}
+          onChange={(_target, e) => control(e, onCheck, checkboxGesture)}
+        />
+      </div>
+      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+        <div data-focus-address-line="" style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', minWidth: 0 }}>
+          {/* Address + send icon sit together; trailing actions stay at the end. */}
+          <div style={{
+            display: 'inline-flex', alignItems: 'center', gap: '0.2rem',
+            minWidth: 0, maxWidth: '100%',
+          }}>
+            <div className={ttAddrClass(addrRole)} title={address} style={{
+              minWidth: 0, height: '1rem', lineHeight: '1rem',
+              ...(inBuffer ? { fontWeight: 700 } : null),
+              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+            }}>{address}</div>
+            {mode === 'ga' && writeEnabled && (
+              <div onClick={e => e.stopPropagation()}>
+                <SendToGaPopover
+                  address={address}
+                  name={entry.name}
+                  dptMain={entry.main}
+                  dptSub={entry.sub}
+                  panelMatched={panelMatched}
+                  jobActive={jobActive}
+                />
+              </div>
+            )}
+          </div>
+          <div style={{ flex: 1, minWidth: 0 }} aria-hidden />
+          <div
+            data-focus-actions=""
+            style={{
+              display: 'flex', alignItems: 'center', gap: '0.125rem', flexShrink: 0,
+              opacity: showActions ? 1 : 0,
+              pointerEvents: showActions ? 'auto' : 'none',
+            }}
+          >
+            <AddressActions
+              inline
+              mode={mode}
+              address={address}
+              name={entry.name}
+              dptMain={entry.main}
+              dptSub={entry.sub}
+              filterOn={quickFilter}
+              visualizeOn={visualized}
+              lastSeenOn={lastSeen}
+              onFilter={(_address, _mode, gesture) => onQuickFilter(gesture)}
+              onVisualize={(_address, _mode, gesture) => onVisualize(gesture)}
+              onLastSeen={(_address, _mode, gesture) => onLastSeen(gesture)}
+            />
+            <IconSlot>
+              <button
+                type="button"
+                aria-label={`Colour of ${address}`}
+                title={color
+                  ? (mode === 'ga'
+                    ? 'Telegrams to this address are marked in this colour - click for the next colour, ctrl-click clears it'
+                    : 'Telegrams from this device are marked in this colour - click for the next colour, ctrl-click clears it')
+                  : (mode === 'ga'
+                    ? 'Mark telegrams to this address with a colour'
+                    : 'Mark telegrams from this device with a colour')}
+                onClick={e => {
+                  e.stopPropagation();
+                  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+                    e.preventDefault();
+                    actions.clearColor(address);
+                    return;
+                  }
+                  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+                  actions.color(address);
+                }}
+                style={{
+                  width: 14, height: 14, flexShrink: 0, padding: 0, borderRadius: '50%', cursor: 'pointer',
+                  background: color ?? 'transparent',
+                  border: color ? `1.5px solid ${color}` : '1.5px dashed var(--text-dim)',
+                }}
+              />
+            </IconSlot>
+          </div>
+          <span
+            data-badge-slot=""
+            style={{
+              width: badgeWidth, flexShrink: 0, display: 'inline-flex', justifyContent: 'flex-end', alignItems: 'center',
+              fontSize: '0.65rem', fontWeight: 600,
+            }}
+          >
+            {count !== undefined && (
+              <span title="Telegrams" style={COUNT_PILL_STYLE}>{count}</span>
+            )}
+          </span>
+        </div>
+        <div data-focus-name="" className={ttAddrSubtitleClass(addrRole)} title={name || undefined}>
+          {name || '\u00A0'}
+        </div>
+      </div>
+    </div>
+  );
+});
+
+/**
+ * Every project address of one kind. Focused rows stay above a divider, both
+ * groups in address order. Toggling focus keeps the surrounding rows in place.
+ * Mouse selection (click / Ctrl / Shift) is independent of the focus checkbox.
+ * An icon or checkbox click on a selected row applies to every selected row.
+ */
+export const FocusList: React.FC<FocusListProps> = ({
+  mode, entries, limitTo, focused, onFocusedChange, writeEnabled,
+  sendPanelAddresses, activeSendJobAddresses, targetColors = {},
+  search, onSearchChange, compact, onCompactChange, checkedOnly = false, onCheckedOnlyChange, counts,
+  lastSeen: lastSeenProp, onLastSeenChange,
+  quickFilter: quickFilterProp, onQuickFilterChange,
+  visualized: visualizedProp, onVisualizedChange, toolbarExtra,
+  onNavigateFocus, onNavigateList, onNavigateVisualizer, onNavigateLastSeen,
+}) => {
+  const scrollKey = mode === 'ga' ? 'focus-ga' : 'focus-pa';
+  const scrollerRef = usePersistedScroll(scrollKey);
+  const anchorRef = useRef<{ address: string; top: number } | null>(null);
+  const [ownQuickFilter, setOwnQuickFilter] = useState<string[]>([]);
+  const [ownLastSeen, setOwnLastSeen] = useState<string[]>([]);
+  const [ownVisualized, setOwnVisualized] = useState<string[]>([]);
+  /** Mouse multi-selection — Ctrl adds/removes, Shift ranges, plain replaces. */
+  const [selected, setSelected] = useState<string[]>([]);
+  const [lastSelected, setLastSelected] = useState<string | null>(null);
+  const lastSeen = onLastSeenChange ? (lastSeenProp ?? NO_ADDRESSES) : ownLastSeen;
+  const setLastSeen = (addresses: string[]) => (onLastSeenChange ? onLastSeenChange(addresses) : setOwnLastSeen(addresses));
+  const quickFilter = onQuickFilterChange ? (quickFilterProp ?? NO_ADDRESSES) : ownQuickFilter;
+  const setQuickFilter = (addresses: string[]) => (onQuickFilterChange ? onQuickFilterChange(addresses) : setOwnQuickFilter(addresses));
+  const visualized = onVisualizedChange ? (visualizedProp ?? NO_ADDRESSES) : ownVisualized;
+  const setVisualized = (addresses: string[]) => (onVisualizedChange ? onVisualizedChange(addresses) : setOwnVisualized(addresses));
+  const focusedSet = useMemo(() => new Set(focused), [focused]);
+  const selectedSet = useMemo(() => new Set(selected), [selected]);
+  const quickFilterSet = useMemo(() => new Set(quickFilter), [quickFilter]);
+  const lastSeenSet = useMemo(() => new Set(lastSeen), [lastSeen]);
+  const visualizedSet = useMemo(() => new Set(visualized), [visualized]);
+
+  const verdichtenKept = useStickyChecked(compact, focused, false);
+  // A colour keeps the row for as long as Verdichten stays on, including after
+  // the colour itself is cleared.
+  const coloredAddresses = useMemo(
+    () => Object.entries(targetColors).filter(([, color]) => !!color).map(([address]) => address),
+    [targetColors],
+  );
+  const colorKept = useStickyChecked(compact, coloredAddresses);
+  // Address order is settled once per project, not with every tally or keystroke.
+  const projectRows = useMemo(
+    () => entries
+      .filter((entry): entry is FocusEntry => !!entry.address)
+      .sort((a, b) => compareKnxAddress(a.address, b.address)),
+    [entries],
+  );
+  const projectEmpty = projectRows.length === 0;
+  // `undefined` = no filter limit (full project). `[]` = active filter with no
+  // addresses for this tab (show none). Non-empty = only those addresses.
+  const rows = useMemo(() => {
+    if (limitTo == null) return projectRows;
+    if (limitTo.length === 0) return [];
+    const allowed = new Set(limitTo);
+    return projectRows.filter(entry => allowed.has(entry.address));
+  }, [projectRows, limitTo]);
+  // While Compact is on, a row that qualified (focus, toggle, or colour) stays
+  // after that checkbox, those toggles, and the colour are cleared. Only the
+  // rows this list can show count, not pins in the other focus list.
+  const compactSources = useMemo(() => {
+    const own = new Set(rows.map(entry => entry.address));
+    const colored = Object.entries(targetColors)
+      .filter(([address, color]) => !!color && own.has(address))
+      .map(([address]) => address);
+    return [...new Set([...focused, ...quickFilter, ...lastSeen, ...visualized, ...colored].filter(address => own.has(address)))];
+  }, [rows, focused, quickFilter, lastSeen, visualized, targetColors]);
+  // Ctrl-click Compact bumps this to drop sticky rows that are no longer selected.
+  const [compactRefresh, setCompactRefresh] = useState(0);
+  const compactKept = useStickyChecked(checkedOnly, compactSources, true, compactRefresh);
+  const compactReady = checkedOnly || compactSources.length > 0;
+  const badgeWidth = useMemo(() => {
+    let widest = 0;
+    if (counts) for (const count of Object.values(counts)) if (count > widest) widest = count;
+    return badgeColumnWidth(widest);
+  }, [counts]);
+  // Only Verdichten picks rows by their count. While it is off, a new tally
+  // leaves the list as it is and just the changed badges render.
+  const hideCounts = compact ? counts : undefined;
+  const { pinned, rest, searchNarrows } = useMemo(() => {
+    const matchesSearch = makeAnyTextMatcher(search);
+    const matches = (entry: FocusEntry) => {
+      if (!matchesSearch(entry.address, entry.name)) return false;
+      const toggleOn = quickFilterSet.has(entry.address) || lastSeenSet.has(entry.address) || visualizedSet.has(entry.address);
+      const kept = toggleOn || colorKept.has(entry.address);
+      if (hideCounts && (hideCounts[entry.address] ?? 0) === 0 && !verdichtenKept.has(entry.address) && !kept) return false;
+      if (checkedOnly && !compactKept.has(entry.address)) return false;
+      return true;
+    };
+    // `rows` is in address order, so both groups come out in it.
+    const shown = rows.filter(matches);
+    // A row the other filters would still show, hidden only by the search text.
+    const searchNarrows = search.trim().length > 0 && rows.some(entry => {
+      if (matchesSearch(entry.address, entry.name)) return false;
+      const toggleOn = quickFilterSet.has(entry.address) || lastSeenSet.has(entry.address) || visualizedSet.has(entry.address);
+      const kept = toggleOn || colorKept.has(entry.address);
+      if (hideCounts && (hideCounts[entry.address] ?? 0) === 0 && !verdichtenKept.has(entry.address) && !kept) return false;
+      if (checkedOnly && !compactKept.has(entry.address)) return false;
+      return true;
+    });
+    // Compact: keep address order — (un)focus must not float rows across the divider.
+    if (checkedOnly) return { pinned: shown, rest: [] as FocusEntry[], searchNarrows };
+    return {
+      pinned: shown.filter(entry => focusedSet.has(entry.address)),
+      rest: shown.filter(entry => !focusedSet.has(entry.address)),
+      searchNarrows,
+    };
+  }, [rows, focusedSet, quickFilterSet, lastSeenSet, visualizedSet, colorKept, compactKept, search, checkedOnly, hideCounts, verdichtenKept]);
+
+  useLayoutEffect(() => {
+    const pending = anchorRef.current;
+    const scroller = scrollerRef.current;
+    if (!pending || !scroller) return;
+    anchorRef.current = null;
+    const anchor = [...scroller.querySelectorAll<HTMLElement>('[data-focus-address]')]
+      .find(row => row.dataset.focusAddress === pending.address);
+    if (!anchor) return;
+    scroller.scrollTop += anchor.getBoundingClientRect().top - pending.top;
+  });
+
+  const rememberAnchor = (address: string) => {
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    const rows = [...scroller.querySelectorAll<HTMLElement>('[data-focus-address]')];
+    const index = rows.findIndex(row => row.dataset.focusAddress === address);
+    const anchor = rows[index + 1] ?? rows[index - 1];
+    if (anchor?.dataset.focusAddress) {
+      anchorRef.current = { address: anchor.dataset.focusAddress, top: anchor.getBoundingClientRect().top };
+    }
+  };
+
+  // Visible leaf addresses (after search / Compact / Verdichten) — Alt-invert domain
+  // and Shift-click selection range.
+  const shownAddresses = useMemo(
+    () => [...pinned, ...rest].map(entry => entry.address),
+    [pinned, rest],
+  );
+  const shownAddressesRef = useRef(shownAddresses);
+  // eslint-disable-next-line react-hooks/refs -- click handlers read the rows shown right now
+  shownAddressesRef.current = shownAddresses;
+
+  const selectedRef = useRef(selected);
+  // eslint-disable-next-line react-hooks/refs -- click handlers read the current selection
+  selectedRef.current = selected;
+
+  /** If the clicked row is in the mouse selection, act on every selected row. */
+  const targetsFor = (address: string): string[] => {
+    const keys = selectedRef.current;
+    return keys.includes(address) ? keys : [address];
+  };
+
+  const applyRowSelection = (address: string, e: React.MouseEvent) => {
+    const additive = e.ctrlKey || e.metaKey;
+    const range = e.shiftKey;
+    if (additive || range) {
+      e.preventDefault();
+      window.getSelection()?.removeAllRanges();
+    }
+    const shown = shownAddressesRef.current;
+    const index = shown.indexOf(address);
+    let nextKeys: string[];
+    if (range) {
+      const anchorIdx = lastSelected ? shown.indexOf(lastSelected) : -1;
+      let rangeKeys: string[];
+      if (anchorIdx === -1 || index === -1) {
+        rangeKeys = [address];
+      } else {
+        const lo = Math.min(anchorIdx, index);
+        const hi = Math.max(anchorIdx, index);
+        rangeKeys = shown.slice(lo, hi + 1);
+      }
+      nextKeys = additive ? [...new Set([...selectedRef.current, ...rangeKeys])] : rangeKeys;
+    } else if (additive) {
+      nextKeys = selectedRef.current.includes(address)
+        ? selectedRef.current.filter(k => k !== address)
+        : [...selectedRef.current, address];
+    } else {
+      nextKeys = [address];
+    }
+    setSelected(nextKeys);
+    setLastSelected(address);
+  };
+
+  const commit = (
+    address: string,
+    current: readonly string[],
+    apply: (next: string[]) => void,
+    gesture: ToggleGesture,
+    navigate?: () => void,
+    anchor = false,
+  ) => {
+    if (gesture.kind === 'none') return;
+    const targets = targetsFor(address);
+    if (gesture.kind === 'invert') {
+      const next = invertOthers(current, shownAddressesRef.current, targets);
+      if (anchor && (next.length !== current.length || next.some((item, index) => item !== current[index]))) {
+        rememberAnchor(address);
+      }
+      apply(next);
+      return;
+    }
+    if (gesture.kind === 'toggle') {
+      const turnOn = !current.includes(address);
+      const next = applyToggleMany(current, targets, turnOn, gesture.exclusive);
+      if (anchor && (next.length !== current.length || next.some((item, index) => item !== current[index]))) {
+        rememberAnchor(address);
+      }
+      apply(next);
+      if (!gesture.navigate) return;
+    }
+    navigate?.();
+  };
+
+  const applyColor = (address: string) => {
+    const targets = targetsFor(address);
+    const inUse = entries.flatMap(item => item.address ? [item.address] : []);
+    const color = nextTargetColor(targetColors, address, inUse);
+    assignTargetColors(targets, color);
+  };
+
+  const clearColor = (address: string) => {
+    assignTargetColors(targetsFor(address), null);
+  };
+
+  // The rows keep one `actions` object for their whole life; it forwards to the
+  // handlers of the latest render, which close over the current selections.
+  const handlers: FocusRowActions = {
+    focus: (address, gesture) => commit(address, focused, onFocusedChange, gesture, onNavigateFocus, true),
+    quickFilter: (address, gesture) => commit(address, quickFilter, setQuickFilter, gesture, onNavigateList),
+    lastSeen: (address, gesture) => commit(address, lastSeen, setLastSeen, gesture, onNavigateLastSeen),
+    visualize: (address, gesture) => commit(address, visualized, setVisualized, gesture, onNavigateVisualizer),
+    color: applyColor,
+    clearColor,
+    select: applyRowSelection,
+  };
+  const handlersRef = useRef(handlers);
+  useLayoutEffect(() => { handlersRef.current = handlers; });
+  const [actions] = useState<FocusRowActions>(() => ({
+    focus: (address, gesture) => handlersRef.current.focus(address, gesture),
+    quickFilter: (address, gesture) => handlersRef.current.quickFilter(address, gesture),
+    lastSeen: (address, gesture) => handlersRef.current.lastSeen(address, gesture),
+    visualize: (address, gesture) => handlersRef.current.visualize(address, gesture),
+    color: address => handlersRef.current.color(address),
+    clearColor: address => handlersRef.current.clearColor(address),
+    select: (address, e) => handlersRef.current.select(address, e),
+  }));
+
+  const renderRow = (entry: FocusEntry) => {
+    const address = entry.address;
+    const count = counts?.[address] ?? 0;
+    const isSelected = selectedSet.has(address);
+    return (
+      <FocusRow
+        key={address}
+        entry={entry}
+        mode={mode}
+        focused={focusedSet.has(address)}
+        selected={isSelected}
+        latestSelected={isSelected && address === lastSelected}
+        quickFilter={quickFilterSet.has(address)}
+        lastSeen={lastSeenSet.has(address)}
+        visualized={visualizedSet.has(address)}
+        count={counts != null ? count : undefined}
+        inBuffer={count > 0}
+        writeEnabled={writeEnabled}
+        panelMatched={!!sendPanelAddresses?.has(address)}
+        jobActive={!!activeSendJobAddresses?.has(address)}
+        color={targetColors[address]}
+        badgeWidth={badgeWidth}
+        actions={actions}
+      />
+    );
+  };
+
+  const emptyCopy = projectEmpty
+    ? (mode === 'ga' ? 'No group addresses in the project.' : 'No devices in the project.')
+    : 'No matches.';
+
+  return (
+    <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+      <div
+        data-search-rule={search.length === 0 ? 'idle' : searchNarrows ? 'narrows' : 'typed'}
+        style={{
+          padding: '0.75rem',
+          borderBottom: `1px solid ${
+            search.length === 0
+              ? 'var(--border-color)'
+              : searchNarrows
+                ? 'var(--warning)'
+                : 'var(--text-dim)'
+          }`,
+          flexShrink: 0,
+          display: 'flex',
+          alignItems: 'center',
+          gap: '0.35rem',
+        }}
+      >
+        <div style={{
+          flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: '0.5rem',
+          background: 'var(--bg-tag)', border: '1px solid var(--border-color)',
+          borderRadius: '7px', padding: '0.45rem 0.65rem',
+        }}>
+          <Filter size={13} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
+          <input
+            type="text"
+            placeholder="filter..."
+            aria-label={mode === 'ga' ? 'Search group addresses' : 'Search devices'}
+            value={search}
+            onChange={e => onSearchChange(e.target.value)}
+            style={{
+              background: 'transparent', border: 'none', outline: 'none',
+              color: 'var(--text-main)', fontSize: '0.8125rem', flex: 1, minWidth: 0,
+              fontFamily: 'inherit',
+            }}
+          />
+          {search && (
+            <button
+              type="button"
+              aria-label="Clear search"
+              onClick={() => onSearchChange('')}
+              style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: 0, color: 'var(--text-dim)' }}
+            >
+              <X size={11} />
+            </button>
+          )}
+        </div>
+        <button
+          type="button"
+          aria-label="Compact"
+          aria-pressed={checkedOnly}
+          disabled={!compactReady}
+          title={compactReady
+            ? (checkedOnly
+              ? 'Show focused entries, active toggles and coloured entries — Ctrl-click refreshes (drops unselected)'
+              : 'Show focused entries, active toggles and coloured entries')
+            : 'Focus an entry, turn on a toggle, or set a colour to compact the list'}
+          onClick={(e) => {
+            if (!compactReady) return;
+            if ((e.ctrlKey || e.metaKey) && checkedOnly) {
+              e.preventDefault();
+              setCompactRefresh(n => n + 1);
+              return;
+            }
+            onCheckedOnlyChange?.(!checkedOnly);
+          }}
+          style={{
+            flexShrink: 0, borderRadius: '7px',
+            display: 'flex', alignItems: 'center', padding: '0.4rem',
+            cursor: compactReady ? 'pointer' : 'not-allowed',
+            opacity: compactReady ? 1 : 0.4,
+            ...toggleButtonColors(checkedOnly),
+          }}
+        >
+          <ListChecks size={14} />
+        </button>
+        <button
+          type="button"
+          aria-label="Verdichten"
+          aria-pressed={compact}
+          title="Hide entries with no telegrams"
+          onClick={() => onCompactChange(!compact)}
+          style={{
+            flexShrink: 0, cursor: 'pointer', borderRadius: '7px',
+            display: 'flex', alignItems: 'center', padding: '0.4rem',
+            ...toggleButtonColors(compact),
+          }}
+        >
+          <FoldVertical size={14} />
+        </button>
+        {toolbarExtra}
+      </div>
+      {/* No `custom-scrollbar` here: that class hides the native bar for the telegram
+          list's overlay thumb. This list scrolls with the regular bar, like the filter pane. */}
+      <div ref={scrollerRef} data-panel-scroll={scrollKey} style={{ flex: 1, overflowY: 'auto' }}>
+        {pinned.length + rest.length === 0 ? (
+          <div style={{ padding: '1rem 0.75rem', fontSize: '0.75rem', color: 'var(--text-dim)' }}>{emptyCopy}</div>
+        ) : (
+          <>
+            {pinned.map(renderRow)}
+            {pinned.length > 0 && rest.length > 0 && (
+              <div style={{ position: 'relative', height: 0 }}>
+                <div
+                  role="separator"
+                  style={{
+                    position: 'absolute', left: '0.45rem', right: '0.45rem', top: 0, height: 2,
+                    transform: 'translateY(-50%)', borderRadius: 1, background: 'var(--text-dim)',
+                    pointerEvents: 'none',
+                  }}
+                />
+              </div>
+            )}
+            {rest.map(renderRow)}
+          </>
+        )}
+      </div>
+    </div>
+  );
+};

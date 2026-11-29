@@ -15,6 +15,23 @@ function openPicker(label = 'When') {
   return input;
 }
 
+test('hover on a filled field swaps the chevron for Clear', () => {
+  const onChange = vi.fn();
+  const { container } = render(
+    <ThemedDatetimePicker
+      value="2026-07-18T12:30:00"
+      onChange={onChange}
+      aria-label="When"
+    />,
+  );
+  const wrap = container.querySelector('[aria-label="When"]')!.parentElement!;
+  expect(screen.queryByRole('button', { name: 'Clear' })).not.toBeInTheDocument();
+  fireEvent.mouseEnter(wrap);
+  fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+  expect(onChange).toHaveBeenCalledWith('');
+  expect(screen.queryByRole('dialog', { name: 'Date and time picker' })).not.toBeInTheDocument();
+});
+
 test('opens a glass Chromium-style popover', () => {
   render(
     <ThemedDatetimePicker
@@ -212,7 +229,7 @@ test('Now sets current time into draft without committing; OK commits', () => {
   const input = openPicker() as HTMLInputElement;
   fireEvent.click(screen.getByRole('button', { name: 'Now' }));
   expect(onChange).not.toHaveBeenCalled();
-  expect(input).toHaveValue('2026-07-18T15:45:12');
+  expect(input).toHaveValue('2026-07-18 15:45:12');
   fireEvent.click(screen.getByRole('button', { name: 'OK' }));
   expect(onChange).toHaveBeenCalledWith('2026-07-18T15:45:12');
 });
@@ -226,7 +243,7 @@ test('Clear clears the field', () => {
   }
   render(<Controlled />);
   const input = openPicker() as HTMLInputElement;
-  expect(input).toHaveValue('2026-07-18T12:30:00');
+  expect(input).toHaveValue('2026-07-18 12:30:00');
   fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
   expect(input).toHaveValue('');
   expect(screen.queryByRole('dialog', { name: 'Date and time picker' })).not.toBeInTheDocument();
@@ -245,7 +262,8 @@ test('month chevrons navigate the calendar view', () => {
   openPicker('Day');
   const dialog = screen.getByRole('dialog', { name: 'Date and time picker' });
   fireEvent.click(within(dialog).getByRole('button', { name: 'Next month' }));
-  expect(within(dialog).getByText('August 2026')).toBeInTheDocument();
+  expect(within(dialog).getByText('August')).toBeInTheDocument();
+  expect(within(dialog).getByText('2026')).toBeInTheDocument();
 });
 
 test('Escape discards draft without committing', () => {
@@ -265,18 +283,23 @@ test('Escape discards draft without committing', () => {
   expect(screen.queryByRole('dialog', { name: 'Date and time picker' })).not.toBeInTheDocument();
 });
 
-test('standard actions: Clear / Now / OK in one row under time', () => {
+test('standard actions: Clear top-right above time; Now / OK under time', () => {
   render(
     <ThemedDatetimePicker value="2026-07-18T12:30:00" onChange={() => {}} aria-label="When" />,
   );
   openPicker();
   const dialog = screen.getByRole('dialog', { name: 'Date and time picker' });
   const side = dialog.querySelector('[data-side-block]') as HTMLElement;
-  expect(side.style.justifyContent).toBe('flex-end');
+  const clearRow = side.querySelector('[data-clear-row]') as HTMLElement;
+  expect(clearRow).toBeTruthy();
+  expect(within(clearRow).getByRole('button', { name: 'Clear' })).toBeInTheDocument();
   const labels = within(side).getAllByRole('button')
     .map(b => b.getAttribute('aria-label'))
     .filter(n => n === 'Clear' || n === 'Now' || n === 'OK');
   expect(labels).toEqual(['Clear', 'Now', 'OK']);
+  const clear = within(side).getByRole('button', { name: 'Clear' });
+  const hour = within(side).getByRole('spinbutton', { name: 'hour' });
+  expect(clear.compareDocumentPosition(hour) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
 test('since actions (TIME von): Since… and Clear', () => {
@@ -379,4 +402,117 @@ test('popover controls are not keyboard-focusable', () => {
   for (const b of within(dialog).getAllByRole('button')) {
     expect(b).toHaveAttribute('tabindex', '-1');
   }
+});
+
+test('unfocused datetime field shows TT-styled date/time without a T', () => {
+  render(
+    <ThemedDatetimePicker
+      value="2026-07-18T12:30:00"
+      onChange={() => {}}
+      aria-label="When"
+      openOnFocus={false}
+    />,
+  );
+  const input = screen.getByLabelText('When');
+  expect(input).toHaveValue('2026-07-18 12:30:00');
+  const overlay = input.parentElement?.querySelector('[data-telegram-when="2026-07-18 12:30:00"]');
+  expect(overlay).toBeTruthy();
+  expect(overlay?.querySelector('.tt-time-date-inline')).toBeTruthy();
+  expect(overlay?.querySelector('.tt-time-inline')).toBeTruthy();
+  expect(overlay?.textContent).not.toContain('T');
+});
+
+test('mousewheel on input-field segments is ignored while the field is empty', () => {
+  function Controlled() {
+    const [value, setValue] = useState('2026-07-18T12:30:00');
+    return (
+      <ThemedDatetimePicker
+        value={value}
+        onChange={setValue}
+        aria-label="When"
+        openOnFocus={false}
+      />
+    );
+  }
+  render(<Controlled />);
+  const input = openPicker() as HTMLInputElement;
+  fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+  expect(input).toHaveValue('');
+  fireEvent.focus(input);
+  // Year segment is active on focus — wheel must not seed a value.
+  fireEvent.wheel(input, { deltaY: -1 });
+  expect(input).toHaveValue('');
+  // Same for a time segment if navigated there while empty.
+  fireEvent.keyDown(input, { key: 'ArrowRight' });
+  fireEvent.keyDown(input, { key: 'ArrowRight' });
+  fireEvent.keyDown(input, { key: 'ArrowRight' });
+  fireEvent.wheel(input, { deltaY: -1 });
+  expect(input).toHaveValue('');
+});
+
+test('mousewheel on a field segment cascades into the next unit; value keeps T', () => {
+  function Controlled() {
+    const [value, setValue] = useState('2026-07-18T12:59:00');
+    return (
+      <ThemedDatetimePicker
+        value={value}
+        onChange={setValue}
+        aria-label="When"
+        openOnFocus={false}
+      />
+    );
+  }
+  render(<Controlled />);
+  const input = openPicker() as HTMLInputElement;
+  fireEvent.keyDown(input, { key: 'ArrowRight' }); // month
+  fireEvent.keyDown(input, { key: 'ArrowRight' }); // day
+  fireEvent.keyDown(input, { key: 'ArrowRight' }); // hour
+  fireEvent.keyDown(input, { key: 'ArrowRight' }); // minute
+  fireEvent.wheel(input, { deltaY: -1 });
+  expect(input).toHaveValue('2026-07-18 13:00:00');
+});
+
+test('mousewheel on calendar month/year overflows across boundaries', () => {
+  render(
+    <ThemedDatetimePicker
+      mode="date"
+      value="2026-12-15"
+      onChange={() => {}}
+      aria-label="Day"
+      openOnFocus={false}
+    />,
+  );
+  openPicker('Day');
+  const dialog = screen.getByRole('dialog', { name: 'Date and time picker' });
+  fireEvent.wheel(dialog.querySelector('[data-cal-month]') as HTMLElement, { deltaY: -1 });
+  expect(within(dialog).getByText('January')).toBeInTheDocument();
+  expect(within(dialog).getByText('2027')).toBeInTheDocument();
+  fireEvent.wheel(dialog.querySelector('[data-cal-year]') as HTMLElement, { deltaY: -1 });
+  expect(within(dialog).getByText('2028')).toBeInTheDocument();
+});
+
+test('recents render below the picker content', () => {
+  localStorage.setItem(
+    'spectrumknx-recent-qf-time-top',
+    JSON.stringify(['2026-07-01T08:00:00', '2026-06-15T09:30:00']),
+  );
+  render(
+    <ThemedDatetimePicker
+      value="2026-07-18T12:30:00"
+      onChange={() => {}}
+      aria-label="When"
+      recentKey="spectrumknx-recent-qf-time-top"
+      openOnFocus={false}
+    />,
+  );
+  openPicker();
+  const dialog = screen.getByRole('dialog', { name: 'Date and time picker' });
+  const recents = dialog.querySelector('[data-datetime-recents]') as HTMLElement;
+  expect(recents).toBeTruthy();
+  const opt = within(recents).getByRole('option', { name: 'Use recent 2026-07-01 08:00:00' });
+  expect(opt).toBeInTheDocument();
+  expect(opt.querySelector('.tt-time-date-inline')).toBeTruthy();
+  expect(opt.querySelector('.tt-time-inline')).toBeTruthy();
+  expect(opt.textContent).not.toContain('T');
+  expect(within(dialog).getByRole('grid', { name: 'Calendar' })).toBeInTheDocument();
 });

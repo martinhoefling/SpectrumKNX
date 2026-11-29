@@ -12,6 +12,7 @@
   --accent-primary: #6366f1;
   --accent-secondary: #a855f7;
   --text-main: #f8fafc;
+  --focus-ring: #fff;
   --text-dim: #94a3b8;
   --border-color: rgba(255, 255, 255, 0.1);
   --border-subtle: rgba(255, 255, 255, 0.05);
@@ -28,9 +29,9 @@
   --warning: #f59e0b;
   /* Amber as text: bright on dark, darkened on light where #fbbf24 is unreadable (#438) */
   --warning-text: #fbbf24;
-  /* Direction colors: sky vs fuchsia — no traffic-light red/amber/green */
+  /* Direction: cool sky vs warm orange — opposite hues, clear of type colors */
   --tt-incoming: #38bdf8;
-  --tt-outgoing: #e879f9;
+  --tt-outgoing: #fb923c;
   --info: #3b82f6;
   /* Native form controls (date picker icon, select popup) follow the theme (#438) */
   --native-scheme: dark;
@@ -50,7 +51,7 @@
   --tt-time-date-color: var(--text-dim);
   --tt-delta-size: 0.75rem;
   --tt-delta-color: var(--text-dim);
-  --tt-addr-source-color: var(--text-dim);
+  --tt-addr-source-color: var(--text-main);
   --tt-addr-source-weight: 400;
   --tt-addr-target-color: var(--accent-primary);
   --tt-addr-target-weight: 500;
@@ -92,6 +93,7 @@
     --accent-primary: #4f46e5;
     --accent-secondary: #9333ea;
     --text-main: #0f172a;
+    --focus-ring: #0f172a;
     --text-dim: #566176;
     --border-color: rgba(0, 0, 0, 0.1);
     --border-subtle: rgba(0, 0, 0, 0.07);
@@ -102,7 +104,7 @@
     --gradient-2: rgba(168, 85, 247, 0.05);
     --warning-text: #a04a08;
     --tt-incoming: #0369a1;
-    --tt-outgoing: #a21caf;
+    --tt-outgoing: #c2410c;
     --success: #13733a;
     --error: #c81e1e;
     --native-scheme: light;
@@ -121,6 +123,7 @@
   --accent-primary: #6366f1;
   --accent-secondary: #a855f7;
   --text-main: #f8fafc;
+  --focus-ring: #fff;
   --text-dim: #94a3b8;
   --border-color: rgba(255, 255, 255, 0.1);
   --border-subtle: rgba(255, 255, 255, 0.05);
@@ -131,7 +134,7 @@
   --gradient-2: rgba(168, 85, 247, 0.1);
   --warning-text: #fbbf24;
   --tt-incoming: #38bdf8;
-  --tt-outgoing: #e879f9;
+  --tt-outgoing: #fb923c;
   --success: #22c55e;
   --native-scheme: dark;
 }
@@ -148,6 +151,7 @@
   --accent-primary: #4f46e5;
   --accent-secondary: #9333ea;
   --text-main: #0f172a;
+  --focus-ring: #0f172a;
   --text-dim: #566176;
   --border-color: rgba(0, 0, 0, 0.1);
   --border-subtle: rgba(0, 0, 0, 0.07);
@@ -158,7 +162,7 @@
   --gradient-2: rgba(168, 85, 247, 0.05);
   --warning-text: #a04a08;
   --tt-incoming: #0369a1;
-  --tt-outgoing: #a21caf;
+  --tt-outgoing: #c2410c;
   --success: #13733a;
   --error: #c81e1e;
   --native-scheme: light;
@@ -207,6 +211,15 @@ code, pre {
 .glass-card:hover {
   border-color: var(--border-hover);
   transform: translateY(-2px);
+}
+
+/* All text-field placeholders: italic + dim (Filter/Focus search shells too). */
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-dim);
+  opacity: 0.55;
+  font-style: italic;
+  font-weight: 400;
 }
 
 .glass-input {
@@ -315,6 +328,17 @@ code, pre {
   font-variant-numeric: tabular-nums;
 }
 
+/** One-line date+time (e.g. TelegramWhenJump): same tokens, no stacked margin. */
+.tt-time-date-inline {
+  margin-top: 0;
+  display: inline;
+  font-family: 'JetBrains Mono', monospace;
+}
+
+.tt-time-inline {
+  display: inline;
+}
+
 .tt-delta-row {
   display: flex;
   align-items: center;
@@ -333,12 +357,12 @@ code, pre {
   font-size: var(--tt-mono-size);
 }
 
-.tt-addr-source {
+.tt-addr.tt-addr-source {
   color: var(--tt-addr-source-color);
   font-weight: var(--tt-addr-source-weight);
 }
 
-.tt-addr-target {
+.tt-addr.tt-addr-target {
   color: var(--tt-addr-target-color);
   font-weight: var(--tt-addr-target-weight);
 }
@@ -352,7 +376,7 @@ code, pre {
   white-space: nowrap;
 }
 
-.tt-subtitle-target-name {
+.tt-subtitle.tt-subtitle-target-name {
   color: var(--tt-subtitle-target-name-color);
   font-weight: var(--tt-subtitle-target-name-weight);
 }
@@ -361,11 +385,13 @@ code, pre {
   font-weight: var(--tt-type-weight);
   font-size: var(--tt-type-size);
   text-transform: uppercase;
+  white-space: nowrap;
 }
 
 .tt-type-write { color: var(--accent-primary); }
-.tt-type-read { color: var(--warning-text); }
-.tt-type-read-answered { color: var(--success); }
+/* Read distinct from Write (blue) and Response (green). */
+.tt-type-read { color: var(--accent-secondary); }
+.tt-type-read-answered { color: var(--accent-secondary); }
 .tt-type-response { color: var(--success); }
 .tt-type-other { color: var(--text-dim); }
 
@@ -385,6 +411,26 @@ code, pre {
   white-space: nowrap;
   flex: 1;
   min-width: 0;
+}
+
+.tt-dpt-key {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: var(--tt-mono-size);
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.tt-dpt-subtitle {
+  font-size: var(--tt-subtitle-size);
+  color: var(--tt-subtitle-color);
+  margin-top: 0.15rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .tt-dpt-dot {
@@ -416,6 +462,66 @@ code, pre {
   grid-area: 1 / 1;
 }
 
+/* Interactive cell text (TIME/VALUE facets, line-swap labels): hover hugs the glyph. */
+.tt-facet-toggle,
+[data-tt-cell-line] {
+  border-radius: 3px;
+  padding: 0 0.15rem;
+  margin: 0 -0.15rem;
+}
+.tt-facet-toggle:hover,
+.tt-facet-toggle:focus-visible,
+[data-tt-cell-line]:hover,
+[data-tt-cell-line]:focus-visible {
+  background: color-mix(in srgb, var(--text-dim) 18%, transparent);
+  outline: none;
+}
+/* Blank ("none") facet: NBSP keeps height; wash stays glyph-wide. */
+.tt-facet-toggle-empty {
+  min-height: 1em;
+}
+
+/*
+ * Focus-panel AddressActions (`inline`): beat TelegramTable's global
+ * `.quick-*-btn { opacity: 0 }` so every icon stays visible when the row
+ * shows its action strip (focused / hover / active toggle / colour).
+ */
+.address-actions-inline .quick-focus-btn,
+.address-actions-inline .quick-filter-btn,
+.address-actions-inline .quick-visualize-btn,
+.address-actions-inline .quick-last-seen-btn {
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  color: var(--text-dim);
+  padding: 0.2rem;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.6;
+  /* Beat TelegramTable's global .quick-*-btn { opacity: 0; transform scale }. */
+  transform: none;
+  transition: opacity 0.15s, color 0.15s, background 0.15s;
+  position: relative;
+}
+.address-actions-inline .quick-focus-btn.active,
+.address-actions-inline .quick-filter-btn.active,
+.address-actions-inline .quick-visualize-btn.active,
+.address-actions-inline .quick-last-seen-btn.active {
+  opacity: 1;
+  color: var(--accent-primary);
+}
+.address-actions-inline .quick-focus-btn:hover,
+.address-actions-inline .quick-filter-btn:hover,
+.address-actions-inline .quick-visualize-btn:hover,
+.address-actions-inline .quick-last-seen-btn:hover {
+  opacity: 1 !important;
+  background: var(--bg-hover);
+  color: var(--accent-primary);
+  transform: none;
+}
+
 .tt-value {
   font-weight: var(--tt-value-weight);
   color: var(--tt-value-color);
@@ -429,6 +535,19 @@ code, pre {
   font-size: var(--tt-value-unit-size);
   color: var(--tt-value-unit-color);
   font-weight: var(--tt-value-unit-weight);
+}
+
+/* Persistent direction color for last-value text (no animation). */
+[data-bus-dir="Incoming"],
+[data-bus-dir="Incoming"] .tt-value,
+[data-bus-dir="Incoming"] .tt-value-unit {
+  color: var(--tt-incoming);
+}
+
+[data-bus-dir="Outgoing"],
+[data-bus-dir="Outgoing"] .tt-value,
+[data-bus-dir="Outgoing"] .tt-value-unit {
+  color: var(--tt-outgoing);
 }
 
 /* One-shot direction pulse (send icon and last value). No fill — motion ends on its own. */
@@ -470,8 +589,87 @@ button[data-bus-pulse="Outgoing"] {
   color: var(--tt-outgoing);
 }
 
-[data-bus-pulse]:not(button):not(.tt-value-toggle) {
+[data-bus-pulse]:not(button):not(.tt-value-toggle),
+[data-bus-dir]:not(button):not(.tt-value-toggle) {
   display: inline-block;
+}
+
+/* Send-to-GA trigger — same look in TT, Filter, Focus, overlays. */
+.quick-send-btn {
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  color: var(--text-dim);
+  padding: 0.2rem;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: all 0.2s;
+  position: relative;
+  flex-shrink: 0;
+}
+
+.quick-send-btn:focus,
+.quick-send-btn:focus-visible {
+  opacity: 1 !important;
+}
+
+.log-row:hover .quick-send-btn,
+.log-row.row-marked .quick-send-btn,
+[data-focus-address]:hover .quick-send-btn,
+[data-filter-leaf]:hover .quick-send-btn,
+[data-ga-row]:hover .quick-send-btn {
+  opacity: 0.6;
+}
+
+.quick-send-btn[data-send-popover-open],
+.quick-send-btn[data-send-panel-match],
+.log-row:hover .quick-send-btn[data-send-popover-open],
+.log-row:hover .quick-send-btn[data-send-panel-match],
+[data-focus-address]:hover .quick-send-btn[data-send-popover-open],
+[data-focus-address]:hover .quick-send-btn[data-send-panel-match],
+[data-filter-leaf]:hover .quick-send-btn[data-send-popover-open],
+[data-filter-leaf]:hover .quick-send-btn[data-send-panel-match],
+[data-ga-row]:hover .quick-send-btn[data-send-popover-open],
+[data-ga-row]:hover .quick-send-btn[data-send-panel-match] {
+  opacity: 1 !important;
+  color: var(--accent-primary);
+}
+
+.quick-send-btn[data-send-job-active],
+.log-row:hover .quick-send-btn[data-send-job-active],
+[data-focus-address]:hover .quick-send-btn[data-send-job-active],
+[data-filter-leaf]:hover .quick-send-btn[data-send-job-active],
+[data-ga-row]:hover .quick-send-btn[data-send-job-active] {
+  opacity: 1 !important;
+  color: var(--tt-outgoing);
+}
+
+.quick-send-btn[data-bus-pulse],
+.log-row:hover .quick-send-btn[data-bus-pulse],
+[data-focus-address]:hover .quick-send-btn[data-bus-pulse],
+[data-filter-leaf]:hover .quick-send-btn[data-bus-pulse],
+[data-ga-row]:hover .quick-send-btn[data-bus-pulse] {
+  opacity: 1 !important;
+  transition: none;
+}
+
+.quick-send-btn:hover {
+  opacity: 1 !important;
+  background: var(--bg-hover);
+  color: var(--accent-primary);
+  transform: scale(1.1);
+}
+
+.quick-send-btn[data-send-job-active]:hover,
+.quick-send-btn[data-bus-pulse="Outgoing"]:hover {
+  color: var(--tt-outgoing);
+}
+
+.quick-send-btn[data-bus-pulse="Incoming"]:hover {
+  color: var(--tt-incoming);
 }
 
 .raw-badge {
@@ -485,12 +683,127 @@ button[data-bus-pulse="Outgoing"] {
   border: var(--tt-raw-border);
 }
 
-/* Scrollbar styling */
-::-webkit-scrollbar {
-  width: 8px;
+.tt-hex-byte-alt {
+  color: var(--text-main);
+  background: color-mix(in srgb, var(--accent-primary) 28%, transparent);
+  border-radius: 2px;
 }
 
-::-webkit-scrollbar-track {
+/* Shared mono inputs: Quick Filter bar + sidepanel Time-Delta-Context */
+.quick-filter-bar-input {
+  width: 100%;
+  min-width: 0;
+  background: var(--bg-tag);
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  padding: 0.25rem 0.45rem;
+  color: var(--text-main);
+  font-size: 0.72rem;
+  font-family: 'JetBrains Mono', monospace, var(--font-mono, monospace);
+  outline: none;
+  transition: border-color 0.15s;
+}
+
+.quick-filter-bar-input::placeholder {
+  color: var(--text-dim);
+  opacity: 0.32;
+  font-style: italic;
+  font-weight: 400;
+}
+
+.quick-filter-bar-input:focus {
+  border-color: var(--accent-primary);
+}
+
+.quick-filter-bar-input.idle {
+  background: var(--bg-dark);
+}
+
+/* Animated fold (hooks/useCollapse.ts). The single row of a grid goes between
+   0fr and 1fr, so the block grows to whatever height its content has. The
+   duration matches COLLAPSE_MS there. */
+.collapse {
+  display: grid;
+  grid-template-rows: 1fr;
+  flex-shrink: 0;
+  transition: grid-template-rows 180ms ease;
+}
+.collapse[data-collapsed] {
+  grid-template-rows: 0fr;
+}
+.collapse-inner {
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* The bottom edge stays put: the content unfolds upward. */
+.collapse-end > .collapse-inner {
+  justify-content: flex-end;
+}
+/* Clipped only while it moves, so a picker or popover of the open block can
+   still reach outside it. */
+.collapse[data-collapse-phase] > .collapse-inner {
+  overflow: hidden;
+}
+@media (prefers-reduced-motion: reduce) {
+  .collapse {
+    transition: none;
+  }
+}
+
+/* Unified tristate checkbox */
+.tri-checkbox {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  border-radius: 3px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  /* text-dim — border-color (~10% white) is invisible on dark chrome */
+  border: 1.5px solid var(--text-dim);
+  background: transparent;
+  padding: 0;
+  transition: border-color 0.15s, background 0.15s;
+}
+.tri-checkbox--partial {
+  border-color: var(--accent-primary);
+}
+.tri-checkbox--on {
+  border-color: var(--accent-primary);
+  background: var(--accent-primary);
+}
+.tri-checkbox__mark {
+  width: 8px;
+  height: 8px;
+  display: block;
+}
+.tri-checkbox--partial .tri-checkbox__mark {
+  stroke: var(--accent-primary);
+}
+.tri-checkbox--on .tri-checkbox__mark {
+  stroke: white;
+}
+.tri-checkbox--disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/*
+ * Native scrollbars — same tokens / look as TelegramTable `.list-sb-thumb`
+ * (overlay). Do NOT set `scrollbar-color` globally: in Chromium it overrides
+ * `::-webkit-scrollbar-thumb:hover` and kills the hover match with the TT bar.
+ */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
   background: transparent;
 }
 
@@ -499,6 +812,16 @@ button[data-bus-pulse="Outgoing"] {
   border-radius: 10px;
 }
 
-::-webkit-scrollbar-thumb:hover {
+::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:active {
   background: var(--scrollbar-thumb-hover);
 }
+
+/* Firefox only: no ::-webkit-scrollbar — thin bars, same thumb token (no hover API). */
+@supports not selector(::-webkit-scrollbar-thumb) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+}
+

@@ -62,7 +62,7 @@ const visibleColumns = {
   target: true, targetName: true, type: true, dpt: true, data: true, value: true,
 };
 
-// ── 1. TelegramTable Persistence Test (Task 2.4) ──
+// ── TelegramTable persistence ──
 test('TelegramTable quick-filter and follow/anchor survive unmount/remount', () => {
   const telegrams = [makeTelegram({ target_address: '1/1/1', raw_hex: '0x01' })];
 
@@ -106,19 +106,19 @@ test('TelegramTable quick-filter and follow/anchor survive unmount/remount', () 
 
   // Open filter bar and type
   fireEvent.click(screen.getByTitle('Show quick filter bar'));
-  const input = screen.getByLabelText('Quick filter TARGET pattern');
+  const input = screen.getByLabelText('Quick filter Target pattern');
   fireEvent.change(input, { target: { value: '1/1/1' } });
 
   // Unmount
   fireEvent.click(screen.getByText('Toggle Table'));
-  expect(screen.queryByLabelText('Quick filter TARGET pattern')).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Quick filter Target pattern')).not.toBeInTheDocument();
 
   // Remount
   fireEvent.click(screen.getByText('Toggle Table'));
-  expect(screen.getByLabelText('Quick filter TARGET pattern')).toHaveValue('1/1/1');
+  expect(screen.getByLabelText('Quick filter Target pattern')).toHaveValue('1/1/1');
 });
 
-// ── 2. Visualizer Zoom Persistence Test (Task 3.2) ──
+// ── Visualizer zoom persistence ──
 test('Visualizer zoom survives remount and auto-follow state behaves correctly', () => {
   const telegrams = [
     makeTelegram({ timestamp: '2024-01-01T10:00:00.000Z', target_address: '1/1/1' }),
@@ -136,8 +136,6 @@ test('Visualizer zoom survives remount and auto-follow state behaves correctly',
           <Visualizer
             telegrams={telegrams}
             selectedTargets={['1/1/1']}
-            onTargetsChange={vi.fn()}
-            onClose={vi.fn()}
             zoomRange={zoom}
             onZoomRangeChange={setZoom}
           />
@@ -161,7 +159,7 @@ test('Visualizer zoom survives remount and auto-follow state behaves correctly',
   expect(screen.getByTestId('zoom-range-mock-element')).toHaveValue('1704103202000,1704103208000');
 });
 
-// ── 3. Statistics & Building Search Persistence Test (Task 4.3) ──
+// ── Statistics & Building search persistence ──
 test('Statistics and Building search queries survive remount', () => {
   const filterOptions = {
     sources: [],
@@ -207,13 +205,13 @@ test('Statistics and Building search queries survive remount', () => {
 
   // Locate the input for stats using the header title
   const statsTitle = screen.getByText('Traffic Statistics');
-  const statsInput = statsTitle.closest('div')?.parentElement?.querySelector('input[placeholder="Filter…"]');
+  const statsInput = statsTitle.closest('div')?.parentElement?.querySelector('input[placeholder="filter..."]');
   expect(statsInput).toBeTruthy();
   fireEvent.change(statsInput!, { target: { value: 'stats-query' } });
 
   // Locate the input for building using its header title
   const buildingTitle = screen.getByText('Building Structure');
-  const buildingInput = buildingTitle.closest('div')?.querySelector('input[placeholder="Filter…"]');
+  const buildingInput = buildingTitle.closest('div')?.querySelector('input[placeholder="filter..."]');
   expect(buildingInput).toBeTruthy();
   fireEvent.change(buildingInput!, { target: { value: 'building-query' } });
 
@@ -224,7 +222,7 @@ test('Statistics and Building search queries survive remount', () => {
   // Remount Stats
   fireEvent.click(screen.getByText('Toggle Stats'));
   const remountedStatsTitle = screen.getByText('Traffic Statistics');
-  const remountedStatsInput = remountedStatsTitle.closest('div')?.parentElement?.querySelector('input[placeholder="Filter…"]');
+  const remountedStatsInput = remountedStatsTitle.closest('div')?.parentElement?.querySelector('input[placeholder="filter..."]');
   expect(remountedStatsInput).toHaveValue('stats-query');
 
   // Unmount Building
@@ -234,12 +232,12 @@ test('Statistics and Building search queries survive remount', () => {
   // Remount Building
   fireEvent.click(screen.getByText('Toggle Building'));
   const remountedBuildingTitle = screen.getByText('Building Structure');
-  const remountedBuildingInput = remountedBuildingTitle.closest('div')?.querySelector('input[placeholder="Filter…"]');
+  const remountedBuildingInput = remountedBuildingTitle.closest('div')?.querySelector('input[placeholder="filter..."]');
   expect(remountedBuildingInput).toHaveValue('building-query');
 });
 
-// ── 4. LastSeenOverlay Selectors & Selection (Task 5.4) ──
-test('LastSeenOverlay selectors and selection survive remount', () => {
+// ── LastSeenOverlay live state ──
+test('LastSeenOverlay live state survives remount', () => {
   const filterOptions = {
     sources: [{ address: '1.1.1', name: 'Device 1' }],
     targets: [{ address: '1/1/1', name: 'GA 1' }],
@@ -251,7 +249,6 @@ test('LastSeenOverlay selectors and selection survive remount', () => {
     const [show, setShow] = useState(true);
     const [limit, setLimit] = useState(20);
     const [live, setLive] = useState(false);
-    const [search, setSearch] = useState('');
     const [addresses, setAddresses] = useState<string[]>(['1/1/1']);
     const [mode, setMode] = useState<'ga' | 'pa'>('ga');
 
@@ -263,13 +260,10 @@ test('LastSeenOverlay selectors and selection survive remount', () => {
             filterOptions={filterOptions}
             initialAddresses={addresses}
             initialMode={mode}
-            onClose={vi.fn()}
             limit={limit}
             onLimitChange={setLimit}
             autoRefresh={live}
             onAutoRefreshChange={setLive}
-            search={search}
-            onSearchChange={setSearch}
             onSelectionChange={(m, a) => {
               setMode(m);
               setAddresses(a);
@@ -281,16 +275,12 @@ test('LastSeenOverlay selectors and selection survive remount', () => {
   }
 
   render(<TestWrapper />);
-
-  // Locate the input for lastseen using the sidebar
-  const sidebar = screen.getByText('Group Addresses').closest('div')?.parentElement;
-  const searchInput = sidebar?.querySelector('input[placeholder="Filter…"]');
-  expect(searchInput).toBeTruthy();
-  fireEvent.change(searchInput!, { target: { value: 'search-term' } });
+  expect(screen.getByText('Last Seen Values')).toBeInTheDocument();
 
   // Toggle autoRefresh
   const liveButton = screen.getByTitle('Frozen — click to go live');
   fireEvent.click(liveButton);
+  expect(screen.getByTitle(/^Live: telegrams appear as they arrive/)).toBeInTheDocument();
 
   // Unmount
   fireEvent.click(screen.getByText('Toggle LastSeen'));
@@ -298,8 +288,6 @@ test('LastSeenOverlay selectors and selection survive remount', () => {
 
   // Remount
   fireEvent.click(screen.getByText('Toggle LastSeen'));
-  const remountedSidebar = screen.getByText('Group Addresses').closest('div')?.parentElement;
-  const remountedSearchInput = remountedSidebar?.querySelector('input[placeholder="Filter…"]');
-  expect(remountedSearchInput).toHaveValue('search-term');
+  expect(screen.getByText('Last Seen Values')).toBeInTheDocument();
   expect(screen.getByTitle(/^Live: telegrams appear as they arrive/)).toBeInTheDocument();
 });

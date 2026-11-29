@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  FolderInput, Upload, Download, AlertTriangle, Loader2, CheckCircle2,
+  FolderInput, Upload, AlertTriangle, Loader2, CheckCircle2,
   XCircle, Ban, FileArchive,
 } from 'lucide-react';
 import { apiUrl } from '../utils/basePath';
 import { defaultCsvDelimiter } from '../utils/telegramCsv';
+import { ExportIcon } from './ExportIcon';
 
 // Mirrors ImportJob.to_dict() in backend/telegram_import.py plus the read_only flag.
 interface ImportStatus {
@@ -308,11 +309,11 @@ export function ImportExportView() {
 
           {/* ── Export card ── */}
           <div style={cardStyle}>
-            <div style={labelStyle}><Download size={16} /> Export</div>
+            <div style={labelStyle}><ExportIcon size={16} /> Export</div>
             <p style={{ color: 'var(--text-dim)', fontSize: '0.85rem', margin: 0, lineHeight: 1.5 }}>
               Download stored telegrams as an ETS6-compatible <code>CommunicationLog</code> or as CSV
               for spreadsheets. Leave filters blank to export everything. To export exactly what the
-              telegram list shows, use <strong>CSV</strong> in its info bar.
+              telegram list shows, use <strong>Export</strong> in its header.
             </p>
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
@@ -362,7 +363,7 @@ export function ImportExportView() {
                 cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem',
               }}
             >
-              <Download size={17} /> {exportFormat === 'csv' ? 'Download CSV' : 'Download ETS6 XML'}
+              <ExportIcon size={17} /> {exportFormat === 'csv' ? 'Download CSV' : 'Download ETS6 XML'}
             </button>
           </div>
 

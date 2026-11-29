@@ -1,6 +1,12 @@
 import type { Telegram } from '../hooks/useWebSocket';
-import { effectiveDeltaContext, type ActiveFilters } from '../types/filters';
+import {
+  effectiveDeltaContext,
+  hasActiveFilters,
+  typesForHistoryApi,
+  type ActiveFilters,
+} from '../types/filters';
 import { apiUrl } from './basePath';
+import { anchorKey } from './anchorKey';
 
 export interface HistoryMetadata {
   total_count: number;
@@ -18,7 +24,9 @@ export function applyFilterParams(url: string, filters?: ActiveFilters): string 
   const params: string[] = [];
   if (filters.sources.length > 0) params.push(`source_address=${encodeURIComponent(filters.sources.join(','))}`);
   if (filters.targets.length > 0) params.push(`target_address=${encodeURIComponent(filters.targets.join(','))}`);
-  if (filters.types.length > 0) params.push(`telegram_type=${encodeURIComponent(filters.types.join(','))}`);
+  const apiTypes = typesForHistoryApi(filters.types);
+  if (apiTypes.length > 0) params.push(`telegram_type=${encodeURIComponent(apiTypes.join(','))}`);
+  if (filters.directions.length > 0) params.push(`direction=${encodeURIComponent(filters.directions.join(','))}`);
   if (filters.dpts.length > 0) params.push(`dpt_main=${encodeURIComponent(filters.dpts.join(','))}`);
   const { before, after } = effectiveDeltaContext(filters);
   if (before > 0) params.push(`delta_before_ms=${before}`);
@@ -70,19 +78,48 @@ export function rangeToMs(range: LoadedRange, nowMs = Date.now()): { startMs: nu
 
 /**
  * Fetches history telegrams for a range with server-side filters applied.
- * All active filters combine with AND (#275), so a single query suffices.
+ * One set → a single AND query. Several applied sets → one AND query each,
+ * results merged/deduped (OR across sets).
  */
 export async function loadHistoryTelegrams(
   range: LoadedRange,
   limit: number,
-  filters?: ActiveFilters,
+  filters?: ActiveFilters | ActiveFilters[],
 ): Promise<{ telegrams: Telegram[]; metadata: HistoryMetadata }> {
-  const baseUrl = buildHistoryUrl(range, limit);
-  const res = await fetch(applyFilterParams(baseUrl, filters));
-  if (!res.ok) throw new Error(`Server error: ${res.status}`);
-  const data = await res.json();
+  const sets = (Array.isArray(filters) ? filters : filters ? [filters] : [])
+    .filter(hasActiveFilters);
+  if (sets.length <= 1) {
+    const baseUrl = buildHistoryUrl(range, limit);
+    const res = await fetch(applyFilterParams(baseUrl, sets[0]));
+    if (!res.ok) throw new Error(`Server error: ${res.status}`);
+    const data = await res.json();
+    return {
+      telegrams: data.telegrams || [],
+      metadata: data.metadata || { total_count: 0, limit_reached: false },
+    };
+  }
+
+  const results = await Promise.all(sets.map(async f => {
+    const baseUrl = buildHistoryUrl(range, limit);
+    const res = await fetch(applyFilterParams(baseUrl, f));
+    if (!res.ok) throw new Error(`Server error: ${res.status}`);
+    return res.json() as Promise<{ telegrams?: Telegram[]; metadata?: HistoryMetadata }>;
+  }));
+
+  const byKey = new Map<string, Telegram>();
+  for (const data of results) {
+    for (const t of data.telegrams || []) {
+      const key = anchorKey(t);
+      if (!byKey.has(key)) byKey.set(key, t);
+    }
+  }
+  const telegrams = [...byKey.values()]
+    .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
+    .slice(0, limit);
+  const total_count = results.reduce((n, d) => n + (d.metadata?.total_count ?? 0), 0);
+  const limit_reached = results.some(d => d.metadata?.limit_reached) || byKey.size > limit;
   return {
-    telegrams: data.telegrams || [],
-    metadata: data.metadata || { total_count: 0, limit_reached: false },
+    telegrams,
+    metadata: { total_count, limit_reached },
   };
 }

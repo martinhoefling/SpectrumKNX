@@ -1,4 +1,4 @@
-import { DEFAULT_FILTERS, DIRECTIONS, type ActiveFilters } from '../types/filters';
+import { DEFAULT_FILTERS, DIRECTIONS, sanitizeDisabledCategories, type ActiveFilters } from '../types/filters';
 import type { LoadedRange } from './historyLoad';
 import { getBasePath } from './basePath';
 
@@ -64,9 +64,18 @@ export function parseViewUrl(search: string): VizViewState | null {
     dpts: list(p.get('dpt')).filter(d => /^\d+(\.\d+)?$/.test(d)),
     deltaBeforeMs: Math.max(0, Number(p.get('before')) || 0),
     deltaAfterMs: Math.max(0, Number(p.get('after')) || 0),
-    deltaContextEnabled: p.get('delta_off') !== '1',
+    // Legacy links without qf_* used before/after as the applied window.
+    qfDeltaBeforeMs: Math.max(0, Number(p.has('qf_before') ? p.get('qf_before') : p.get('before')) || 0),
+    qfDeltaAfterMs: Math.max(0, Number(p.has('qf_after') ? p.get('qf_after') : p.get('after')) || 0),
+    // delta_off historically meant "applied window off"; keep that for QF.
+    // New delta_max_off is the sidepanel category Power only.
+    qfDeltaContextEnabled: p.get('delta_off') !== '1',
+    deltaContextEnabled: p.get('delta_max_off') !== '1',
     sourceTargetRelation: p.get('rel_st') === 'OR' ? 'OR' : 'AND',
+    disabledCategories: sanitizeDisabledCategories(list(p.get('cat_off'))),
   };
+  filters.qfDeltaBeforeMs = Math.min(filters.qfDeltaBeforeMs, filters.deltaBeforeMs);
+  filters.qfDeltaAfterMs = Math.min(filters.qfDeltaAfterMs, filters.deltaAfterMs);
 
   const limit = Number(p.get('limit'));
   const refresh = Number(p.get('refresh'));
@@ -100,9 +109,23 @@ export function buildViewUrl(state: {
   if (f.types.length > 0) p.set('type', f.types.join(','));
   if (f.directions.length > 0) p.set('dir', f.directions.join(','));
   if (f.dpts.length > 0) p.set('dpt', f.dpts.join(','));
-  if (f.deltaBeforeMs > 0) p.set('before', String(f.deltaBeforeMs));
-  if (f.deltaAfterMs > 0) p.set('after', String(f.deltaAfterMs));
-  if (!f.deltaContextEnabled) p.set('delta_off', '1');
+  if (f.disabledCategories.length > 0) p.set('cat_off', f.disabledCategories.join(','));
+  // Sidepanel max + QF window. When a max is set, always write qf_* (even 0)
+  // so round-trips don't treat a missing qf_* as "legacy = copy max".
+  if (f.deltaBeforeMs > 0) {
+    p.set('before', String(f.deltaBeforeMs));
+    p.set('qf_before', String(f.qfDeltaBeforeMs));
+  } else if (f.qfDeltaBeforeMs > 0) {
+    p.set('qf_before', String(f.qfDeltaBeforeMs));
+  }
+  if (f.deltaAfterMs > 0) {
+    p.set('after', String(f.deltaAfterMs));
+    p.set('qf_after', String(f.qfDeltaAfterMs));
+  } else if (f.qfDeltaAfterMs > 0) {
+    p.set('qf_after', String(f.qfDeltaAfterMs));
+  }
+  if (!f.qfDeltaContextEnabled) p.set('delta_off', '1');
+  if (!f.deltaContextEnabled) p.set('delta_max_off', '1');
   // `rel_st` is no longer written — all filters combine with AND (#275). Old links
   // carrying rel_st=OR are still parsed above and load (harmlessly) as AND.
   if (state.range.kind === 'relative') {

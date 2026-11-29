@@ -1,10 +1,17 @@
 import { render, fireEvent, createEvent, screen, act } from '@testing-library/react';
 import { expect, test, vi, beforeAll } from 'vitest';
-import { TelegramTable, type SortConfig } from './TelegramTable';
+import { useState, type ReactElement } from 'react';
+import { TelegramTable, LIST_SB_THUMB_MIN_PX, type SortConfig } from './TelegramTable';
+import { GaReadPhaseProvider } from './GaReadPhase';
 import { makeTelegram } from '../test/telegramFactory';
 import type { Telegram } from '../hooks/useWebSocket';
-import { DEFAULT_FILTERS } from '../types/filters';
+import { DEFAULT_FILTERS, type ActiveFilters } from '../types/filters';
 import { anchorKey } from '../utils/anchorKey';
+
+/** Phase index for table tests (replace mode, same rows as paint/jump source). */
+const withReadPhase = (table: ReactElement, rows: Telegram[]) => (
+  <GaReadPhaseProvider mode="replace" rows={rows}>{table}</GaReadPhaseProvider>
+);
 
 // jsdom has no layout: give the virtualizer a viewport and rows a rect so it
 // renders items and the anchor logic finds rows. `scrollBlockSize` is the
@@ -111,9 +118,10 @@ const pauseBacklogFor = (published: Telegram[], pausedN: number) =>
   withPauseBacklog(makePausedAfter(pausedN, newestOffsetFrom(published)));
 
 const renderTable = (telegrams: Telegram[]) =>
-  render(
+  render(withReadPhase(
     <TelegramTable
       telegrams={telegrams}
+      readPhaseTelegrams={telegrams}
       visibleColumns={visibleColumns}
       sortConfig={sortConfig}
       onSort={vi.fn()}
@@ -121,12 +129,29 @@ const renderTable = (telegrams: Telegram[]) =>
       onQuickFilter={vi.fn()}
       onQuickVisualize={vi.fn()}
     />,
-  );
+    telegrams,
+  ));
+
+/** Let `n` animation frames pass: feed steps and the payout of clamped travel run on them. */
+const frames = (n = 2) => act(async () => {
+  for (let i = 0; i < n; i++) await new Promise<void>(r => requestAnimationFrame(() => r()));
+});
+
+/**
+ * What the browser does for a scroll gesture: move scrollTop within the scroll
+ * range and report it. jsdom neither scrolls for a wheel event nor clamps.
+ */
+const nativeScroll = (port: HTMLElement, deltaY: number) => {
+  const max = Math.max(0, port.scrollHeight - port.clientHeight);
+  port.scrollTop = Math.min(max, Math.max(0, port.scrollTop + deltaY));
+  fireEvent.scroll(port);
+};
 
 const stripesByKey = (container: HTMLElement): Map<string, string> => {
   const map = new Map<string, string>();
   for (const row of container.querySelectorAll<HTMLElement>('.log-row')) {
-    map.set(row.getAttribute('data-akey')!, row.style.background);
+    const cells = row.querySelector<HTMLElement>('[data-row-cells]');
+    map.set(row.getAttribute('data-akey')!, (cells ?? row).style.background);
   }
   return map;
 };
@@ -141,21 +166,24 @@ test('a READ row turns success green once a later Response arrives for its GA', 
   });
   const { container, rerender } = renderTable([read]);
   expect(container.querySelector('.tt-type-read')).toBeInTheDocument();
+  expect(container.querySelector('.tt-type-read')?.textContent).toBe('Read\u00a0-');
   expect(container.querySelector('.tt-type-read-answered')).not.toBeInTheDocument();
 
-  rerender(
+  const withResponse = [
+    makeTelegram({
+      timestamp: '2026-01-01T10:00:01.000Z',
+      simplified_type: 'Response',
+      telegram_type: 'GroupValueResponse',
+      target_address: '1/2/3',
+      raw_hex: '0x01',
+      value_formatted: 'On',
+    }),
+    read,
+  ];
+  rerender(withReadPhase(
     <TelegramTable
-      telegrams={[
-        makeTelegram({
-          timestamp: '2026-01-01T10:00:01.000Z',
-          simplified_type: 'Response',
-          telegram_type: 'GroupValueResponse',
-          target_address: '1/2/3',
-          raw_hex: '0x01',
-          value_formatted: 'On',
-        }),
-        read,
-      ]}
+      telegrams={withResponse}
+      readPhaseTelegrams={withResponse}
       visibleColumns={visibleColumns}
       sortConfig={sortConfig}
       onSort={vi.fn()}
@@ -163,10 +191,11 @@ test('a READ row turns success green once a later Response arrives for its GA', 
       onQuickFilter={vi.fn()}
       onQuickVisualize={vi.fn()}
     />,
-  );
+    withResponse,
+  ));
   const answered = container.querySelector('.tt-type-read-answered');
   expect(answered).toBeTruthy();
-  expect(answered?.textContent).toBe('Read');
+  expect(answered?.textContent).toBe('Read\u00a0+1');
   expect(container.querySelector('.tt-type-response')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Go to response' })).toBeInTheDocument();
 });
@@ -191,10 +220,11 @@ test('a visible READ follows a response that is only in the read-phase source', 
   expect(container.querySelector('.tt-type-read-answered')).not.toBeInTheDocument();
 
   const onGotoTelegram = vi.fn();
-  rerender(
+  const phaseRows = [response, read];
+  rerender(withReadPhase(
     <TelegramTable
       telegrams={[read]}
-      readPhaseTelegrams={[response, read]}
+      readPhaseTelegrams={phaseRows}
       visibleColumns={visibleColumns}
       sortConfig={sortConfig}
       onSort={vi.fn()}
@@ -203,19 +233,18 @@ test('a visible READ follows a response that is only in the read-phase source', 
       onQuickVisualize={vi.fn()}
       onGotoTelegram={onGotoTelegram}
     />,
-  );
-  // Primarily time-sorted: a Response that is not in the viewport does not
-  // paint the Read answered, but the goto to that Response stays.
-  expect(container.querySelector('.tt-type-read-answered')).not.toBeInTheDocument();
-  expect(container.querySelector('.tt-type-read')).toBeInTheDocument();
+    phaseRows,
+  ));
+  // Response may be only in readPhaseTelegrams; paint and jump still follow the index.
+  expect(container.querySelector('.tt-type-read-answered')).toBeInTheDocument();
   expect(container.querySelector('.tt-type-response')).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Go to response' }));
   expect(onGotoTelegram).toHaveBeenCalledWith(response);
 
-  rerender(
+  rerender(withReadPhase(
     <TelegramTable
       telegrams={[read]}
-      readPhaseTelegrams={[response, read]}
+      readPhaseTelegrams={phaseRows}
       visibleColumns={visibleColumns}
       sortConfig={[{ key: 'target_address', direction: 'asc' }]}
       onSort={vi.fn()}
@@ -224,11 +253,12 @@ test('a visible READ follows a response that is only in the read-phase source', 
       onQuickVisualize={vi.fn()}
       onGotoTelegram={onGotoTelegram}
     />,
-  );
-  expect(container.querySelector('.tt-type-read-answered')?.textContent).toBe('Read');
+    phaseRows,
+  ));
+  expect(container.querySelector('.tt-type-read-answered')?.textContent).toBe('Read\u00a0+1');
   expect(screen.getByRole('button', { name: 'Go to response' })).toBeInTheDocument();
 
-  rerender(
+  rerender(withReadPhase(
     <TelegramTable
       telegrams={[read]}
       readPhaseTelegrams={[read]}
@@ -239,13 +269,14 @@ test('a visible READ follows a response that is only in the read-phase source', 
       onQuickFilter={vi.fn()}
       onQuickVisualize={vi.fn()}
     />,
-  );
+    [read],
+  ));
   expect(container.querySelector('.tt-type-read-answered')).not.toBeInTheDocument();
   expect(container.querySelector('.tt-type-read')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Go to response' })).not.toBeInTheDocument();
 });
 
-test('a time-sorted Read turns green from the newest visible timestamp', () => {
+test('a Read turns green from the index for every sort, including when the Response is off screen', () => {
   const read = makeTelegram({
     timestamp: '2026-01-01T10:00:00.000Z',
     simplified_type: 'Read',
@@ -277,9 +308,10 @@ test('a time-sorted Read turns green from the newest visible timestamp', () => {
   scrollBlockSize = 80;
   const show = (telegrams: Telegram[]) => {
     const onGotoTelegram = vi.fn();
-    const view = render(
+    const view = render(withReadPhase(
       <TelegramTable
         telegrams={telegrams}
+        readPhaseTelegrams={telegrams}
         visibleColumns={visibleColumns}
         sortConfig={sortConfig}
         onSort={vi.fn()}
@@ -288,25 +320,24 @@ test('a time-sorted Read turns green from the newest visible timestamp', () => {
         onQuickVisualize={vi.fn()}
         onGotoTelegram={onGotoTelegram}
       />,
-    );
+      telegrams,
+    ));
     return { ...view, onGotoTelegram };
   };
   try {
-    // Response is the newest visible telegram. The Read is below the fold.
     const equal = show([response, read]);
     expect(equal.container.querySelector('.tt-type-read-answered')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Go to response' }));
     expect(equal.onGotoTelegram).toHaveBeenCalledWith(response);
     equal.unmount();
 
-    // Response is older than the newest visible row and is not itself on screen.
     const below = show([newer, response, read]);
     expect(below.container.querySelector('.tt-type-read-answered')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Go to response' }));
     expect(below.onGotoTelegram).toHaveBeenCalledWith(response);
     below.unmount();
 
-    // Response is scrolled out above: newest visible is an older Write.
+    // Response scrolled out above still paints green (index, not viewport rule).
     const aboveResponse = makeTelegram({
       ...response,
       timestamp: '2026-01-01T10:00:05.000Z',
@@ -316,8 +347,7 @@ test('a time-sorted Read turns green from the newest visible timestamp', () => {
     const port = above.container.querySelector('.custom-scrollbar') as HTMLElement;
     port.scrollTop = 128;
     fireEvent.scroll(port);
-    expect(above.container.querySelector('.tt-type-read-answered')).not.toBeInTheDocument();
-    expect(above.container.querySelector('.tt-type-read')).toBeInTheDocument();
+    expect(above.container.querySelector('.tt-type-read-answered')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Go to response' }));
     expect(above.onGotoTelegram).toHaveBeenCalledWith(aboveResponse);
     above.unmount();
@@ -332,9 +362,11 @@ test('zebra stripes stay with their telegram when new ones are prepended (#266)'
   expect(before.size).toBeGreaterThan(2);
 
   // One new telegram arrives at the live edge (top, newest-first).
-  rerender(
+  const next = makeList(7, 6);
+  rerender(withReadPhase(
     <TelegramTable
-      telegrams={makeList(7, 6)}
+      telegrams={next}
+      readPhaseTelegrams={next}
       visibleColumns={visibleColumns}
       sortConfig={sortConfig}
       onSort={vi.fn()}
@@ -342,18 +374,98 @@ test('zebra stripes stay with their telegram when new ones are prepended (#266)'
       onQuickFilter={vi.fn()}
       onQuickVisualize={vi.fn()}
     />,
-  );
+    next,
+  ));
 
   const after = stripesByKey(container);
   for (const [key, background] of before) {
     expect(after.get(key), `stripe of row ${key} must not change`).toBe(background);
   }
 
-  // Adjacent rows still alternate.
-  const rows = [...container.querySelectorAll<HTMLElement>('.log-row')];
-  for (let i = 1; i < rows.length; i++) {
-    expect(rows[i].style.background).not.toBe(rows[i - 1].style.background);
+  // Adjacent rows still alternate (wash lives on the cells strip, not the rail).
+  const washes = [...container.querySelectorAll<HTMLElement>('[data-row-cells]')].map(
+    el => el.style.background,
+  );
+  for (let i = 1; i < washes.length; i++) {
+    expect(washes[i]).not.toBe(washes[i - 1]);
   }
+});
+
+test('zebra of non-context rows stays put when context rows are shown or hidden', () => {
+  const rows = makeList(5, 4);
+  const primary = [rows[0], rows[2], rows[4]];
+  const withCtx = rows;
+  const ctxKeys = new Set([anchorKey(rows[1]), anchorKey(rows[3])]);
+
+  const view = (list: Telegram[], contextKeys?: Set<string>) => withReadPhase(
+    <TelegramTable
+      telegrams={list}
+      readPhaseTelegrams={list}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={{ ...DEFAULT_FILTERS, types: ['Write'], deltaContextEnabled: true, deltaBeforeMs: 500, deltaAfterMs: 500 }}
+      onQuickFilter={vi.fn()}
+      onQuickVisualize={vi.fn()}
+      contextKeys={contextKeys}
+    />,
+    list,
+  );
+
+  const { container, rerender } = render(view(primary));
+  const before = stripesByKey(container);
+  expect(before.size).toBe(3);
+
+  rerender(view(withCtx, ctxKeys));
+  const mid = stripesByKey(container);
+  for (const [key, background] of before) {
+    expect(mid.get(key), `stripe of ${key} after context show`).toBe(background);
+  }
+
+  rerender(view(primary));
+  const after = stripesByKey(container);
+  for (const [key, background] of before) {
+    expect(after.get(key), `stripe of ${key} after context hide`).toBe(background);
+  }
+});
+
+test('zebra of visible SP primaries still alternates when a primary is temporarily hidden', () => {
+  const rows = makeList(5, 4);
+  const allPrimary = [rows[0], rows[1], rows[2]];
+  const withoutMiddle = [rows[0], rows[2]];
+
+  const view = (list: Telegram[]) => withReadPhase(
+    <TelegramTable
+      telegrams={list}
+      readPhaseTelegrams={list}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={DEFAULT_FILTERS}
+      onQuickFilter={vi.fn()}
+      onQuickVisualize={vi.fn()}
+    />,
+    list,
+  );
+
+  const { container, rerender } = render(view(allPrimary));
+  const before = stripesByKey(container);
+  const midKey = anchorKey(rows[1]);
+  const midStripe = before.get(midKey);
+  expect(midStripe).toBeTruthy();
+
+  rerender(view(withoutMiddle));
+  const midWashes = [...container.querySelectorAll<HTMLElement>('[data-row-cells]')].map(
+    el => el.style.background,
+  );
+  expect(midWashes).toHaveLength(2);
+  expect(midWashes[0]).not.toBe(midWashes[1]);
+
+  rerender(view(allPrimary));
+  const after = stripesByKey(container);
+  expect(after.get(midKey), 'SP primary stripe after temporary hide').toBe(midStripe);
+  expect(after.get(anchorKey(rows[0]))).toBe(before.get(anchorKey(rows[0])));
+  expect(after.get(anchorKey(rows[2]))).toBe(before.get(anchorKey(rows[2])));
 });
 
 test('clicking a row pauses live-following (#266)', () => {
@@ -484,7 +596,7 @@ test('follow re-enables only after leaving the live edge and returning to it', a
   }
 });
 
-test('while paused at the live edge, wheel toward newer flushes and scrolls into the merged buffer', () => {
+test('while paused at the live edge, wheel toward newer flushes and scrolls into the merged buffer', async () => {
   const ROW = 85;
   scrollBlockSize = ROW * 2;
   const onListFollowChange = vi.fn();
@@ -516,22 +628,24 @@ test('while paused at the live edge, wheel toward newer flushes and scrolls into
     onPauseFlush.mockClear();
     onListFollowChange.mockClear();
 
-    // Newest-on-top: negative deltaY flushes; follow waits until the delta lands
-    // on the live edge of the merged list.
+    // Newest-on-top: negative deltaY flushes; follow waits until the viewport
+    // lands on the live edge of the merged list.
     const deltaY = -40;
     fireEvent.wheel(port, { deltaY });
     expect(onPauseFlush).toHaveBeenCalledTimes(1);
     expect(onListFollowChange).not.toHaveBeenCalledWith(true);
 
-    // Intermediate unpause (cache often flips isPaused before publish). Keep
-    // pending delta. Simulate pin compensation, then publish the backlog —
-    // scroll must continue toward newer by deltaY, not snap to the live edge.
+    // Intermediate unpause before the publish: nothing moves yet.
     rerender(props(frozen, false, false, 0));
-    const pinned = ROW * 5;
-    port.scrollTop = pinned;
+    expect(port.scrollTop).toBe(0);
+    // Publish: the viewport is shifted by the five prepended rows — no snap to
+    // the live edge. The scroll range had no room for the wheel (scrollTop was
+    // 0), so its 40px are paid out into the merged rows over the next frames.
     rerender(props(flushed, false, false, 0));
-    expect(port.scrollTop).toBe(pinned + deltaY);
-    expect(port.scrollTop).toBeGreaterThan(0);
+    expect(port.scrollTop).toBeGreaterThan(ROW * 5 + deltaY);
+    expect(port.scrollTop).toBeLessThan(ROW * 5);
+    await frames(20);
+    expect(port.scrollTop).toBeCloseTo(ROW * 5 + deltaY, 0);
     expect(onListFollowChange).not.toHaveBeenCalledWith(true);
 
     // Wheel toward history must not flush again.
@@ -729,20 +843,19 @@ test('while paused, scroll against fill axis never flushes; along-fill wheel flu
     onListFollowChange.mockClear();
 
     // Along fill (toward live edge / newer): wheel flushes; flush path must not
-    // itself claim follow (seamless pin + delta instead of edge snap).
+    // itself claim follow (viewport held by the inserted height, no edge snap).
     const deltaY = -40;
     fireEvent.wheel(port, { deltaY });
     expect(onPauseFlush).toHaveBeenCalledTimes(1);
     expect(onListFollowChange).not.toHaveBeenCalledWith(true);
 
-    // Intermediate unpause, simulate pin compensation, then publish — must not
-    // scrollToEdge; gesture delta continues into the merged backlog.
+    // Intermediate unpause, then publish — must not scrollToEdge: the viewport
+    // moves by the four prepended rows, and the wheel's 40px (clamped at
+    // scrollTop 0) continue into the merged backlog.
     rerender(table(frozen, false, false, 0));
-    const pinned = ROW * 4;
-    port.scrollTop = pinned;
     rerender(table(flushed, false, false, 0));
-    expect(port.scrollTop).toBe(pinned + deltaY);
-    expect(port.scrollTop).toBeGreaterThan(0);
+    await frames(20);
+    expect(port.scrollTop).toBeCloseTo(ROW * 4 + deltaY, 0);
   } finally {
     scrollBlockSize = 800;
   }
@@ -1382,12 +1495,13 @@ test('pause-buffer flush keeps the newer-telegrams pill visible across the flush
     fireEvent.scroll(port);
     expect(screen.getByRole('button', { name: '4 newer telegrams' })).toBeInTheDocument();
 
-    // Intermediate flush frame: isPaused false, pausedCount cleared, rows not
-    // published yet — newerCount is 0 at the frozen edge; pill must stay.
-    rerender(props(frozen, false, 0));
-    expect(screen.getByRole('button', { name: /newer telegram/ })).toBeInTheDocument();
+    // Intermediate flush frame: the pause mode has flipped, the cache has not
+    // published yet (it hands over rows and count together) — pill must stay.
+    rerender(props(frozen, false, 4));
+    expect(screen.getByRole('button', { name: '4 newer telegrams' })).toBeInTheDocument();
 
-    // Published backlog while still scrolled off the new live edge — pill stays.
+    // Published backlog while still scrolled off the new live edge — pill
+    // stays, now counting the merged rows above the viewport.
     port.scrollTop = ROW * 3;
     fireEvent.scroll(port);
     rerender(props(flushed, false, 0));
@@ -1464,13 +1578,36 @@ test('pause-buffer flush keeps the scroll position when not at the live edge', (
     port.scrollTop = ROW * 3;
     fireEvent.scroll(port);
     const before = port.scrollTop;
+    // Four rows go in above the viewport: what is on screen stays put, so
+    // scrollTop grows by exactly their height.
     rerender(props(flushed, false));
-    expect(port.scrollTop).toBe(before);
-    expect(port.scrollTop).toBeGreaterThan(0);
+    expect(port.scrollTop).toBe(before + ROW * 4);
     expect(screen.getByRole('button', { name: /newer telegram/ })).toBeInTheDocument();
   } finally {
     scrollBlockSize = 800;
   }
+});
+
+test('column sheet keeps a minimum width for horizontal scrolling', () => {
+  render(
+    <TelegramTable
+      telegrams={makeList(1, 1)}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={DEFAULT_FILTERS}
+      onQuickFilter={vi.fn()}
+      onQuickVisualize={vi.fn()}
+    />,
+  );
+  const header = document.querySelector('[data-tt-col-header] [data-tt-h-wide]') as HTMLElement;
+  const body = document.querySelector('[data-telegram-scroll] [data-tt-h-wide]') as HTMLElement;
+  expect(header.style.minWidth).toMatch(/calc\((?:1\.25rem \+ \d+px|\d+px \+ 1\.25rem)\)/);
+  expect(body.style.minWidth).toMatch(/calc\((?:1\.25rem \+ \d+px|\d+px \+ 1\.25rem)\)/);
+  const px = (value: string) => Number(value.match(/(\d+)px/)?.[1]);
+  const headerPx = px(header.style.minWidth);
+  const bodyPx = px(body.style.minWidth);
+  expect(headerPx).toBe(bodyPx + 8);
 });
 
 test('multi-level sort (#311): plain click replaces, ctrl-click adds a level', () => {
@@ -1487,7 +1624,7 @@ test('multi-level sort (#311): plain click replaces, ctrl-click adds a level', (
     />,
   );
 
-  const sourceHeader = screen.getByText('SOURCE').closest('button')!;
+  const sourceHeader = screen.getByText('Source').closest('button')!;
   fireEvent.click(sourceHeader);
   expect(onSort).toHaveBeenLastCalledWith('source_address', { additive: false });
 
@@ -1512,8 +1649,8 @@ test('multi-level sort (#311): a numbered badge marks each explicit level beyond
     />,
   );
 
-  const sourceHeader = screen.getByText('SOURCE').closest('button')!;
-  const targetHeader = screen.getByText('TARGET').closest('button')!;
+  const sourceHeader = screen.getByText('Source').closest('button')!;
+  const targetHeader = screen.getByText('Target').closest('button')!;
   expect(sourceHeader).toHaveTextContent('1');
   expect(targetHeader).toHaveTextContent('2');
 });
@@ -1571,7 +1708,7 @@ test('delta-sort exclusive mode (#311): activates on click, pauses live-follow, 
   expect(screen.queryByText(/new telegram/)).not.toBeInTheDocument();
 
   // Clicking a real column header exits delta-sort and restores live-follow.
-  fireEvent.click(screen.getByText('SOURCE').closest('button')!);
+  fireEvent.click(screen.getByText('Source').closest('button')!);
   expect(onListFollowChange).toHaveBeenLastCalledWith(true);
 });
 
@@ -1591,8 +1728,8 @@ test('quick info bar (#311): toggled via the header button and summarizes the vi
   expect(screen.queryByText(/4 telegrams/)).not.toBeInTheDocument();
   fireEvent.click(screen.getByTitle('Show info bar'));
   expect(screen.getByText(/4 telegrams/)).toBeInTheDocument();
-  expect(screen.getByText(/Oldest:/)).toBeInTheDocument();
-  expect(screen.getByText(/Newest:/)).toBeInTheDocument();
+  expect(screen.getByText(/Min Δt:/)).toBeInTheDocument();
+  expect(screen.queryByText(/Oldest:/)).not.toBeInTheDocument();
 });
 
 test('quick info bar shows the busiest second as a max rate (#441)', () => {
@@ -1618,6 +1755,90 @@ test('quick info bar shows the busiest second as a max rate (#441)', () => {
   expect(screen.getByText('Max rate: 3/s')).toBeInTheDocument();
 });
 
+test('context ± click keeps the row pinned through a flag-only render before reshape', () => {
+  scrollBlockSize = 800;
+  const ROW = 85;
+  const filters = {
+    ...DEFAULT_FILTERS,
+    types: ['Write'],
+    deltaContextEnabled: true,
+    deltaBeforeMs: 500,
+    deltaAfterMs: 500,
+  };
+  const all = makeList(20, 19);
+  const anchor = all[5];
+  // Rows above the anchor that disappear when after-context is cleared at the live edge
+  // are covered by the pack test; here the list grows below the anchor (after side).
+  const withoutAfter = all.slice(0, 6); // anchor at end
+  const withAfter = all.slice(0, 8); // two context rows after the anchor
+
+  const table = (rows: Telegram[]) => (
+    <TelegramTable
+      telegrams={rows}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={filters}
+      onQuickFilter={vi.fn()}
+      onQuickVisualize={vi.fn()}
+      listFollow={false}
+      onListFollowChange={vi.fn()}
+      contextForAllMatches={false}
+      flaggedBeforeKeys={[anchorKey(anchor)]}
+      flaggedAfterKeys={[anchorKey(anchor)]}
+    />
+  );
+  try {
+    const { container, rerender } = render(table(withoutAfter));
+    const port = container.querySelector('.custom-scrollbar') as HTMLElement;
+    port.scrollTop = LIVE_EDGE_TOP + ROW;
+    fireEvent.scroll(port);
+
+    const rowEl = () => port.querySelector(`[data-akey="${CSS.escape(anchorKey(anchor))}"]`) as HTMLElement;
+    expect(rowEl()).toBeTruthy();
+    const topBefore = rowEl().getBoundingClientRect().top;
+
+    fireEvent.click(rowEl().querySelector('button[data-context-side="after"]') as HTMLElement);
+    // Same telegrams (flag-only): row must not jump; pin stays armed.
+    rerender(table(withoutAfter));
+    expect(rowEl().getBoundingClientRect().top).toBeCloseTo(topBefore, 0);
+
+    // Parent publishes after-context: compensateInsert keeps the row fixed.
+    rerender(table(withAfter));
+    expect(rowEl().getBoundingClientRect().top).toBeCloseTo(topBefore, 0);
+  } finally {
+    scrollBlockSize = 800;
+  }
+});
+
+test('open Quick Filter with context-power off hides side-panel context controls', () => {
+  const { container } = render(
+    <TelegramTable
+      telegrams={makeList(3, 2)}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={{
+        ...DEFAULT_FILTERS,
+        types: ['Write'],
+        deltaContextEnabled: true,
+        deltaBeforeMs: 500,
+        deltaAfterMs: 500,
+        qfDeltaContextEnabled: false,
+        qfDeltaBeforeMs: 200,
+        qfDeltaAfterMs: 200,
+      }}
+      quickFilterOpen
+      quickFilterEnabled
+      quickPatterns={{ target: { top: '1/2/*', bottom: '' } }}
+      onQuickFilter={vi.fn()}
+      onQuickVisualize={vi.fn()}
+    />,
+  );
+  expect(container.querySelector('button[data-context-side]')).toBeNull();
+  expect(screen.queryByLabelText(/Time-Delta-Context before:/)).toBeNull();
+});
+
 test('context rows (#343): marked with a distinct class/tooltip and counted in the info bar', () => {
   const rows = makeList(3, 2);
   const contextKeys = new Set([anchorKey(rows[1])]); // the middle row is context-only
@@ -1628,7 +1849,8 @@ test('context rows (#343): marked with a distinct class/tooltip and counted in t
       visibleColumns={visibleColumns}
       sortConfig={sortConfig}
       onSort={vi.fn()}
-      activeFilters={DEFAULT_FILTERS}
+      // A side-panel Δt window is in effect, so rows carry − / + controls.
+      activeFilters={{ ...DEFAULT_FILTERS, types: ['Write'], deltaContextEnabled: true, deltaBeforeMs: 500, deltaAfterMs: 500 }}
       onQuickFilter={vi.fn()}
       onQuickVisualize={vi.fn()}
       contextKeys={contextKeys}
@@ -1637,9 +1859,16 @@ test('context rows (#343): marked with a distinct class/tooltip and counted in t
 
   const logRows = [...container.querySelectorAll('.log-row')];
   expect(logRows.filter(r => r.classList.contains('context'))).toHaveLength(1);
-  expect(logRows.find(r => r.classList.contains('context'))).toHaveAttribute(
+  const contextRow = logRows.find(r => r.classList.contains('context'))!;
+  expect(contextRow).toHaveAttribute(
     'title', 'Unfiltered Time-Delta-Context — this telegram did not match the active filters'
   );
+  // Side-panel window → the context wash is the quieter mix.
+  expect((contextRow.querySelector('[data-row-cells]') as HTMLElement).style.background)
+    .toContain('6%');
+  // Context-only rows must not offer a per-row context control (− / +).
+  expect(contextRow.querySelector('button[title*="around this message"]')).toBeNull();
+  expect(logRows[0].querySelector('button[title*="around this message"]')).not.toBeNull();
 
   fireEvent.click(screen.getByTitle('Show info bar'));
   expect(screen.getByText(/1 context/)).toBeInTheDocument();
@@ -1655,7 +1884,8 @@ test('context rows (#343): marking a context row hides the context styling in fa
       visibleColumns={visibleColumns}
       sortConfig={sortConfig}
       onSort={vi.fn()}
-      activeFilters={DEFAULT_FILTERS}
+      // Window on so non-context rows offer −/+; context rows must not.
+      activeFilters={{ ...DEFAULT_FILTERS, types: ['Write'], deltaContextEnabled: true, deltaBeforeMs: 500, deltaAfterMs: 500 }}
       onQuickFilter={vi.fn()}
       onQuickVisualize={vi.fn()}
       contextKeys={contextKeys}
@@ -1663,9 +1893,12 @@ test('context rows (#343): marking a context row hides the context styling in fa
   );
 
   const logRows = [...container.querySelectorAll('.log-row')];
-  fireEvent.click(logRows[1]); // mark the context row
+  fireEvent.click(logRows[1]); // select the context row (clears context wash)
   expect(logRows[1].classList.contains('marked')).toBe(true);
   expect(logRows[1].classList.contains('context')).toBe(false);
+  // Selected or not: a context-only row never gets −/+ controls.
+  expect(logRows[1].querySelector('button[title*="around this message"]')).toBeNull();
+  expect(logRows[0].querySelector('button[title*="around this message"]')).not.toBeNull();
 });
 
 test('dragging a column header onto another reorders header and rows, and is remembered', () => {
@@ -1675,7 +1908,9 @@ test('dragging a column header onto another reorders header and rows, and is rem
     visibleColumns, sortConfig, onSort: vi.fn(), activeFilters: DEFAULT_FILTERS, onQuickFilter: vi.fn(), onQuickVisualize: vi.fn(),
   };
   const { container, unmount } = render(<TelegramTable {...props} />);
-  const headers = () => Array.from(container.querySelectorAll('.header-col')).map(h => h.textContent?.trim().split(/\s/)[0]);
+  // Middle line of each header cell is the label; the top line holds the Δt / focus controls.
+  const labelOf = (h: Element) => h.children[1]?.textContent?.trim().split(/\s/)[0];
+  const headers = () => Array.from(container.querySelectorAll('.header-col')).map(labelOf);
   const header = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.header-col')).find(h => h.textContent?.includes(label))!;
   const rowText = () => container.querySelector('.log-row')!.textContent ?? '';
   const dataTransfer = { setData: vi.fn(), effectAllowed: '', dropEffect: '' };
@@ -1686,30 +1921,30 @@ test('dragging a column header onto another reorders header and rows, and is rem
     fireEvent(el, event);
   };
 
-  expect(headers()).toEqual(['TIME', 'Δt', 'SOURCE', 'TARGET', 'TYPE', 'DPT', 'VALUE']);
+  expect(headers()).toEqual(['Time', 'Δt', 'Source', 'Target', 'Type', 'DPT', 'Value']);
   expect(rowText().indexOf('1.1.7')).toBeLessThan(rowText().indexOf('4/5/6'));
 
   // jsdom rects are 1000px wide starting at 0: clientX 10 is the left half → "before".
-  fireEvent.dragStart(header('TARGET'), { dataTransfer });
-  drag('dragOver', header('SOURCE'), 10);
-  expect(header('SOURCE').className).toContain('drop-before');
-  drag('drop', header('SOURCE'), 10);
+  fireEvent.dragStart(header('Target'), { dataTransfer });
+  drag('dragOver', header('Source'), 10);
+  expect(header('Source').className).toContain('drop-before');
+  drag('drop', header('Source'), 10);
 
-  expect(headers()).toEqual(['TIME', 'Δt', 'TARGET', 'SOURCE', 'TYPE', 'DPT', 'VALUE']);
+  expect(headers()).toEqual(['Time', 'Δt', 'Target', 'Source', 'Type', 'DPT', 'Value']);
   expect(rowText().indexOf('4/5/6')).toBeLessThan(rowText().indexOf('1.1.7'));
-  expect(header('SOURCE').className).not.toContain('drop-');
+  expect(header('Source').className).not.toContain('drop-');
 
   // Right half of the last column → lands after it.
-  fireEvent.dragStart(header('TIME'), { dataTransfer });
-  drag('dragOver', header('VALUE'), 900);
-  drag('drop', header('VALUE'), 900);
-  expect(headers()).toEqual(['Δt', 'TARGET', 'SOURCE', 'TYPE', 'DPT', 'VALUE', 'TIME']);
+  fireEvent.dragStart(header('Time'), { dataTransfer });
+  drag('dragOver', header('Value'), 900);
+  drag('drop', header('Value'), 900);
+  expect(headers()).toEqual(['Δt', 'Target', 'Source', 'Type', 'DPT', 'Value', 'Time']);
 
   // A fresh table (reload, or the History view) picks the order up again.
   unmount();
   const again = render(<TelegramTable {...props} />);
-  expect(Array.from(again.container.querySelectorAll('.header-col')).map(h => h.textContent?.trim().split(/\s/)[0]))
-    .toEqual(['Δt', 'TARGET', 'SOURCE', 'TYPE', 'DPT', 'VALUE', 'TIME']);
+  expect(Array.from(again.container.querySelectorAll('.header-col')).map(labelOf))
+    .toEqual(['Δt', 'Target', 'Source', 'Type', 'DPT', 'Value', 'Time']);
   localStorage.removeItem('spectrum-knx.columnOrder');
 });
 
@@ -1740,6 +1975,453 @@ test('short list N>1 gets spacer travel so the live edge can be left', () => {
     port.scrollTop = LIVE_EDGE_TOP + 85;
     fireEvent.scroll(port);
     expect(port.scrollTop).toBe(LIVE_EDGE_TOP + 85);
+  } finally {
+    scrollBlockSize = 800;
+  }
+});
+
+test('context ± at opposite end collapses the short-list settle pad when rows fill the viewport', async () => {
+  scrollBlockSize = 800;
+  const filters = {
+    ...DEFAULT_FILTERS,
+    types: ['Write'],
+    deltaContextEnabled: true,
+    deltaBeforeMs: 500,
+    deltaAfterMs: 500,
+  };
+  const table = (rows: Telegram[]) => (
+    <TelegramTable
+      telegrams={rows}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={filters}
+      onQuickFilter={vi.fn()}
+      onQuickVisualize={vi.fn()}
+      listFollow={false}
+      onListFollowChange={vi.fn()}
+    />
+  );
+  try {
+    const short = makeList(3, 2);
+    const { container, rerender } = render(table(short));
+    const port = container.querySelector('.custom-scrollbar') as HTMLElement;
+
+    const spacerBefore = oppositeSpacerEl(port);
+    expect(spacerBefore).toBeTruthy();
+    const settleBefore = Number.parseFloat(spacerBefore!.style.height);
+    expect(settleBefore).toBeGreaterThan(LIVE_EDGE_TOP);
+
+    // Sit at the opposite (oldest) end — settle pad is on screen.
+    const max = port.scrollHeight - port.clientHeight;
+    port.scrollTop = max - LIVE_EDGE_TOP;
+    fireEvent.scroll(port);
+
+    // ± arms the display pin, then the parent publishes enough rows to fill
+    // the viewport (context neighbours). The settle pad must drop to rubber.
+    const oldest = [...port.querySelectorAll('.log-row')].at(-1) as HTMLElement;
+    const oldestKey = oldest.getAttribute('data-akey')!;
+    const plus = oldest.querySelector('button[data-context-side="after"]') as HTMLElement;
+    expect(plus).toBeTruthy();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      fireEvent.click(plus);
+
+      rerender(table(makeList(12, 11)));
+
+      // The list now ends above where the clicked row sat: a pad of the missing
+      // height holds the row for this frame, then closes. The row slides to the
+      // end of the list and flashes.
+      expect(Number.parseFloat(oppositeSpacerEl(port)!.style.height)).toBeGreaterThan(LIVE_EDGE_TOP);
+      const moving = port.querySelector(`[data-akey="${CSS.escape(oldestKey)}"]`) as HTMLElement;
+      expect(moving.getAttribute('data-pack-flash')).toBeTruthy();
+      expect(moving.querySelector('[data-pin-outline]')).toBeTruthy();
+
+      await act(async () => {
+        vi.advanceTimersByTime(180);
+      });
+      const spacerAfter = oppositeSpacerEl(port);
+      expect(spacerAfter).toBeTruthy();
+      expect(Number.parseFloat(spacerAfter!.style.height)).toBe(LIVE_EDGE_TOP);
+      // Settled at the far end: last row flush with the bottom of the viewport.
+      expect(port.scrollTop).toBeCloseTo(port.scrollHeight - port.clientHeight - LIVE_EDGE_TOP, 0);
+    } finally {
+      vi.useRealTimers();
+    }
+  } finally {
+    scrollBlockSize = 800;
+  }
+});
+
+test('context + on top non-context row: hide animates the row up; show keeps it fixed', async () => {
+  scrollBlockSize = 800;
+  const ROW = 85;
+  const filters = {
+    ...DEFAULT_FILTERS,
+    types: ['Write'],
+    deltaContextEnabled: true,
+    deltaBeforeMs: 500,
+    deltaAfterMs: 500,
+  };
+  const all = makeList(20, 19);
+  const anchor = all[2];
+  const withCtx = all;
+  const withoutAfterCtx = all.slice(2);
+  const ctxKeys = new Set([anchorKey(all[0]), anchorKey(all[1])]);
+
+  const table = (rows: Telegram[], contextKeys?: Set<string>) => (
+    <TelegramTable
+      telegrams={rows}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={filters}
+      onQuickFilter={vi.fn()}
+      onQuickVisualize={vi.fn()}
+      listFollow={true}
+      onListFollowChange={vi.fn()}
+      contextKeys={contextKeys}
+    />
+  );
+  try {
+    const { container, rerender } = render(table(withCtx, ctxKeys));
+    const port = container.querySelector('.custom-scrollbar') as HTMLElement;
+    port.scrollTop = LIVE_EDGE_TOP;
+    fireEvent.scroll(port);
+
+    const anchorRow = port.querySelector(`[data-akey="${CSS.escape(anchorKey(anchor))}"]`) as HTMLElement;
+    expect(anchorRow).toBeTruthy();
+    const plus = anchorRow.querySelector('button[data-context-side="after"]') as HTMLElement;
+    expect(plus).toBeTruthy();
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      // Turn after-context off: a temporary fill pad holds the row, then eases
+      // away so the non-context row animates up to the settled live edge.
+      fireEvent.click(plus);
+      rerender(table(withoutAfterCtx));
+      // During the pack: scroll stays on the real settle; padding is briefly taller.
+      expect(port.scrollTop).toBeCloseTo(LIVE_EDGE_TOP, 0);
+      expect(port.scrollHeight).toBeGreaterThan(withoutAfterCtx.length * ROW + LIVE_EDGE_TOP);
+      // The sliding row flashes so the move is obvious.
+      const packingRow = port.querySelector(
+        `[data-akey="${CSS.escape(anchorKey(anchor))}"]`,
+      ) as HTMLElement;
+      expect(packingRow.getAttribute('data-pack-flash')).toBeTruthy();
+      expect(packingRow.querySelector('[data-pack-flash-wash]')).toBeTruthy();
+
+      await act(async () => {
+        vi.advanceTimersByTime(180);
+      });
+      expect(port.scrollTop).toBeCloseTo(LIVE_EDGE_TOP, 0);
+      // Pack gone — only the permanent ½-row fill rubber remains above the rows.
+      expect(port.scrollHeight).toBeCloseTo(
+        withoutAfterCtx.length * ROW + 2 * LIVE_EDGE_TOP,
+        0,
+      );
+      // Let the pack flash finish before the next ± so a still-fixed hide
+      // cannot be confused with a leftover wash.
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(
+        (port.querySelector(`[data-akey="${CSS.escape(anchorKey(anchor))}"]`) as HTMLElement)
+          .getAttribute('data-pack-flash'),
+      ).toBeNull();
+
+      // Turn back on: viewport shifts by the prepended height, row stays put.
+      fireEvent.click(
+        (port.querySelector(`[data-akey="${CSS.escape(anchorKey(anchor))}"]`) as HTMLElement)
+          .querySelector('button[data-context-side="after"]') as HTMLElement,
+      );
+      rerender(table(withCtx, ctxKeys));
+      expect(port.scrollTop).toBeCloseTo(LIVE_EDGE_TOP + 2 * ROW, 0);
+
+      // Hide again from the compensated position: row must not animate — only
+      // the scroll compensation drops. No pack-pad flash.
+      const heightBeforeHide = port.scrollHeight;
+      fireEvent.click(
+        (port.querySelector(`[data-akey="${CSS.escape(anchorKey(anchor))}"]`) as HTMLElement)
+          .querySelector('button[data-context-side="after"]') as HTMLElement,
+      );
+      rerender(table(withoutAfterCtx));
+      expect(port.scrollTop).toBeCloseTo(LIVE_EDGE_TOP, 0);
+      // Instant collapse — scrollHeight must not briefly include a pack pad.
+      expect(port.scrollHeight).toBeLessThanOrEqual(heightBeforeHide);
+      expect(port.scrollHeight).toBeCloseTo(
+        withoutAfterCtx.length * ROW + 2 * LIVE_EDGE_TOP,
+        0,
+      );
+      const stillRow = port.querySelector(
+        `[data-akey="${CSS.escape(anchorKey(anchor))}"]`,
+      ) as HTMLElement;
+      expect(stillRow.getAttribute('data-pack-flash')).toBeNull();
+      expect(stillRow.querySelector('[data-pack-flash-wash]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  } finally {
+    scrollBlockSize = 800;
+  }
+});
+
+// --- Changed telegram selection (Quick Filter, context, filters): pin row ---
+
+/** Top edge of a row relative to the viewport, from the virtual layout. */
+const rowTop = (port: HTMLElement, t: Telegram): number | null => {
+  const row = port.querySelector(`[data-akey="${CSS.escape(anchorKey(t))}"]`) as HTMLElement | null;
+  if (!row) return null;
+  const start = Number.parseFloat(/translateY\(([-\d.]+)px\)/.exec(row.style.transform)?.[1] ?? 'NaN');
+  let blockTop = 0;
+  for (let el = row.parentElement?.previousElementSibling as HTMLElement | null; el; el = el.previousElementSibling as HTMLElement | null) {
+    blockTop += Number.parseFloat(el.style.height) || 0;
+  }
+  return blockTop + start - port.scrollTop;
+};
+const pinOutlineId = (port: HTMLElement, t: Telegram): string | null =>
+  port.querySelector(`[data-akey="${CSS.escape(anchorKey(t))}"] [data-pin-outline]`)?.getAttribute('data-pin-outline') ?? null;
+
+interface PinTableProps {
+  rows: Telegram[];
+  displayKey: unknown;
+  sort?: SortConfig;
+  selected?: Telegram[];
+  last?: Telegram | null;
+  marked?: Telegram[];
+}
+const pinTable = ({ rows, displayKey, sort = sortConfig, selected = [], last = null, marked = [] }: PinTableProps) => (
+  <TelegramTable
+    telegrams={rows}
+    visibleColumns={visibleColumns}
+    sortConfig={sort}
+    onSort={vi.fn()}
+    activeFilters={DEFAULT_FILTERS}
+    onQuickFilter={vi.fn()}
+    onQuickVisualize={vi.fn()}
+    listFollow={false}
+    onListFollowChange={vi.fn()}
+    displayKey={displayKey}
+    mouseSelectedKeys={selected.map(anchorKey)}
+    lastSelectedKey={last ? anchorKey(last) : null}
+    markedKeys={marked.map(anchorKey)}
+  />
+);
+const scrollPortTo = (port: HTMLElement, top: number) => {
+  port.scrollTop = top;
+  fireEvent.scroll(port);
+};
+
+test('changed telegram selection: the last selected row does not move and flashes', () => {
+  scrollBlockSize = 800;
+  const all = makeList(40, 39);
+  const sel = all[14];
+  // Seven telegrams above the selected row leave and come back.
+  const fewer = all.filter((_, i) => i < 3 || i > 9);
+  const { container, rerender } = render(pinTable({ rows: all, displayKey: 1, selected: [sel], last: sel }));
+  const port = container.querySelector('.custom-scrollbar') as HTMLElement;
+  scrollPortTo(port, LIVE_EDGE_TOP + 10 * ROW);
+  const before = rowTop(port, sel);
+  expect(before).toBe(4 * ROW);
+
+  rerender(pinTable({ rows: fewer, displayKey: 2, selected: [sel], last: sel }));
+  expect(rowTop(port, sel)).toBe(before);
+  expect(port.scrollTop).toBe(LIVE_EDGE_TOP + 3 * ROW);
+  // Held by scrolling alone: no pad, nothing slides.
+  expect(port.scrollHeight).toBe(fewer.length * ROW + 2 * LIVE_EDGE_TOP);
+  expect(port.querySelector('[data-pack-flash]')).toBeNull();
+  // The white frame shows which row stayed — on that row only.
+  const firstFlash = pinOutlineId(port, sel);
+  expect(firstFlash).toBeTruthy();
+  expect(port.querySelectorAll('[data-pin-outline]').length).toBe(1);
+
+  rerender(pinTable({ rows: all, displayKey: 3, selected: [sel], last: sel }));
+  expect(rowTop(port, sel)).toBe(before);
+  expect(port.scrollTop).toBe(LIVE_EDGE_TOP + 10 * ROW);
+  expect(port.scrollHeight).toBe(all.length * ROW + 2 * LIVE_EDGE_TOP);
+  // Flashed again while the frame still fades: the animation starts over.
+  const secondFlash = pinOutlineId(port, sel);
+  expect(secondFlash).toBeTruthy();
+  expect(secondFlash).not.toBe(firstFlash);
+  expect(port.querySelectorAll('[data-pin-outline]').length).toBe(1);
+});
+
+test('changed telegram selection, oldest on top: the last selected row does not move', () => {
+  scrollBlockSize = 800;
+  const asc: SortConfig = [{ key: 'timestamp', direction: 'asc' }];
+  const all = makeList(40, 39).reverse();
+  const sel = all[20];
+  // Telegrams leave on both sides of the selected row.
+  const fewer = all.filter((_, i) => (i < 12 || i > 16) && (i < 22 || i > 30));
+  const { container, rerender } = render(pinTable({ rows: all, displayKey: 1, sort: asc, selected: [sel], last: sel }));
+  const port = container.querySelector('.custom-scrollbar') as HTMLElement;
+  scrollPortTo(port, LIVE_EDGE_TOP + 15 * ROW);
+  const before = rowTop(port, sel);
+  expect(before).toBe(5 * ROW);
+
+  rerender(pinTable({ rows: fewer, displayKey: 2, sort: asc, selected: [sel], last: sel }));
+  expect(rowTop(port, sel)).toBe(before);
+  expect(pinOutlineId(port, sel)).toBeTruthy();
+  expect(port.querySelectorAll('[data-pin-outline]').length).toBe(1);
+
+  rerender(pinTable({ rows: all, displayKey: 3, sort: asc, selected: [sel], last: sel }));
+  expect(rowTop(port, sel)).toBe(before);
+  expect(port.scrollTop).toBe(LIVE_EDGE_TOP + 15 * ROW);
+});
+
+test('changed telegram selection without the last selected row on screen: fallback pin row flashes and sticks until scrolled', () => {
+  scrollBlockSize = 800;
+  const all = makeList(40, 39);
+  const fewer = all.filter((_, i) => i < 3 || i > 9);
+  // On screen: rows 10–19. Row 12 is rail-marked, row 16 selected; the last
+  // selected row (1) is far above.
+  const marked = [all[12]];
+  const { container, rerender } = render(
+    pinTable({ rows: all, displayKey: 1, selected: [all[1], all[16]], last: all[1], marked }),
+  );
+  const port = container.querySelector('.custom-scrollbar') as HTMLElement;
+  scrollPortTo(port, LIVE_EDGE_TOP + 10 * ROW);
+
+  // A selected row beats a marked one, even further down.
+  rerender(pinTable({ rows: fewer, displayKey: 2, selected: [all[1], all[16]], last: all[1], marked }));
+  expect(rowTop(port, all[16])).toBe(6 * ROW);
+  const firstFlash = pinOutlineId(port, all[16]);
+  expect(firstFlash).toBeTruthy();
+  expect(pinOutlineId(port, all[12])).toBeNull();
+
+  // Deselected meanwhile: it flashed last, so it stays the pin row. Flashing
+  // it again while its frame still fades restarts the animation.
+  rerender(pinTable({ rows: all, displayKey: 3, selected: [all[1]], last: all[1], marked }));
+  expect(rowTop(port, all[16])).toBe(6 * ROW);
+  const secondFlash = pinOutlineId(port, all[16]);
+  expect(secondFlash).toBeTruthy();
+  expect(secondFlash).not.toBe(firstFlash);
+  expect(pinOutlineId(port, all[12])).toBeNull();
+
+  // Scrolled: the pin row is chosen anew — now the top-most marked row.
+  nativeScroll(port, ROW);
+  rerender(pinTable({ rows: fewer, displayKey: 4, selected: [all[1]], last: all[1], marked }));
+  expect(rowTop(port, all[12])).toBe(ROW);
+  expect(pinOutlineId(port, all[12])).toBeTruthy();
+  expect(pinOutlineId(port, all[16])).toBe(secondFlash);
+});
+
+test('changed telegram selection without selected, marked or coloured rows: the top-most row on screen is held and flashes', () => {
+  scrollBlockSize = 800;
+  const all = makeList(40, 39);
+  const fewer = all.filter((_, i) => i < 3 || i > 9);
+  const { container, rerender } = render(pinTable({ rows: all, displayKey: 1 }));
+  const port = container.querySelector('.custom-scrollbar') as HTMLElement;
+  scrollPortTo(port, LIVE_EDGE_TOP + 10 * ROW + 20);
+  // Row 10 is cut off at the top but on screen.
+  expect(rowTop(port, all[10])).toBe(-20);
+
+  rerender(pinTable({ rows: fewer, displayKey: 2 }));
+  expect(rowTop(port, all[10])).toBe(-20);
+  expect(pinOutlineId(port, all[10])).toBeTruthy();
+  expect(port.querySelectorAll('[data-pin-outline]').length).toBe(1);
+
+  // The held row leaves the list: the next one on screen that stays is held.
+  rerender(pinTable({ rows: fewer.filter(t => t !== all[10]), displayKey: 3 }));
+  expect(rowTop(port, all[11])).toBe(ROW - 20);
+  expect(pinOutlineId(port, all[11])).toBeTruthy();
+});
+
+test('changed telegram selection: a pin row that has to move slides behind a closing spacer and flashes with the last selected row', async () => {
+  scrollBlockSize = 800;
+  const all = makeList(40, 39);
+  const sel = all[14];
+  // All but two telegrams above the selected row leave: the list now starts
+  // 170px below where it would have to for the row to stay.
+  const fewer = all.slice(12);
+  const { container, rerender } = render(pinTable({ rows: all, displayKey: 1, selected: [sel], last: sel }));
+  const port = container.querySelector('.custom-scrollbar') as HTMLElement;
+  scrollPortTo(port, LIVE_EDGE_TOP + 10 * ROW);
+  expect(rowTop(port, sel)).toBe(4 * ROW);
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    rerender(pinTable({ rows: fewer, displayKey: 2, selected: [sel], last: sel }));
+    // First frame: a spacer of the missing height keeps the row where it was.
+    expect(rowTop(port, sel)).toBe(4 * ROW);
+    expect(port.scrollTop).toBe(LIVE_EDGE_TOP);
+    expect(port.scrollHeight).toBe(fewer.length * ROW + 2 * LIVE_EDGE_TOP + 2 * ROW);
+    expect(pinOutlineId(port, sel)).toBeTruthy();
+
+    await act(async () => {
+      vi.advanceTimersByTime(180);
+    });
+    // Spacer closed: the list starts at the top, the row moved up with it.
+    expect(port.scrollHeight).toBe(fewer.length * ROW + 2 * LIVE_EDGE_TOP);
+    expect(port.scrollTop).toBe(LIVE_EDGE_TOP);
+    expect(rowTop(port, sel)).toBe(2 * ROW);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('live telegrams are not a changed selection: no pin, no flash', () => {
+  scrollBlockSize = 800;
+  const all = makeList(40, 39);
+  const { container, rerender } = render(pinTable({ rows: all, displayKey: 1 }));
+  const port = container.querySelector('.custom-scrollbar') as HTMLElement;
+  scrollPortTo(port, LIVE_EDGE_TOP + 10 * ROW);
+
+  // Two telegrams arrive in the commit that also changes `displayKey`
+  // (a row was clicked): traffic, the list is not held on a fallback row.
+  rerender(pinTable({ rows: [...makeList(2, 41), ...all], displayKey: 2 }));
+  expect(port.querySelector('[data-pin-outline]')).toBeNull();
+});
+
+test('context ± at opposite end still collapses settle pad after opposite-rubber freeze', async () => {
+  scrollBlockSize = 800;
+  const filters = {
+    ...DEFAULT_FILTERS,
+    types: ['Write'],
+    deltaContextEnabled: true,
+    deltaBeforeMs: 500,
+    deltaAfterMs: 500,
+  };
+  const table = (rows: Telegram[]) => (
+    <TelegramTable
+      telegrams={rows}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={filters}
+      onQuickFilter={vi.fn()}
+      onQuickVisualize={vi.fn()}
+      listFollow={false}
+      onListFollowChange={vi.fn()}
+    />
+  );
+  try {
+    const { container, rerender } = render(table(makeList(3, 2)));
+    const port = container.querySelector('.custom-scrollbar') as HTMLElement;
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      // Overscroll into opposite rubber — freezes scroll geometry (large settle pad).
+      const max = port.scrollHeight - port.clientHeight;
+      port.scrollTop = max;
+      fireEvent.scroll(port);
+      fireEvent.wheel(port, { deltaY: 40 });
+      await act(async () => {
+        vi.advanceTimersByTime(90);
+      });
+
+      const oldest = [...port.querySelectorAll('.log-row')].at(-1) as HTMLElement;
+      fireEvent.click(oldest.querySelector('button[data-context-side="after"]') as HTMLElement);
+      rerender(table(makeList(12, 11)));
+
+      // Frozen short-list pad must not survive an intentional context reshape:
+      // what holds the clicked row for a frame closes with the pack animation.
+      await act(async () => {
+        vi.advanceTimersByTime(180);
+      });
+      expect(Number.parseFloat(oppositeSpacerEl(port)!.style.height)).toBe(LIVE_EDGE_TOP);
+    } finally {
+      vi.useRealTimers();
+    }
   } finally {
     scrollBlockSize = 800;
   }
@@ -1783,7 +2465,7 @@ test('against-fill wheel never flushes pause backlog; along-fill does (short lis
   }
 });
 
-test('along-fill flush on ascending live edge stays seamless (no edge snap)', () => {
+test('along-fill flush on ascending live edge stays seamless (no edge snap)', async () => {
   const ROW = 85;
   scrollBlockSize = ROW * 2;
   const onPauseFlush = vi.fn();
@@ -1824,11 +2506,14 @@ test('along-fill flush on ascending live edge stays seamless (no edge snap)', ()
     fireEvent.wheel(port, { deltaY });
     expect(onPauseFlush).toHaveBeenCalledTimes(1);
 
+    // Rows appended below leave everything above them in place. The scroll
+    // range (fill slot) had room for the wheel, so nothing is owed either:
+    // the browser's own scroll is all that moves the viewport.
+    const before = port.scrollTop;
     rerender(props(frozen, false, 0));
-    const pinned = ROW * 3;
-    port.scrollTop = pinned;
     rerender(props(flushed, false, 0));
-    expect(port.scrollTop).toBe(pinned + deltaY);
+    await frames(5);
+    expect(port.scrollTop).toBe(before);
     expect(onListFollowChange).not.toHaveBeenCalledWith(true);
   } finally {
     scrollBlockSize = 800;
@@ -2318,7 +3003,7 @@ test('pausedCount does not grow scrollHeight; pill still shows backlog', () => {
   }
 });
 
-test('overlay scrollbar thumb shrinks with pausedCount while scrollHeight stays fixed', () => {
+test('overlay scrollbar thumb is the displayed excerpt, not the pause backlog', () => {
   scrollBlockSize = 800;
   const rows = makeList(10, 9);
   const props = (pausedN: number) => (
@@ -2353,18 +3038,16 @@ test('overlay scrollbar thumb shrinks with pausedCount while scrollHeight stays 
     const thumb5 = screen.getByTestId('list-scrollbar-thumb');
     const h5 = Number.parseFloat(thumb5.style.height);
     expect(port.scrollHeight).toBe(sh0);
-    expect(h5).toBeLessThan(h0);
-    expect(h5).toBeCloseTo(
-      Math.max(20, (800 * 800) / (sh0 + 5 * 85)),
-      0,
-    );
+    // Pause backlog is not on screen, so the handle stays the visible excerpt.
+    expect(h5).toBeCloseTo(h0, 0);
+    expect(h5).toBeCloseTo((800 * 800) / sh0, 0);
     expect(screen.getByRole('button', { name: '5 newer telegrams' })).toBeInTheDocument();
   } finally {
     scrollBlockSize = 800;
   }
 });
 
-test('newer-pill and thumb count only filter-visible pause backlog', () => {
+test('newer-pill counts only filter-visible pause backlog; the thumb stays the excerpt', () => {
   scrollBlockSize = 800;
   const published = makeList(6, 5).map(t => ({ ...t, target_address: '1/2/keep' }));
   const paused = makePausedAfter(3, 5).map((t, i) => ({
@@ -2399,10 +3082,80 @@ test('newer-pill and thumb count only filter-visible pause backlog', () => {
     fireEvent.scroll(port);
     const thumb = screen.getByTestId('list-scrollbar-thumb');
     const sh = port.scrollHeight;
-    expect(Number.parseFloat(thumb.style.height)).toBeCloseTo(
-      Math.max(20, (800 * 800) / (sh + 1 * 85)),
-      0,
+    expect(Number.parseFloat(thumb.style.height)).toBeCloseTo((800 * 800) / sh, 0);
+  } finally {
+    scrollBlockSize = 800;
+  }
+});
+
+test('overlay scrollbar thumb keeps a minimum height on a long buffer', () => {
+  scrollBlockSize = 200;
+  try {
+    const { container } = render(
+      <TelegramTable
+        telegrams={makeList(40, 39)}
+        visibleColumns={visibleColumns}
+        sortConfig={sortConfig}
+        onSort={vi.fn()}
+        activeFilters={DEFAULT_FILTERS}
+        onQuickFilter={vi.fn()}
+        onQuickVisualize={vi.fn()}
+        listFollow={false}
+        onListFollowChange={vi.fn()}
+      />,
     );
+    const port = container.querySelector('.custom-scrollbar') as HTMLElement;
+    fireEvent.scroll(port);
+    const sh = port.scrollHeight;
+    const proportional = (port.clientHeight * port.clientHeight) / sh;
+    expect(proportional).toBeLessThan(LIST_SB_THUMB_MIN_PX);
+    const thumb = screen.getByTestId('list-scrollbar-thumb');
+    expect(Number.parseFloat(thumb.style.height)).toBe(LIST_SB_THUMB_MIN_PX);
+    const ch = port.clientHeight;
+    const centerOf = (scrollTop: number) => ((scrollTop + ch / 2) / sh) * ch;
+    expect(Number.parseFloat(thumb.style.top) + LIST_SB_THUMB_MIN_PX / 2).toBeCloseTo(centerOf(port.scrollTop), 0);
+    port.scrollTop = sh - ch;
+    fireEvent.scroll(port);
+    const atEnd = screen.getByTestId('list-scrollbar-thumb');
+    expect(Number.parseFloat(atEnd.style.top) + LIST_SB_THUMB_MIN_PX / 2).toBeCloseTo(centerOf(port.scrollTop), 0);
+  } finally {
+    scrollBlockSize = 800;
+  }
+});
+
+test('clicking the scrollbar track jumps the view to that place', () => {
+  scrollBlockSize = 800;
+  try {
+    const { container } = render(
+      <TelegramTable
+        telegrams={makeList(40, 39)}
+        visibleColumns={visibleColumns}
+        sortConfig={sortConfig}
+        onSort={vi.fn()}
+        activeFilters={DEFAULT_FILTERS}
+        onQuickFilter={vi.fn()}
+        onQuickVisualize={vi.fn()}
+        listFollow={false}
+        onListFollowChange={vi.fn()}
+      />,
+    );
+    const port = container.querySelector('.custom-scrollbar') as HTMLElement;
+    port.scrollTop = 0;
+    fireEvent.scroll(port);
+    const track = screen.getByTestId('list-scrollbar-track');
+    const sh = port.scrollHeight;
+    const ch = port.clientHeight;
+    const y = 500;
+    fireEvent.pointerDown(track, { clientY: y, pointerId: 1 });
+    const maxScroll = Math.max(0, sh - ch);
+    const wanted = Math.max(0, Math.min(maxScroll, (y / 800) * sh - ch / 2));
+    expect(wanted).toBeGreaterThan(ch);
+    expect(port.scrollTop).toBeCloseTo(wanted, 0);
+    fireEvent.scroll(port);
+    const thumb = screen.getByTestId('list-scrollbar-thumb');
+    const thumbCenter = Number.parseFloat(thumb.style.top) + Number.parseFloat(thumb.style.height) / 2;
+    expect(thumbCenter).toBeCloseTo(((port.scrollTop + ch / 2) / port.scrollHeight) * ch, 0);
+    expect(thumbCenter).toBeCloseTo(y, 0);
   } finally {
     scrollBlockSize = 800;
   }
@@ -2517,9 +3270,11 @@ test('scrollbar hold freezes opposite spacer through overscroll; rubber waits fo
 });
 
 // ── Metered pause-buffer reveal ─────────────────────────────────────────────
-// With `onPauseReveal` the backlog is fed in a few rows per fill-axis gesture
-// instead of one full flush, so the viewport never has to re-find an anchor
-// that left the virtualizer window (the jump to the live edge above ~18 rows).
+// With `onPauseReveal` the backlog is merged a few rows at a time, ahead of a
+// scroll toward the live edge, instead of in one full flush. The rows are in
+// the list before the viewport reaches them; all the table adds to the scroll
+// is the height of what it inserted, plus whatever the fill stop clamped off
+// a gesture that started before any rows were there.
 
 const ROW = 85;
 
@@ -2557,130 +3312,308 @@ const meteredHandlers = () => ({
   onListFollowChange: vi.fn(),
 });
 
-test('metered reveal: a fill-axis wheel at the frozen edge asks for a few rows, never the whole backlog', () => {
+/** Raw backlog rows asked for so far. */
+const revealedRows = (h: ReturnType<typeof meteredHandlers>): number =>
+  h.onPauseReveal.mock.calls.reduce((sum, call) => sum + (call[0] as number), 0);
+
+interface FeedHarnessProps {
+  /** Published rows, in list order. */
+  initial: Telegram[];
+  /** Pause backlog, newest first. */
+  backlog: Telegram[];
+  handlers: ReturnType<typeof meteredHandlers>;
+  sort?: SortConfig;
+  activeFilters?: ActiveFilters;
+  /** Backlog rows the parent's filters keep out of the published list. */
+  hidden?: (t: Telegram) => boolean;
+}
+
+/**
+ * A parent that owns the published rows and the pause backlog the way App
+ * does: `onPauseReveal(n)` publishes the oldest n backlog rows in the same
+ * update, and the pause ends with the last of them.
+ */
+function FeedHarness({
+  initial, backlog, handlers, sort = sortConfig, activeFilters = DEFAULT_FILTERS, hidden,
+}: FeedHarnessProps) {
+  const [state, setState] = useState({ rows: initial, paused: backlog });
+  const asc = sort[0].direction === 'asc';
+  const reveal = (n: number) => {
+    handlers.onPauseReveal(n);
+    setState(prev => {
+      const keep = Math.max(0, prev.paused.length - n);
+      const shown = prev.paused.slice(keep).filter(t => !hidden?.(t));
+      return {
+        rows: asc ? [...prev.rows, ...shown.slice().reverse()] : [...shown, ...prev.rows],
+        paused: prev.paused.slice(0, keep),
+      };
+    });
+  };
+  return (
+    <TelegramTable
+      telegrams={state.rows}
+      visibleColumns={visibleColumns}
+      sortConfig={sort}
+      onSort={vi.fn()}
+      activeFilters={activeFilters}
+      onQuickFilter={vi.fn()}
+      onQuickVisualize={vi.fn()}
+      listFollow={false}
+      onListFollowChange={handlers.onListFollowChange}
+      isPaused={state.paused.length > 0}
+      pausedCount={state.paused.length}
+      pausedTelegrams={state.paused}
+      onPauseFlush={handlers.onPauseFlush}
+      onPauseReveal={reveal}
+    />
+  );
+}
+
+test('metered reveal: a wheel toward newer at the frozen edge merges a few rows ahead, never the whole backlog', async () => {
   scrollBlockSize = ROW * 2;
   const h = meteredHandlers();
-  const frozen = makeList(8, 7);
   try {
-    const { container, rerender } = render(meteredProps(frozen, true, 50, h));
+    const { container } = render(
+      <FeedHarness initial={makeList(8, 7)} backlog={makePausedAfter(50, 7)} handlers={h} />,
+    );
     const port = container.querySelector('.custom-scrollbar') as HTMLElement;
     port.scrollTop = LIVE_EDGE_TOP;
     fireEvent.scroll(port);
-    h.onListFollowChange.mockClear();
+    expect(screen.getByRole('button', { name: '50 newer telegrams' })).toBeInTheDocument();
 
-    // Enough rows for the 40px move plus the fill slot, one spare: 2 of 50.
+    // One and a half viewports of rows ahead of the viewport: 3 of 50.
     const deltaY = -40;
     fireEvent.wheel(port, { deltaY });
     expect(h.onPauseReveal).toHaveBeenCalledTimes(1);
-    expect(h.onPauseReveal).toHaveBeenLastCalledWith(2);
-    expect(h.onPauseFlush).not.toHaveBeenCalled();
-    expect(h.onListFollowChange).not.toHaveBeenCalledWith(true);
-
-    // Parent reveals the two oldest backlog rows; backlog shrinks, still paused.
-    // The pin (no-op under jsdom geometry) is simulated by the prepended height.
-    const pinned = LIVE_EDGE_TOP + 2 * ROW;
-    port.scrollTop = pinned;
-    rerender(meteredProps(makeList(10, 9), true, 48, h));
-    // The gesture continues into the revealed rows — no snap to the edge.
-    expect(port.scrollTop).toBe(pinned + deltaY);
-    expect(h.onPauseReveal).toHaveBeenCalledTimes(1);
-    expect(h.onListFollowChange).not.toHaveBeenCalledWith(true);
-    expect(screen.getByRole('button', { name: /newer telegram/ })).toBeInTheDocument();
-
-    // Away from the edge a wheel is plain scrolling; back at the edge the
-    // next slice is requested — line by line, never all 48 at once.
-    fireEvent.wheel(port, { deltaY });
-    expect(h.onPauseReveal).toHaveBeenCalledTimes(1);
-    port.scrollTop = LIVE_EDGE_TOP;
-    fireEvent.scroll(port);
-    fireEvent.wheel(port, { deltaY });
-    expect(h.onPauseReveal).toHaveBeenCalledTimes(2);
-    expect(h.onPauseReveal).toHaveBeenLastCalledWith(2);
-    expect(h.onPauseFlush).not.toHaveBeenCalled();
-  } finally {
-    scrollBlockSize = 800;
-  }
-});
-
-test('metered reveal: slice size follows the gesture and is capped below the overscan window', () => {
-  scrollBlockSize = ROW * 2;
-  const h = meteredHandlers();
-  try {
-    const { container } = render(meteredProps(makeList(8, 7), true, 500, h));
-    const port = container.querySelector('.custom-scrollbar') as HTMLElement;
-    port.scrollTop = LIVE_EDGE_TOP;
-    fireEvent.scroll(port);
-
-    // A page-sized move would need 11 rows; the cap keeps the pinned row rendered.
-    fireEvent.wheel(port, { deltaY: -800 });
-    expect(h.onPauseReveal).toHaveBeenLastCalledWith(8);
-  } finally {
-    scrollBlockSize = 800;
-  }
-});
-
-test('metered reveal: gesture outrunning the landed rows tops the slice up instead of snapping', () => {
-  scrollBlockSize = ROW * 2;
-  const h = meteredHandlers();
-  try {
-    const { container, rerender } = render(meteredProps(makeList(8, 7), true, 50, h));
-    const port = container.querySelector('.custom-scrollbar') as HTMLElement;
-    port.scrollTop = LIVE_EDGE_TOP;
-    fireEvent.scroll(port);
-
-    fireEvent.wheel(port, { deltaY: -300 });
-    expect(h.onPauseReveal).toHaveBeenLastCalledWith(6);
-
-    // Rows measured shorter than estimated: the pin lands only 200px further,
-    // so the 300px move runs into the fill slot (clamped at 0, 58px short).
-    port.scrollTop = LIVE_EDGE_TOP + 200;
-    rerender(meteredProps(makeList(14, 13), true, 44, h));
-    expect(port.scrollTop).toBe(0);
-    // The open slot is refilled right away: 58px leftover + fill slot → 3 rows.
-    expect(h.onPauseReveal).toHaveBeenCalledTimes(2);
     expect(h.onPauseReveal).toHaveBeenLastCalledWith(3);
+    expect(h.onPauseFlush).not.toHaveBeenCalled();
+    // The rows are in before the wheel handler returns. The viewport is
+    // shifted by exactly their height — the wheel's own 40px are the
+    // browser's to scroll, not added a second time.
+    expect(port.scrollTop).toBe(LIVE_EDGE_TOP + 3 * ROW);
+    // Three telegrams moved from the backlog into the list above the
+    // viewport: still 50 newer ones.
+    expect(screen.getByRole('button', { name: '50 newer telegrams' })).toBeInTheDocument();
+    expect(h.onListFollowChange).not.toHaveBeenCalledWith(true);
+
+    // The browser scrolls for the wheel; the run tops the rows ahead up again.
+    nativeScroll(port, deltaY);
+    await frames(4);
+    expect(revealedRows(h)).toBe(4);
+    expect(port.scrollTop).toBe(LIVE_EDGE_TOP + 4 * ROW + deltaY);
+    // The fourth-newest merged row is now partly on screen.
+    expect(screen.getByRole('button', { name: '49 newer telegrams' })).toBeInTheDocument();
+
+    // Enough rows ahead, list at rest: nothing more is merged.
+    const calls = h.onPauseReveal.mock.calls.length;
+    await frames(6);
+    expect(h.onPauseReveal).toHaveBeenCalledTimes(calls);
+    expect(h.onPauseFlush).not.toHaveBeenCalled();
     expect(h.onListFollowChange).not.toHaveBeenCalledWith(true);
   } finally {
     scrollBlockSize = 800;
   }
 });
 
-test('metered reveal: a slice with every row filtered out requests the next, wider slice', () => {
+test('metered reveal: nothing is merged at rest or by scrolling away from the live edge', async () => {
   scrollBlockSize = ROW * 2;
   const h = meteredHandlers();
-  const rows = makeList(8, 7);
+  const rows = makeList(30, 29);
   try {
     const { container, rerender } = render(meteredProps(rows, true, 50, h));
     const port = container.querySelector('.custom-scrollbar') as HTMLElement;
     port.scrollTop = LIVE_EDGE_TOP;
     fireEvent.scroll(port);
+    await frames(3);
+    // The backlog grows while the list sits at the frozen edge.
+    rerender(meteredProps(rows, true, 51, h));
+    await frames(3);
+    expect(h.onPauseReveal).not.toHaveBeenCalled();
 
-    const deltaY = -40;
-    fireEvent.wheel(port, { deltaY });
-    expect(h.onPauseReveal).toHaveBeenLastCalledWith(2);
+    // Away from the live edge: the wheel and the scrolling it causes.
+    fireEvent.wheel(port, { deltaY: 40 });
+    nativeScroll(port, 40);
+    nativeScroll(port, ROW * 10);
+    await frames(3);
+    expect(h.onPauseReveal).not.toHaveBeenCalled();
 
-    // Backlog shrank but the visible list did not change (rows filtered out):
-    // keep going with a doubled slice, capped.
-    rerender(meteredProps(rows, true, 48, h));
-    expect(h.onPauseReveal).toHaveBeenCalledTimes(2);
-    expect(h.onPauseReveal).toHaveBeenLastCalledWith(4);
-    rerender(meteredProps(rows, true, 44, h));
-    expect(h.onPauseReveal).toHaveBeenCalledTimes(3);
-    expect(h.onPauseReveal).toHaveBeenLastCalledWith(8);
-    expect(port.scrollTop).toBe(LIVE_EDGE_TOP);
-
-    // Backlog drained without a single visible row: parent resumes playing,
-    // the held gesture is applied once, nothing is flushed wholesale.
-    rerender(meteredProps(rows, false, 0, h));
-    expect(h.onPauseReveal).toHaveBeenCalledTimes(3);
-    expect(port.scrollTop).toBe(LIVE_EDGE_TOP + deltaY);
+    // Toward the live edge with plenty of merged rows still ahead.
+    fireEvent.wheel(port, { deltaY: -40 });
+    nativeScroll(port, -40);
+    await frames(3);
+    expect(h.onPauseReveal).not.toHaveBeenCalled();
     expect(h.onPauseFlush).not.toHaveBeenCalled();
   } finally {
     scrollBlockSize = 800;
   }
 });
 
-test('metered reveal: passively returning to the newest row with a backlog does not re-follow', () => {
+test('metered reveal: any scroll toward the live edge feeds once the rows ahead run low; the viewport moves by the inserted height only', async () => {
+  scrollBlockSize = ROW * 2;
+  const h = meteredHandlers();
+  try {
+    const { container } = render(
+      <FeedHarness initial={makeList(30, 29)} backlog={makePausedAfter(50, 29)} handlers={h} />,
+    );
+    const port = container.querySelector('.custom-scrollbar') as HTMLElement;
+    port.scrollTop = ROW * 10;
+    fireEvent.scroll(port);
+    expect(h.onPauseReveal).not.toHaveBeenCalled();
+
+    // A scroll event alone — touch, scrollbar, keys; no wheel involved —
+    // leaves 150px of merged rows ahead, less than one viewport (170px).
+    const landed = LIVE_EDGE_TOP + 150;
+    nativeScroll(port, landed - port.scrollTop);
+    // Topped up to one and a half viewports: 2 rows, in the same task.
+    expect(h.onPauseReveal).toHaveBeenCalledTimes(1);
+    expect(h.onPauseReveal).toHaveBeenLastCalledWith(2);
+    expect(port.scrollTop).toBe(landed + 2 * ROW);
+    // One merged row was above the viewport before, three are now.
+    expect(screen.getByRole('button', { name: '51 newer telegrams' })).toBeInTheDocument();
+    expect(h.onListFollowChange).not.toHaveBeenCalledWith(true);
+
+    await frames(4);
+    expect(h.onPauseReveal).toHaveBeenCalledTimes(1);
+    expect(port.scrollTop).toBe(landed + 2 * ROW);
+  } finally {
+    scrollBlockSize = 800;
+  }
+});
+
+test('metered reveal: a wheel the fill stop clamps is made up for once the rows are in', async () => {
+  scrollBlockSize = ROW * 2;
+  const h = meteredHandlers();
+  try {
+    const { container } = render(
+      <FeedHarness initial={makeList(8, 7)} backlog={makePausedAfter(50, 7)} handlers={h} />,
+    );
+    const port = container.querySelector('.custom-scrollbar') as HTMLElement;
+    port.scrollTop = LIVE_EDGE_TOP;
+    fireEvent.scroll(port);
+
+    // 300px toward newer with 43px of scroll range left: the browser can
+    // take 43 of them, 257 are clamped away.
+    const deltaY = -300;
+    fireEvent.wheel(port, { deltaY });
+    expect(h.onPauseReveal).toHaveBeenCalledTimes(1);
+    // Rows for the clamped part and the lookahead, capped per batch.
+    expect(h.onPauseReveal).toHaveBeenLastCalledWith(7);
+    // The payout into the merged rows has started, but not in one jump.
+    const merged = LIVE_EDGE_TOP + 7 * ROW;
+    expect(port.scrollTop).toBeLessThan(merged);
+    expect(port.scrollTop).toBeGreaterThan(merged - 257 / 2);
+
+    // The browser's part of the wheel.
+    nativeScroll(port, -LIVE_EDGE_TOP);
+    await frames(30);
+    // In the end the list has travelled the full wheel delta — once.
+    const travelled = LIVE_EDGE_TOP + revealedRows(h) * ROW - port.scrollTop;
+    expect(travelled).toBeCloseTo(-deltaY, 0);
+    expect(h.onPauseFlush).not.toHaveBeenCalled();
+    expect(h.onListFollowChange).not.toHaveBeenCalledWith(true);
+  } finally {
+    scrollBlockSize = 800;
+  }
+});
+
+test('metered reveal: turning around drops what was still owed toward the live edge', async () => {
+  scrollBlockSize = ROW * 2;
+  const h = meteredHandlers();
+  try {
+    const { container } = render(
+      <FeedHarness initial={makeList(8, 7)} backlog={makePausedAfter(50, 7)} handlers={h} />,
+    );
+    const port = container.querySelector('.custom-scrollbar') as HTMLElement;
+    port.scrollTop = LIVE_EDGE_TOP;
+    fireEvent.scroll(port);
+
+    fireEvent.wheel(port, { deltaY: -300 });
+    expect(h.onPauseReveal).toHaveBeenCalledTimes(1);
+
+    // The user scrolls back toward older rows before the rest was paid out.
+    nativeScroll(port, 60);
+    const turned = port.scrollTop;
+    await frames(10);
+    expect(port.scrollTop).toBe(turned);
+    expect(h.onPauseReveal).toHaveBeenCalledTimes(1);
+  } finally {
+    scrollBlockSize = 800;
+  }
+});
+
+test('metered reveal: a batch the filters swallow whole moves nothing; the run asks again', async () => {
+  scrollBlockSize = ROW * 2;
+  const h = meteredHandlers();
+  const backlog = makePausedAfter(50, 7);
+  // The parent's filters hide the three oldest backlog telegrams.
+  const swallowed = new Set(backlog.slice(-3).map(anchorKey));
+  try {
+    const { container } = render(
+      <FeedHarness
+        initial={makeList(8, 7)}
+        backlog={backlog}
+        handlers={h}
+        hidden={t => swallowed.has(anchorKey(t))}
+      />,
+    );
+    const port = container.querySelector('.custom-scrollbar') as HTMLElement;
+    port.scrollTop = LIVE_EDGE_TOP;
+    fireEvent.scroll(port);
+
+    fireEvent.wheel(port, { deltaY: -40 });
+    expect(h.onPauseReveal).toHaveBeenCalledTimes(1);
+    expect(h.onPauseReveal).toHaveBeenLastCalledWith(3);
+    // The backlog shrank, the list did not change: the viewport stays put.
+    expect(port.scrollTop).toBe(LIVE_EDGE_TOP);
+
+    // Next frame the run asks for the following rows, which do show up.
+    await frames(5);
+    expect(h.onPauseReveal.mock.calls.length).toBeGreaterThan(1);
+    expect(port.scrollTop).toBe(LIVE_EDGE_TOP + (revealedRows(h) - 3) * ROW);
+    expect(h.onPauseFlush).not.toHaveBeenCalled();
+    expect(h.onListFollowChange).not.toHaveBeenCalledWith(true);
+  } finally {
+    scrollBlockSize = 800;
+  }
+});
+
+test('metered reveal: a batch is sized in rows the filters let through', () => {
+  scrollBlockSize = ROW * 2;
+  const h = meteredHandlers();
+  const filters: ActiveFilters = { ...DEFAULT_FILTERS, sources: ['1.1.1'] };
+  const initial = makeList(8, 7).map(t => ({ ...t, source_address: '1.1.1' }));
+  // Oldest first: shown, hidden, shown, hidden, ...
+  const backlog = makePausedAfter(20, 7).map((t, i, all) => ({
+    ...t,
+    source_address: (all.length - 1 - i) % 2 === 0 ? '1.1.1' : '1.1.2',
+  }));
+  try {
+    const { container } = render(
+      <FeedHarness
+        initial={initial}
+        backlog={backlog}
+        handlers={h}
+        activeFilters={filters}
+        hidden={t => t.source_address !== '1.1.1'}
+      />,
+    );
+    const port = container.querySelector('.custom-scrollbar') as HTMLElement;
+    port.scrollTop = LIVE_EDGE_TOP;
+    fireEvent.scroll(port);
+    expect(screen.getByRole('button', { name: '10 newer telegrams' })).toBeInTheDocument();
+
+    // Three rows are wanted; five backlog telegrams hold three that show.
+    fireEvent.wheel(port, { deltaY: -40 });
+    expect(h.onPauseReveal).toHaveBeenCalledTimes(1);
+    expect(h.onPauseReveal).toHaveBeenLastCalledWith(5);
+    expect(port.scrollTop).toBe(LIVE_EDGE_TOP + 3 * ROW);
+    expect(screen.getByRole('button', { name: '10 newer telegrams' })).toBeInTheDocument();
+  } finally {
+    scrollBlockSize = 800;
+  }
+});
+
+test('metered reveal: returning to the newest row with a backlog feeds it but does not re-follow', () => {
   scrollBlockSize = ROW * 2;
   const h = meteredHandlers();
   try {
@@ -2690,15 +3623,15 @@ test('metered reveal: passively returning to the newest row with a backlog does 
     // Leave the edge, then scroll back onto the newest row.
     port.scrollTop = ROW * 6;
     fireEvent.scroll(port);
+    expect(h.onPauseReveal).not.toHaveBeenCalled();
     port.scrollTop = LIVE_EDGE_TOP;
     fireEvent.scroll(port);
     // Re-following would hand the whole backlog to a full flush + edge snap.
     expect(h.onListFollowChange).not.toHaveBeenCalledWith(true);
-    expect(h.onPauseReveal).not.toHaveBeenCalled();
-
-    // Only the fill-axis gesture feeds the backlog.
-    fireEvent.wheel(port, { deltaY: -40 });
+    // The move toward the live edge left no merged rows ahead: a batch is
+    // asked for, not the whole backlog.
     expect(h.onPauseReveal).toHaveBeenCalledTimes(1);
+    expect(h.onPauseReveal).toHaveBeenLastCalledWith(3);
     expect(h.onPauseFlush).not.toHaveBeenCalled();
   } finally {
     scrollBlockSize = 800;
@@ -2712,26 +3645,34 @@ test('metered reveal: the fill slot is filled from the backlog instead of rubber
     requestAnimationFrame(() => requestAnimationFrame(() => r()));
   }));
   try {
-    const { container, rerender } = render(meteredProps(makeList(6, 5), true, 2, h));
+    const { container } = render(
+      <FeedHarness initial={makeList(6, 5)} backlog={makePausedAfter(2, 5)} handlers={h} />,
+    );
     const port = container.querySelector('.custom-scrollbar') as HTMLElement;
     await flushFrames();
 
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
-      // The empty fill slot comes on screen with a backlog waiting: fill it.
+      // Scrolled into the empty fill slot with a backlog waiting: its rows
+      // take the slot's place, the viewport keeps what it showed below it.
       port.scrollTop = 0;
       fireEvent.scroll(port);
       expect(h.onPauseReveal).toHaveBeenCalledTimes(1);
+      expect(h.onPauseReveal).toHaveBeenLastCalledWith(2);
+      expect(port.scrollTop).toBe(2 * ROW);
       await act(async () => { vi.advanceTimersByTime(90 + 180); });
-      // No rubber-band while the slice is pending.
-      expect(port.scrollTop).toBe(0);
+      // No rubber-band, no snap to the edge.
+      expect(port.scrollTop).toBe(2 * ROW);
+      expect(h.onPauseFlush).not.toHaveBeenCalled();
 
-      // Backlog gone (parent resumed): the fill padding is a rubber band again.
-      rerender(meteredProps(makeList(8, 7), false, 0, h));
+      // Backlog gone (the pause ended with it): the fill padding is a rubber
+      // band again.
+      port.scrollTop = 0;
       fireEvent.scroll(port);
       await act(async () => { vi.advanceTimersByTime(90); });
       await act(async () => { vi.advanceTimersByTime(180); });
       expect(port.scrollTop).toBe(LIVE_EDGE_TOP);
+      expect(h.onPauseReveal).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }
@@ -2802,18 +3743,25 @@ test('metered reveal: overlay scrollbar thumb pulled past the fill stop feeds th
   }
 });
 
-test('metered reveal on the ascending live edge (bottom) stays seamless', () => {
+test('metered reveal on the ascending live edge (bottom) stays seamless', async () => {
   scrollBlockSize = ROW * 2;
   const h = meteredHandlers();
   const asc: SortConfig = [{ key: 'timestamp', direction: 'asc' }];
-  const frozen = [...makeList(8, 7)].reverse();
-  const revealed = [...makeList(10, 9)].reverse();
   try {
-    const { container, rerender } = render(meteredProps(frozen, true, 20, h, asc));
+    const { container } = render(
+      <FeedHarness
+        initial={[...makeList(8, 7)].reverse()}
+        backlog={makePausedAfter(20, 7)}
+        handlers={h}
+        sort={asc}
+      />,
+    );
     const port = container.querySelector('.custom-scrollbar') as HTMLElement;
     const max = Math.max(0, port.scrollHeight - port.clientHeight);
-    port.scrollTop = Math.max(0, max - LIVE_EDGE_TOP);
+    const edge = Math.max(0, max - LIVE_EDGE_TOP);
+    port.scrollTop = edge;
     fireEvent.scroll(port);
+    expect(screen.getByRole('button', { name: '20 newer telegrams' })).toBeInTheDocument();
 
     fireEvent.wheel(port, { deltaY: -40 }); // toward older: nothing
     expect(h.onPauseReveal).not.toHaveBeenCalled();
@@ -2821,13 +3769,16 @@ test('metered reveal on the ascending live edge (bottom) stays seamless', () => 
     const deltaY = 40;
     fireEvent.wheel(port, { deltaY });
     expect(h.onPauseReveal).toHaveBeenCalledTimes(1);
-    expect(h.onPauseReveal).toHaveBeenLastCalledWith(2);
+    expect(h.onPauseReveal).toHaveBeenLastCalledWith(3);
+    // Appended below the viewport: nothing on screen moves, nothing to
+    // compensate, and the count of newer telegrams is the same.
+    expect(port.scrollTop).toBe(edge);
+    expect(screen.getByRole('button', { name: '20 newer telegrams' })).toBeInTheDocument();
 
-    // Appending at the bottom leaves existing rows in place; the gesture
-    // continues into the new rows.
-    const before = port.scrollTop;
-    rerender(meteredProps(revealed, true, 18, h, asc));
-    expect(port.scrollTop).toBe(before + deltaY);
+    // The wheel's travel is the browser's alone.
+    nativeScroll(port, deltaY);
+    await frames(4);
+    expect(port.scrollTop).toBe(edge + deltaY);
     expect(h.onListFollowChange).not.toHaveBeenCalledWith(true);
     expect(h.onPauseFlush).not.toHaveBeenCalled();
   } finally {
@@ -3028,10 +3979,8 @@ test('manual → auto pause with the spacer on screen fills the slot with one ba
     expect(port.scrollTop).toBe(0);
 
     // The oldest backlog row lands in the slot; the previous edge row keeps
-    // its place. The pin (no-op under jsdom geometry) is simulated by the
-    // prepended height — no snap to the edge, no further slice, still frozen:
-    // no follow.
-    port.scrollTop = ROW;
+    // its place — the viewport moves by the row's height. No snap to the
+    // edge, no further batch at rest, still frozen: no follow.
     rerender(holdProps(makeList(7, 6), { paused: true, manual: false, pausedN: 3, handlers: h }));
     expect(port.scrollTop).toBe(ROW);
     expect(h.onListFollowChange).not.toHaveBeenCalledWith(true);
@@ -3042,29 +3991,36 @@ test('manual → auto pause with the spacer on screen fills the slot with one ba
   }
 });
 
-test('after the slot fill, a wheel that would run into the fill slot continues the metered feed with its full delta', () => {
+test('after the slot fill, a wheel that would run past the scroll range still travels its full delta', async () => {
   scrollBlockSize = 800;
   const h = meteredHandlers();
   try {
     // Edge row sits one row in (the slot row above it), still a backlog.
-    const { container, rerender } = render(meteredProps(makeList(7, 6), true, 3, h));
+    const { container } = render(
+      <FeedHarness initial={makeList(7, 6)} backlog={makePausedAfter(3, 6)} handlers={h} />,
+    );
     const port = container.querySelector('.custom-scrollbar') as HTMLElement;
     port.scrollTop = ROW;
     fireEvent.scroll(port);
     expect(h.onPauseReveal).not.toHaveBeenCalled();
 
-    // 85 → -15: the move crosses the settled edge (43) by 58px — not "at the
-    // edge" by the EPS test, but the browser would clamp it. Reveal instead.
+    // 85 → -15: not "at the edge" by the EPS test, but the browser clamps the
+    // move at 0 and 15px of it are lost. The backlog is merged, the rest paid.
     const deltaY = -100;
+    const rangeBefore = port.scrollHeight - port.clientHeight;
     fireEvent.wheel(port, { deltaY });
     expect(h.onPauseReveal).toHaveBeenCalledTimes(1);
     expect(h.onPauseReveal).toHaveBeenLastCalledWith(3);
+    // The short list's settle pad is held: the grown list must not shrink the
+    // scroll range under the shifted viewport (the browser would clamp it).
+    expect(port.scrollHeight - port.clientHeight).toBeGreaterThanOrEqual(rangeBefore);
 
-    // Pin simulated by the prepended height; the full delta is then applied.
-    port.scrollTop = ROW + 3 * ROW;
-    rerender(meteredProps(makeList(10, 9), true, 0, h));
-    expect(port.scrollTop).toBe(ROW + 3 * ROW + deltaY);
+    // The browser's 85px, then the 15 it could not take.
+    nativeScroll(port, -ROW);
+    await frames(15);
+    expect(port.scrollTop).toBeCloseTo(ROW + 3 * ROW + deltaY, 0);
     expect(h.onListFollowChange).not.toHaveBeenCalledWith(true);
+    expect(h.onPauseFlush).not.toHaveBeenCalled();
   } finally {
     scrollBlockSize = 800;
   }
@@ -3090,22 +4046,14 @@ test('manual → auto pause away from the spacer requests nothing', () => {
   }
 });
 
-test('matched/open send icons stay fully opaque under row hover CSS', () => {
-  // Styles are injected once on mount; keep the assertion scoped to send-icon rules.
-  render(
-    <TelegramTable
-      telegrams={makeList(1, 1)}
-      visibleColumns={visibleColumns}
-      sortConfig={sortConfig}
-      onSort={vi.fn()}
-      activeFilters={DEFAULT_FILTERS}
-      onQuickFilter={vi.fn()}
-    />,
-  );
-  const styleText = Array.from(document.head.querySelectorAll('style'))
-    .map(s => s.textContent ?? '')
-    .join('\n');
-  expect(styleText).toMatch(/\.log-row:hover \.quick-send-btn\[data-send-popover-open\]/);
+test('matched/open send icons stay fully opaque under row hover CSS', async () => {
+  // Shared quick-send rules live in index.css (not the TT injected style tag).
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const styleText = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8');
+  expect(styleText).toMatch(/\.log-row:hover \.quick-send-btn/);
+  expect(styleText).toMatch(/\.log-row\.row-marked \.quick-send-btn/);
+  expect(styleText).toMatch(/\.quick-send-btn\[data-send-popover-open\]/);
   expect(styleText).toMatch(/\.quick-send-btn\[data-send-panel-match\][^}]*opacity:\s*1\s*!important/s);
   expect(styleText).toMatch(/\.quick-send-btn\[data-send-job-active\][^}]*opacity:\s*1\s*!important/s);
   expect(styleText).toMatch(/\.quick-send-btn\[data-send-job-active\][^}]*color:\s*var\(--tt-outgoing\)/s);
@@ -3114,6 +4062,37 @@ test('matched/open send icons stay fully opaque under row hover CSS', () => {
   expect(styleText).toMatch(/\.quick-send-btn\[data-bus-pulse="Incoming"\]:hover[^}]*color:\s*var\(--tt-incoming\)/s);
   expect(styleText).not.toMatch(/quick-send-write-pulse/);
   expect(styleText).toMatch(/\.quick-send-btn:focus[^}]*opacity:\s*1\s*!important/s);
+});
+
+test('marked rows keep quick icons visible without hover', () => {
+  const marked = makeTelegram({ target_address: '1/2/3', raw_hex: 'aa' });
+  const plain = makeTelegram({
+    target_address: '4/5/6',
+    raw_hex: 'bb',
+    timestamp: '2024-01-01T10:00:01.000Z',
+  });
+  const rows = [marked, plain];
+  const { container } = render(withReadPhase(
+    <TelegramTable
+      telegrams={rows}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={DEFAULT_FILTERS}
+      onQuickFilter={vi.fn()}
+      onQuickVisualize={vi.fn()}
+      markedKeys={new Set([anchorKey(marked)])}
+    />,
+    rows,
+  ));
+  const sheet = document.getElementById('spectrumknx-telegram-table-styles');
+  expect(sheet?.textContent).toMatch(/\.log-row\.row-marked \.quick-visualize-btn/);
+  const markedBtn = container.querySelector('.log-row.row-marked .quick-visualize-btn');
+  const plainBtn = container.querySelector('.log-row:not(.row-marked) .quick-visualize-btn');
+  expect(markedBtn).toBeTruthy();
+  expect(plainBtn).toBeTruthy();
+  expect(getComputedStyle(markedBtn!).opacity).toBe('0.6');
+  expect(getComputedStyle(plainBtn!).opacity).toBe('0');
 });
 
 test('activeSendJobAddresses marks matching send icons with data-send-job-active', () => {
@@ -3180,4 +4159,9 @@ test('sendPanelAddresses marks matching send icons with data-send-panel-match', 
   );
   const matched = container.querySelectorAll('.quick-send-btn[data-send-panel-match]');
   expect(matched).toHaveLength(2);
+  // Send icon sits immediately after the GA address text.
+  for (const btn of matched) {
+    const prev = btn.previousElementSibling as HTMLElement | null;
+    expect(prev?.className).toMatch(/highlight-target|tt-addr/);
+  }
 });

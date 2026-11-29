@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode, type UIEvent as ReactUIEvent } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode, type UIEvent as ReactUIEvent } from 'react';
 import { Plus, Minus, AlertTriangle, CheckCircle2, Timer, RotateCcw, X, Send } from 'lucide-react';
 
 import type { FilterOption } from '../types/filters';
 import type { Telegram } from '../hooks/useWebSocket';
 import { useLastSeenValues } from '../hooks/useLastSeenValues';
+import { useLatestTelegram } from '../hooks/telegramFeed';
 import {
   formatDpt,
   parseDptMain,
@@ -18,11 +19,11 @@ import {
 import { GaCombobox } from './GaCombobox';
 import { DptField } from './DptField';
 import { WriteControls, needsValueColumn, readModeButtonMuted } from './WriteControls';
-import { TelegramWhenJump, telegramEventType } from './TelegramWhenJump';
+import { TelegramWhenJump, formatTelegramWhen, telegramEventType } from './TelegramWhenJump';
 import { EventTypeLabel } from './EventTypeLabel';
-import { useGaReadPhase, useReadAnswered } from './GaReadPhase';
-import { secondaryBtn } from '../utils/buttonStyles';
-import { loadRecentGas, pushRecentGa } from '../utils/recentGas';
+import { useGaReadPhase, useReadAnswered, useReadOutcome } from './GaReadPhase';
+import { readModeBtnStyle, secondaryBtn } from '../utils/buttonStyles';
+import { loadRecentGas, pushRecentGa, removeRecentGa } from '../utils/recentGas';
 import { buildWriteDptOptions, dptUnit } from '../utils/dpt';
 import { describeBusPayload, formatBusValueForDpt, type BusPayload } from '../utils/dptValues';
 import { isGroupRead, isGroupResponse, isGroupWrite } from '../utils/groupValueEvents';
@@ -34,7 +35,7 @@ import {
   ROW_OUTLINE_FLASH_MS,
 } from '../utils/rowOutlineFlash';
 import { useRetainFocusThroughDisabled } from '../hooks/useRetainFocusThroughDisabled';
-import { SecondsField } from './SecondsField';
+import { DurationField } from './DurationField';
 import {
   sanitizeSecondsInput,
   rowsEqualForCorrespondence,
@@ -78,7 +79,7 @@ function RetainFocusReadButton({
       className="wtb-read-btn"
       data-wtb-col={dataWtbCol}
       disabled={disabled}
-      style={secondaryBtn(disabled, muted)}
+      style={readModeBtnStyle(disabled, muted, respond)}
       title={title}
       onClick={e => {
         retainClickFocus(e);
@@ -209,9 +210,39 @@ function optimisticNextSendAt(delaySeconds: number): string | null {
   return new Date(Date.now() + delaySeconds * 1000).toISOString();
 }
 
-let rowSeq = 0;
+/**
+ * Row ids must stay unique for the life of the panel. A plain counter resets
+ * when the module hot-reloads while React keeps prior row state — then
+ * `updateRow` patches every row that shares the recycled id.
+ */
+function newRowId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `row-${crypto.randomUUID()}`;
+  }
+  return `row-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/** Reassign ids that collide so each row stays independently editable. */
+// eslint-disable-next-line react-refresh/only-export-components -- unit-tested helper
+export function ensureUniqueRowIds<T extends { id: string }>(rows: T[]): T[] {
+  const seen = new Set<string>();
+  let changed = false;
+  const next = rows.map(r => {
+    if (r.id && !seen.has(r.id)) {
+      seen.add(r.id);
+      return r;
+    }
+    changed = true;
+    let id = newRowId();
+    while (seen.has(id)) id = newRowId();
+    seen.add(id);
+    return { ...r, id };
+  });
+  return changed ? next : rows;
+}
+
 const newRow = (): Row => ({
-  id: `row-${rowSeq++}`, address: '', name: '', dpt: '', value: '', delay: '', every: '', respond: false, busy: false, feedback: null,
+  id: newRowId(), address: '', name: '', dpt: '', value: '', delay: '', every: '', respond: false, busy: false, feedback: null,
   readBaseline: null, statusWatch: null, statusTelegram: null, lastSentTelegram: null,
   scheduledJobId: null,
 });
@@ -483,7 +514,7 @@ function measureColumnCell(cell: HTMLElement, col: number): number {
   const statusShell = cell.querySelector('[data-status-field]') as HTMLElement | null;
   if (statusShell) return measureStatusShell(statusShell);
   const shell = cell.querySelector(
-    '[data-value-field], [data-seconds-field], [data-dpt-field]',
+    '[data-value-field], [data-duration-field], [data-dpt-field]',
   ) as HTMLElement | null;
   if (shell) return measureIntrinsicWidth(shell);
   const glass = cell.querySelector('.glass-input') as HTMLElement | null;
@@ -634,7 +665,7 @@ function loadStoredRows(): Row[] | null {
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed) || parsed.length === 0) return null;
     const str = (v: unknown) => (typeof v === 'string' ? v : '');
-    return parsed.slice(0, MAX_STORED_ROWS).map(p => {
+    return ensureUniqueRowIds(parsed.slice(0, MAX_STORED_ROWS).map(p => {
       const s = p as Partial<StoredRow> | null;
       return {
         ...newRow(),
@@ -654,7 +685,7 @@ function loadStoredRows(): Row[] | null {
           ? s.scheduledJobId
           : null,
       };
-    });
+    }));
   } catch {
     return null;
   }
@@ -739,9 +770,14 @@ function isPendingJobId(id: string | undefined): boolean {
  * Ctrl/cmd-click on minus initializes only that row and cancels only its job.
  *
  * Rows persist to localStorage so toggling the panel keeps its state (#254).
+ *
+ * Memoized (stays mounted while hidden): it renders for its own props and for
+ * the bus feed it follows, not with each render of the page around it.
  */
-export function WriteToBusPanel({
-  targets, latestTelegram, dptCatalog = [], onGotoTelegram,
+export const WriteToBusPanel = memo(WriteToBusPanelImpl);
+
+function WriteToBusPanelImpl({
+  targets, latestTelegram: latestTelegramProp, dptCatalog = [], onGotoTelegram,
   onTopRowHintChange,
   onPanelAddressesChange,
   ctrlSendRequest = null,
@@ -752,7 +788,25 @@ export function WriteToBusPanel({
   onGaJobStatusesChange,
   embedded = false,
 }: Props) {
-  const [rows, setRows] = useState<Row[]>(() => loadStoredRows() ?? [newRow()]);
+  const [rows, setRows] = useState<Row[]>(() => ensureUniqueRowIds(loadStoredRows() ?? [newRow()]));
+  // Not handed the newest telegram: follow the feed, so the parent does not
+  // have to render per telegram. Everything the panel does with a telegram is
+  // per row and by the row's group address (last value, status binding, the
+  // Read a job claims), so only the telegrams of its rows' addresses reach it;
+  // the rest of the bus traffic does not render the panel.
+  const feedAddresses = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of rows) {
+      const address = r.address.trim();
+      if (address) set.add(address);
+    }
+    return set;
+  }, [rows]);
+  const ofPanelRow = useCallback(
+    (t: Telegram) => feedAddresses.has(t.target_address.trim()),
+    [feedAddresses],
+  );
+  const latestTelegram = useLatestTelegram(latestTelegramProp, ofPanelRow);
   const [recentGas, setRecentGas] = useState<string[]>(loadRecentGas);
   const [flashRowId, setFlashRowId] = useState<string | null>(null);
   const [flashNonce, setFlashNonce] = useState(0);
@@ -815,6 +869,31 @@ export function WriteToBusPanel({
     rowsRef.current = rows;
     jobsByRowIdRef.current = jobsByRowId;
   });
+
+  // Hot reload can leave several rows on one id while React keeps prior state —
+  // repair before an edit would patch every twin, and move any job with the row.
+  useLayoutEffect(() => {
+    const unique = ensureUniqueRowIds(rows);
+    if (unique === rows) return;
+    setJobsByRowId(prev => {
+      let next = prev;
+      const moved = new Set<string>();
+      rows.forEach((old, i) => {
+        const neu = unique[i];
+        if (!neu || old.id === neu.id || moved.has(old.id)) return;
+        const job = next[old.id];
+        if (!job) return;
+        if (next === prev) next = { ...prev };
+        next[neu.id] = job;
+        delete next[old.id];
+        moved.add(old.id);
+      });
+      if (next !== prev) jobsByRowIdRef.current = next;
+      return next;
+    });
+    rowsRef.current = unique;
+    setRows(unique);
+  }, [rows]);
 
   const byAddress = useMemo(() => {
     const m = new Map<string, FilterOption>();
@@ -1179,7 +1258,15 @@ export function WriteToBusPanel({
   }, [onPanelAddressesChange]);
 
   const updateRow = (id: string, patch: Partial<Row>) =>
-    setRows(rs => rs.map(r => (r.id === id ? { ...r, ...patch } : r)));
+    setRows(rs => {
+      // Only the first match — duplicate ids (hot-reload) must not share edits.
+      let found = false;
+      return rs.map(r => {
+        if (r.id !== id || found) return r;
+        found = true;
+        return { ...r, ...patch };
+      });
+    });
 
   /**
    * Detach this row from any scheduled job in local state. Returns the prior
@@ -1287,6 +1374,10 @@ export function WriteToBusPanel({
     const owned = detachRowJob(id);
     setRows(rs => (rs.length > 1 ? rs.filter(r => r.id !== id) : rs));
     void cancelDetachedJob(id, owned);
+  };
+
+  const forgetGa = (address: string) => {
+    setRecentGas(removeRecentGa(address));
   };
 
   const rememberGa = (address: string) => {
@@ -1475,10 +1566,16 @@ export function WriteToBusPanel({
   };
 
   // Typing updates only the field being edited. The other field follows when
-  // editing finishes: blur, Enter, or a suggestion pick (the pick passes `option`).
+  // editing finishes: blur, Enter, clear, or a suggestion pick (the pick passes `option`).
+  // Whitespace-only is still content (not empty) — only '' clears/resets.
   const onAddressChange = (id: string, next: string, option?: FilterOption) => {
     if (option) {
       applyResolved(id, option);
+      return;
+    }
+    // Emptying GA also clears the paired name immediately (full row reset on commit).
+    if (next === '') {
+      updateRow(id, { address: '', name: '', dpt: '', ...clearStatusPatch() });
       return;
     }
     const match = byAddress.get(next.trim());
@@ -1509,10 +1606,14 @@ export function WriteToBusPanel({
   };
 
   const onAddressCommit = (id: string, text: string) => {
-    const trimmed = text.trim();
-    // Empty GA clears the whole row (same as initialize / reset).
-    if (!trimmed) {
+    // Truly empty clears the whole row. Whitespace-only is content → invalid → revert.
+    if (text === '') {
       resetRow(id);
+      return;
+    }
+    const trimmed = text.trim();
+    if (!trimmed) {
+      restoreGaFocusSnapshot(id);
       return;
     }
     const match = byAddress.get(trimmed);
@@ -1537,6 +1638,18 @@ export function WriteToBusPanel({
       applyResolved(id, option);
       return;
     }
+    // Emptying a *non-empty* name also clears the paired GA (full row reset on commit).
+    // Already-empty name (free-entry / unnamed) must not wipe the address.
+    // Whitespace-only is still content — not an empty clear.
+    if (next === '') {
+      const row = rowsRef.current.find(r => r.id === id);
+      if ((row?.name ?? '') !== '') {
+        updateRow(id, { address: '', name: '', dpt: '', ...clearStatusPatch() });
+      } else {
+        updateRow(id, { name: '', ...clearStatusPatch() });
+      }
+      return;
+    }
     updateRow(id, { name: next, ...clearStatusPatch() });
   };
 
@@ -1547,9 +1660,23 @@ export function WriteToBusPanel({
   };
 
   const onNameCommit = (id: string, text: string) => {
+    const prev = nameFocusSnapshotRef.current.get(id)
+      ?? rowsRef.current.find(r => r.id === id)?.name
+      ?? '';
+    // Truly empty: reset only when the user cleared a previously non-empty name
+    // (blanks count as non-empty). Empty name + GA stays: keep the address.
+    if (text === '') {
+      if (prev !== '') {
+        resetRow(id);
+      } else {
+        updateRow(id, { name: '' });
+      }
+      return;
+    }
     const trimmed = text.trim();
     if (!trimmed) {
-      updateRow(id, { name: '' });
+      // Whitespace-only is non-empty but not a valid name → restore.
+      updateRow(id, { name: prev, ...clearStatusPatch() });
       return;
     }
     const match = resolveName(trimmed, targets);
@@ -1562,7 +1689,6 @@ export function WriteToBusPanel({
       return;
     }
     // Unknown name → restore the pre-edit name (do not keep free-entry names).
-    const prev = nameFocusSnapshotRef.current.get(id) ?? '';
     updateRow(id, { name: prev, ...clearStatusPatch() });
   };
 
@@ -1958,10 +2084,9 @@ export function WriteToBusPanel({
           const rowJob = jobsByRowId[row.id] ?? null;
           const showJob = isLiveJob(rowJob);
           const statusTelegram = visibleStatusTelegram(row, showJob ? rowJob : null, lastTelegram);
-          // Suggestions follow this row's DPT. An empty field starts from the
-          // project main. Another row with the same GA keeps its own list.
-          const rowDptMain = row.dpt.trim() ? parseDptMain(row.dpt) : null;
-          const listMain = rowDptMain ?? known?.main ?? null;
+          // Constrain suggestions only when the project assigns a DPT.
+          // GAs without a project DPT keep the full catalog after a pick.
+          const listMain = known?.main ?? null;
           const allowedDpts = listMain == null
             ? dptOptions
             : dptOptions.filter(o => Number(o.key.split('.')[0]) === listMain);
@@ -2032,6 +2157,7 @@ export function WriteToBusPanel({
                   onFocus={() => snapshotGaFocus(row.id)}
                   options={targets}
                   recentAddresses={recentGas}
+                  onRemoveRecent={forgetGa}
                   placeholder="GA"
                   width="100%"
                   disabled={showJob}
@@ -2065,6 +2191,7 @@ export function WriteToBusPanel({
                       onFocus={() => snapshotNameFocus(row.id)}
                       options={targets}
                       recentAddresses={recentGas}
+                      onRemoveRecent={forgetGa}
                       placeholder="Group name"
                       width="100%"
                       disabled={showJob}
@@ -2085,7 +2212,7 @@ export function WriteToBusPanel({
                       onJump={() => lastTelegram && onGotoTelegram?.(lastTelegram)}
                     />
                   </div>
-                  <SecondsField
+                  <DurationField
                     col="4"
                     placeholder={delayPlaceholder}
                     value={row.delay}
@@ -2099,7 +2226,7 @@ export function WriteToBusPanel({
                     }
                     disabled={showJob || !addressValid}
                   />
-                  <SecondsField
+                  <DurationField
                     col="5"
                     placeholder={everyPlaceholder}
                     value={row.every}
@@ -2319,6 +2446,25 @@ export function WriteToBusPanel({
         .wtb-mid-h-scroll::-webkit-scrollbar {
           width: ${SCROLLBAR_GUTTER_PX}px;
           height: ${SCROLLBAR_GUTTER_PX}px;
+        }
+        .wtb-h-scroll::-webkit-scrollbar-thumb,
+        .wtb-scrollport::-webkit-scrollbar-thumb,
+        .wtb-mid-h-scroll::-webkit-scrollbar-thumb {
+          background: var(--scrollbar-thumb);
+          border-radius: 10px;
+        }
+        .wtb-h-scroll::-webkit-scrollbar-thumb:hover,
+        .wtb-h-scroll::-webkit-scrollbar-thumb:active,
+        .wtb-scrollport::-webkit-scrollbar-thumb:hover,
+        .wtb-scrollport::-webkit-scrollbar-thumb:active,
+        .wtb-mid-h-scroll::-webkit-scrollbar-thumb:hover,
+        .wtb-mid-h-scroll::-webkit-scrollbar-thumb:active {
+          background: var(--scrollbar-thumb-hover);
+        }
+        .wtb-h-scroll::-webkit-scrollbar-track,
+        .wtb-scrollport::-webkit-scrollbar-track,
+        .wtb-mid-h-scroll::-webkit-scrollbar-track {
+          background: transparent;
         }
         .wtb-mid-clip {
           background: transparent;
@@ -2667,20 +2813,55 @@ function busPulseDir(direction: string | null | undefined): 'Incoming' | 'Outgoi
   return direction === 'Incoming' || direction === 'Outgoing' ? direction : null;
 }
 
+/** Must match `animation: bus-pulse 0.42s` in index.css. */
+const LAST_VALUE_PULSE_MS = 420;
+
 function LastValue({ telegram, dpt }: { telegram: Telegram | undefined; dpt: string }) {
   const hasValue = telegram != null && telegram.simplified_type !== 'Read';
+  const dir = hasValue ? busPulseDir(telegram.direction) : null;
+  // One-shot pulse on new telegrams; resting color stays via data-bus-dir.
+  const [pulse, setPulse] = useState<'Incoming' | 'Outgoing' | null>(null);
+  const seenTsRef = useRef<string | null>(null);
+  const pulsingRef = useRef(false);
+  const timerRef = useRef(0);
+
+  useEffect(() => () => window.clearTimeout(timerRef.current), []);
+
+  useEffect(() => {
+    if (!telegram || telegram.simplified_type === 'Read') return;
+    const nextDir = busPulseDir(telegram.direction);
+    if (!nextDir) return;
+    if (seenTsRef.current === telegram.timestamp) return;
+    const isHydrate = seenTsRef.current === null;
+    seenTsRef.current = telegram.timestamp;
+    // First paint from /api/telegrams/last: color only, no flash.
+    if (isHydrate) return;
+    // Busy GAs: skip while a pulse is already playing (avoids constant scale/brightness flicker).
+    if (pulsingRef.current) return;
+    pulsingRef.current = true;
+    setPulse(nextDir);
+    window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => {
+      setPulse(null);
+      pulsingRef.current = false;
+    }, LAST_VALUE_PULSE_MS);
+  }, [telegram]);
+
   if (!hasValue) return <span aria-hidden style={{ display: 'inline-block', height: 18 }} />;
+  const effectiveDpt = dpt
+    || telegram.dpt
+    || formatDpt(telegram.dpt_main, telegram.dpt_sub);
   return (
     <span
       className="wtb-last-value"
-      title={`Last telegram on this group address: ${telegramEventType(telegram)} from ${telegram.source_address}${telegram.source_name ? ` (${telegram.source_name})` : ''}, ${new Date(telegram.timestamp).toLocaleString()}`}
+      title={`Last telegram on this group address: ${telegramEventType(telegram)} from ${telegram.source_address}${telegram.source_name ? ` (${telegram.source_name})` : ''}, ${formatTelegramWhen(telegram.timestamp)}`}
     >
       <span style={{ color: 'var(--text-dim)' }}>last value:</span>
       <BusValueText
         value={telegram}
-        dpt={dpt}
-        pulse={busPulseDir(telegram.direction)}
-        pulseKey={telegram.timestamp}
+        dpt={effectiveDpt}
+        dir={dir}
+        pulse={pulse}
       />
       <style>{`
         .wtb-last-value {
@@ -2703,6 +2884,7 @@ function EventCell({
   onJump: () => void;
 }) {
   const readAnswered = useReadAnswered(telegram);
+  const readOutcome = useReadOutcome(telegram);
   if (!telegram) {
     return <TelegramWhenJump empty reserveJump />;
   }
@@ -2710,7 +2892,8 @@ function EventCell({
     <TelegramWhenJump
       timestamp={telegram.timestamp}
       eventType={telegramEventType(telegram)}
-              readAnswered={readAnswered}
+      readAnswered={readAnswered}
+      readOutcome={readOutcome}
       onJump={canJump ? onJump : undefined}
       reserveJump={!canJump}
       style={{ width: '100%' }}
@@ -2796,6 +2979,7 @@ export function SendJobStatusField({
   onJump: () => void;
 }) {
   const historyAnswered = useReadAnswered(statusTelegram);
+  const historyOutcome = useReadOutcome(statusTelegram);
   const jobLive = job != null && (job.state === 'waiting' || job.state === 'running');
   const jobWaiting = job != null && job.state === 'waiting';
   const jobCyclic = jobLive && Boolean(job.interval_seconds);
@@ -3077,6 +3261,7 @@ export function SendJobStatusField({
                     <EventTypeLabel
                       kind={telegramEventType(statusTelegram)}
                       answered={historyAnswered}
+                      outcome={historyOutcome}
                     />
                   ) : (
                     <span aria-hidden>{'\u00a0'}</span>

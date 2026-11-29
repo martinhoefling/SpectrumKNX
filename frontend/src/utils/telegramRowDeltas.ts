@@ -9,8 +9,11 @@ export type TelegramRowOf<T> = T & RowDelta;
 interface Stamped { timestamp: string }
 
 function timeMs(timestamp: string): number {
-  return new Date(timestamp).getTime();
+  return Date.parse(timestamp);
 }
+
+/** Time of the row at an index; a full build reads it from a parsed array. */
+type TimeAt = (idx: number) => number;
 
 function formatDeltaMs(diffMs: number, sign: '+' | '-'): string {
   const mm = String(Math.floor(diffMs / 60000)).padStart(2, '0');
@@ -19,31 +22,40 @@ function formatDeltaMs(diffMs: number, sign: '+' | '-'): string {
   return `${sign} ${mm}:${ss}.${ms}`;
 }
 
-/** Min/max without spreading the timestamp array into `Math.min` / `Math.max`. */
-export function timestampBounds(
-  items: readonly Stamped[],
+function boundsOf(
+  count: number,
+  timeAt: TimeAt,
   direction: 'asc' | 'desc' | null,
 ): { minTs: number; maxTs: number } {
-  if (items.length === 0) return { minTs: Infinity, maxTs: -Infinity };
+  if (count === 0) return { minTs: Infinity, maxTs: -Infinity };
   if (direction === 'asc' || direction === 'desc') {
-    const a = timeMs(items[0].timestamp);
-    const b = timeMs(items[items.length - 1].timestamp);
+    const a = timeAt(0);
+    const b = timeAt(count - 1);
     return a <= b ? { minTs: a, maxTs: b } : { minTs: b, maxTs: a };
   }
   let minTs = Infinity;
   let maxTs = -Infinity;
-  for (let i = 0; i < items.length; i++) {
-    const ts = timeMs(items[i].timestamp);
+  for (let i = 0; i < count; i++) {
+    const ts = timeAt(i);
     if (ts < minTs) minTs = ts;
     if (ts > maxTs) maxTs = ts;
   }
   return { minTs, maxTs };
 }
 
+/** Min/max without spreading the timestamp array into `Math.min` / `Math.max`. */
+export function timestampBounds(
+  items: readonly Stamped[],
+  direction: 'asc' | 'desc' | null,
+): { minTs: number; maxTs: number } {
+  return boundsOf(items.length, i => timeMs(items[i].timestamp), direction);
+}
+
 function withDelta<T extends Stamped>(
   t: T,
   idx: number,
-  items: readonly Stamped[],
+  count: number,
+  timeAt: TimeAt,
   minTs: number,
   maxTs: number,
   timeSortDirection: 'asc' | 'desc' | null,
@@ -51,11 +63,11 @@ function withDelta<T extends Stamped>(
   let deltaStr: string | null = null;
   let deltaNextStr: string | null = null;
   let deltaMs: number | null = null;
-  const currTs = timeMs(t.timestamp);
+  const currTs = timeAt(idx);
   const hasOlderInList = currTs > minTs;
   const hasYoungerInList = currTs < maxTs;
   if (idx > 0) {
-    const prev = timeMs(items[idx - 1].timestamp);
+    const prev = timeAt(idx - 1);
     const rawDiff = currTs - prev;
     deltaMs = Math.abs(rawDiff);
     const sign: '+' | '-' = timeSortDirection
@@ -64,8 +76,8 @@ function withDelta<T extends Stamped>(
     const hasRequiredNeighbor = sign === '+' ? hasOlderInList : hasYoungerInList;
     deltaStr = hasRequiredNeighbor ? formatDeltaMs(deltaMs, sign) : null;
   }
-  if (idx < items.length - 1) {
-    const next = timeMs(items[idx + 1].timestamp);
+  if (idx < count - 1) {
+    const next = timeAt(idx + 1);
     const rawDiffToNext = next - currTs;
     const nextSign: '+' | '-' = timeSortDirection
       ? (timeSortDirection === 'asc' ? '-' : '+')
@@ -80,9 +92,18 @@ export function buildTelegramRows<T extends Stamped>(
   items: readonly T[],
   timeSortDirection: 'asc' | 'desc' | null,
 ): TelegramRowOf<T>[] {
-  if (items.length === 0) return [];
-  const { minTs, maxTs } = timestampBounds(items, timeSortDirection);
-  return items.map((t, idx) => withDelta(t, idx, items, minTs, maxTs, timeSortDirection));
+  const count = items.length;
+  if (count === 0) return [];
+  // Parse every timestamp once; each row needs its own and both neighbours'.
+  const times = new Array<number>(count);
+  for (let i = 0; i < count; i++) times[i] = timeMs(items[i].timestamp);
+  const timeAt: TimeAt = i => times[i];
+  const { minTs, maxTs } = boundsOf(count, timeAt, timeSortDirection);
+  const rows = new Array<TelegramRowOf<T>>(count);
+  for (let i = 0; i < count; i++) {
+    rows[i] = withDelta(items[i], i, count, timeAt, minTs, maxTs, timeSortDirection);
+  }
+  return rows;
 }
 
 export interface RowPatch<T> {
@@ -111,7 +132,9 @@ export function patchTelegramRows<T extends Stamped>(
   if (edge.dest + edge.keep > items.length) return null;
   if (edge.keep > 0 && items[edge.dest] !== edge.prev[edge.prevFrom]) return null;
 
-  const { minTs, maxTs } = timestampBounds(items, direction);
+  // Only the new and boundary rows are rebuilt, so their times are parsed on demand.
+  const timeAt: TimeAt = i => timeMs(items[i].timestamp);
+  const { minTs, maxTs } = boundsOf(items.length, timeAt, direction);
   const out = new Array<TelegramRowOf<T>>(items.length);
   for (let i = 0; i < edge.keep; i++) out[edge.dest + i] = prevRows[edge.prevFrom + i];
 
@@ -125,6 +148,8 @@ export function patchTelegramRows<T extends Stamped>(
       dirty.add(last);
     }
   }
-  for (const idx of dirty) out[idx] = withDelta(items[idx], idx, items, minTs, maxTs, direction);
+  for (const idx of dirty) {
+    out[idx] = withDelta(items[idx], idx, items.length, timeAt, minTs, maxTs, direction);
+  }
   return out;
 }

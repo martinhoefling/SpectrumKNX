@@ -19,7 +19,10 @@ import {
 } from '../utils/dptValues';
 import { boolBtn, primaryBtn } from '../utils/buttonStyles';
 import { focusVisible, useRetainFocusThroughDisabled } from '../hooks/useRetainFocusThroughDisabled';
+import { PORTAL_MENU_Z, useValuehelpField } from '../hooks/useValuehelpField';
 import { selectAllMouseDown, selectInputText } from '../utils/selectInputText';
+import { FIELD_CLEAR_SLOT_PX, FieldClearButton, FieldClearSlot } from './FieldClearButton';
+import { SuggestionList, type SuggestionRow } from './SuggestionList';
 import { ThemedDatetimePicker } from './ThemedDatetimePicker';
 
 /** Leftmost write/send button in the send column (DOM order; skip Read / sendEnd). */
@@ -135,6 +138,26 @@ const saveRecentValue = (val: string, address?: string | null, dptKey?: string |
   } else if (dptMain != null) {
     saveToKey(`recent_val_dpt_${dptMain}`);
   }
+};
+
+/** Drop a value from every recent-value store key this field reads. */
+const removeRecentValue = (val: string, address?: string | null, dptKey?: string | null, dptMain?: number | null) => {
+  const trimmed = val.trim();
+  if (!trimmed) return;
+  const removeFromKey = (storeKey: string) => {
+    try {
+      const raw = localStorage.getItem(storeKey);
+      if (!raw) return;
+      const cur: string[] = JSON.parse(raw);
+      if (!Array.isArray(cur)) return;
+      localStorage.setItem(storeKey, JSON.stringify(cur.filter(v => v !== trimmed)));
+    } catch {
+      // ignore
+    }
+  };
+  if (address) removeFromKey(`recent_val_ga_${address}`);
+  if (dptKey) removeFromKey(`recent_val_dpt_${dptKey}`);
+  else if (dptMain != null) removeFromKey(`recent_val_dpt_${dptMain}`);
 };
 
 /** Filter recents by the current input; exact/prefix before infix, MRU within a rank. */
@@ -265,8 +288,6 @@ export function readModeButtonMuted(
 }
 
 /** Above the send popover (z-index 1000) so a portaled value list stays visible. */
-const PORTAL_MENU_Z = 1100;
-
 const bareInput: CSSProperties = {
   border: 'none',
   outline: 'none',
@@ -282,6 +303,54 @@ function valueInputCh(value: string, placeholder: string): number {
   return Math.max(value.length, placeholder.length, 4) + 1;
 }
 
+/** Chevron that swaps to clear X on field hover when the free-value field is non-empty. */
+function FreeValueClearChevron({
+  disabled,
+  canClear,
+  showClear,
+  onClear,
+  onToggle,
+  chevronRef,
+}: {
+  disabled?: boolean;
+  canClear: boolean;
+  showClear: boolean;
+  onClear: () => void;
+  onToggle: () => void;
+  chevronRef: Ref<HTMLButtonElement>;
+}) {
+  return (
+    <span style={{ marginLeft: 'auto', flexShrink: 0, display: 'inline-flex' }}>
+      <FieldClearSlot
+        showClear={canClear && showClear}
+        onClear={onClear}
+        disabled={disabled}
+        size={13}
+      >
+        <button
+          ref={chevronRef}
+          type="button"
+          className="icon-button"
+          data-value-chevron
+          aria-label="Toggle recent values"
+          tabIndex={-1}
+          disabled={disabled}
+          onMouseDown={e => { e.preventDefault(); e.stopPropagation(); }}
+          onClick={onToggle}
+          style={{
+            color: 'var(--text-dim)',
+            padding: '0.05rem',
+            flexShrink: 0,
+            pointerEvents: disabled ? 'none' : undefined,
+          }}
+        >
+          <ChevronDown size={13} />
+        </button>
+      </FieldClearSlot>
+    </span>
+  );
+}
+
 /** glass-input shell fills the value track; unit then optional trailing (e.g. chevron). */
 function ValueFieldShell({
   unit,
@@ -291,48 +360,84 @@ function ValueFieldShell({
   style,
   onMouseDown,
   shellRef,
+  onClear,
+  clearable = false,
+  clearDisabled = false,
 }: {
   unit?: string | null;
   showUnit: boolean;
-  trailing?: ReactNode;
+  /** Static node, or a function of shell hover (for A-pattern chevron ↔ Clear). */
+  trailing?: ReactNode | ((hovered: boolean) => ReactNode);
   children: ReactNode;
   style?: CSSProperties;
   onMouseDown?: (e: MouseEvent) => void;
   shellRef?: Ref<HTMLDivElement>;
+  /** When set with no trailing chevron, hover swaps unit ↔ clear X (pattern B). */
+  onClear?: () => void;
+  clearable?: boolean;
+  clearDisabled?: boolean;
 }) {
+  const [hovered, setHovered] = useState(false);
   const unitVisible = Boolean(showUnit && unit);
+  const trailingNode = typeof trailing === 'function' ? trailing(hovered) : trailing;
+  // Precedence: chevron (trailing) → A handled by trailing; else unit → B.
+  const unitClear = Boolean(onClear && clearable && unitVisible && !trailingNode);
   return (
     <div
       ref={shellRef}
       data-value-field
       className="glass-input"
       onMouseDown={onMouseDown}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
       style={{
         display: 'inline-flex',
         alignItems: 'center',
         width: '100%',
         maxWidth: '100%',
         boxSizing: 'border-box',
-        padding: trailing ? '0.2rem 0.3rem 0.2rem 0.35rem' : '0.2rem 0.35rem',
-        gap: unitVisible || trailing ? '0.3rem' : undefined,
+        padding: trailingNode ? '0.2rem 0.3rem 0.2rem 0.35rem' : '0.2rem 0.35rem',
+        gap: unitVisible || trailingNode ? '0.3rem' : undefined,
         ...style,
       }}
     >
       {children}
       {unitVisible && (
-        <span
-          style={{
-            fontSize: '0.72rem',
-            color: 'var(--text-dim)',
-            whiteSpace: 'nowrap',
-            flexShrink: 0,
-            pointerEvents: 'none',
-          }}
-        >
-          {unit}
-        </span>
+        unitClear ? (
+          <FieldClearSlot
+            showClear={hovered}
+            onClear={onClear!}
+            disabled={clearDisabled}
+            size={12}
+            style={{ fontSize: '0.72rem', color: 'var(--text-dim)' }}
+          >
+            <span
+              style={{
+                fontSize: '0.72rem',
+                color: 'var(--text-dim)',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+                pointerEvents: 'none',
+              }}
+            >
+              {unit}
+            </span>
+          </FieldClearSlot>
+        ) : (
+          <span
+            style={{
+              fontSize: '0.72rem',
+              color: 'var(--text-dim)',
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
+              pointerEvents: 'none',
+            }}
+          >
+            {unit}
+          </span>
+        )
       )}
-      {trailing}
+      {trailingNode}
     </div>
   );
 }
@@ -352,21 +457,16 @@ export function WriteControls({
   valueColProps, sendColProps, reserveValueSlot = true, sendFit = 'fill', sendEnd,
   focusToken = null, layout,
 }: Props) {
-  const [recentsOpen, setRecentsOpen] = useState(false);
-  const [recentsHighlight, setRecentsHighlight] = useState(0);
   const [recentsTick, setRecentsTick] = useState(0);
-  /** Filter recent values only after typing while the list is open (chevron steps use the full list). */
-  const [recentsTypedWhileOpen, setRecentsTypedWhileOpen] = useState(false);
-  const [recentsBox, setRecentsBox] = useState<{ top: number; left: number; width: number } | null>(null);
   const valueInputRef = useRef<HTMLInputElement>(null);
   const valueChevronRef = useRef<HTMLButtonElement>(null);
   const valueShellRef = useRef<HTMLDivElement>(null);
   const sendColRef = useRef<HTMLDivElement>(null);
   const recentsMenuRef = useRef<HTMLDivElement>(null);
-  const recentsOptionRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const recentsOptionRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  /** Highlight index set on focus — blur adopts only after the user moves it (or when completing text). */
+  const recentsFocusHighlightRef = useRef(0);
   const { retainFocusOn, retainClickFocus, setBeforeRestore } = useRetainFocusThroughDisabled(disabled);
-  const recentsKeyboardNav = useRef(false);
-  const skipRecentsFocusOpen = useRef(false);
   const appliedFocusToken = useRef<number | null>(null);
   // The select index belongs to one DPT. A different key reads as the first entry,
   // so changing the DPT does not need an effect to clear a stale pick.
@@ -385,75 +485,41 @@ export function WriteControls({
   );
   const recents = useMemo(
     () => getRecentValues(address, dptKey, dptMain),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- recentsTick re-reads storage after rememberValue saved
     [address, dptKey, dptMain, recentsTick],
   );
+  /** Filter only after typing while open — focus shows the full MRU list. */
+  const [recentsTypedWhileOpen, setRecentsTypedWhileOpen] = useState(false);
   const filteredRecents = useMemo(
     () => (recentsTypedWhileOpen ? filterRecentValues(recents, value) : recents),
     [recents, value, recentsTypedWhileOpen],
   );
   const choices = useMemo(() => discreteDptValues(dptKey), [dptKey]);
-  // -1 = no highlight (cleared by typing); otherwise clamp into the filtered list.
-  const recentsActive = recentsHighlight < 0 || filteredRecents.length === 0
-    ? -1
-    : Math.min(recentsHighlight, filteredRecents.length - 1);
 
-  // Recent values are portaled so overflow:hidden hosts cannot clip them.
-  // Always anchor directly under the value shell — never flip above. Keep
-  // re-measuring while open: the send popover can still move (last-value
-  // load, overlap nudge) after focus already opened recents.
-  // After the menu is mounted, update its position via the DOM only — React
-  // setState on every frame would re-render the value input and clear select-on-focus.
-  useLayoutEffect(() => {
-    if (!recentsOpen) return;
-    let alive = true;
-    let raf = 0;
-    const place = () => {
-      const el = valueShellRef.current;
-      if (!el) return;
-      const r = el.getBoundingClientRect();
-      const width = Math.max(r.width, 120);
-      let left = r.left;
-      if (left + width > window.innerWidth - 8) left = Math.max(8, window.innerWidth - width - 8);
-      const top = r.bottom + 4;
-      const menu = recentsMenuRef.current;
-      if (menu) {
-        menu.style.top = `${top}px`;
-        menu.style.left = `${left}px`;
-        menu.style.width = `${width}px`;
-        return;
-      }
-      setRecentsBox(prev => (
-        prev && prev.top === top && prev.left === left && prev.width === width
-          ? prev
-          : { top, left, width }
-      ));
-    };
-    const tick = () => {
-      if (!alive) return;
-      place();
-      raf = requestAnimationFrame(tick);
-    };
-    place();
-    raf = requestAnimationFrame(tick);
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(place) : null;
-    if (valueShellRef.current) ro?.observe(valueShellRef.current);
-    window.addEventListener('scroll', place, true);
-    window.addEventListener('resize', place);
-    return () => {
-      alive = false;
-      cancelAnimationFrame(raf);
-      ro?.disconnect();
-      window.removeEventListener('scroll', place, true);
-      window.removeEventListener('resize', place);
-    };
-  }, [recentsOpen, filteredRecents.length]);
-
-  // Re-assert select-on-focus after the Werthilfe mounts (open re-render clears it).
-  useLayoutEffect(() => {
-    if (!recentsOpen) return;
-    const el = valueInputRef.current;
-    if (el && document.activeElement === el) el.select();
-  }, [recentsOpen, recentsBox]);
+  const {
+    open: recentsOpen,
+    activeIndex: recentsActive,
+    box: recentsBox,
+    keyboardNav: recentsKeyboardNavRef,
+    skipOpenOnFocusRef: skipRecentsFocusOpenRef,
+    openList: openRecentsList,
+    closeList: closeRecentsList,
+    onFocusOpen: onRecentsFocusOpen,
+    onTyped: onRecentsTyped,
+    handleArrowKey: handleRecentsArrowKey,
+    handleEscape: handleRecentsEscape,
+    handleBlurAdopt: handleRecentsBlurAdopt,
+    markPicked: markRecentsPicked,
+    setHighlight: setRecentsHighlight,
+  } = useValuehelpField({
+    disabled,
+    itemCount: filteredRecents.length,
+    anchorRef: valueShellRef,
+    menuRef: recentsMenuRef,
+    inputRef: valueInputRef,
+    minWidth: 120,
+    continuousPlace: true,
+  });
 
   // Scroll only inside the menu — never the popover/page (that would slide the
   // value field under a fixed list and look like the list opened above it).
@@ -472,7 +538,7 @@ export function WriteControls({
     if (focusToken == null || appliedFocusToken.current === focusToken) return;
     appliedFocusToken.current = focusToken;
     // Allow recents to open on this programmatic focus (panel insert / popover open).
-    skipRecentsFocusOpen.current = false;
+    skipRecentsFocusOpenRef.current = false;
 
     const applyFocus = () => {
       // Only prefer the free-value input when this DPT actually shows one —
@@ -494,15 +560,15 @@ export function WriteControls({
     // Refs / button branch may not be committed yet (popover open) — retry once.
     const raf = requestAnimationFrame(() => { applyFocus(); });
     return () => cancelAnimationFrame(raf);
-  }, [focusToken, dptKey, dptMain]);
+  }, [focusToken, dptKey, dptMain, skipRecentsFocusOpenRef]);
 
   // Value Enter must not reopen the recents list when we re-focus after write.
   useLayoutEffect(() => {
     setBeforeRestore(el => {
-      if (el === valueInputRef.current) skipRecentsFocusOpen.current = true;
+      if (el === valueInputRef.current) skipRecentsFocusOpenRef.current = true;
     });
     return () => setBeforeRestore(null);
-  }, [setBeforeRestore]);
+  }, [setBeforeRestore, skipRecentsFocusOpenRef]);
 
   const retainWriteButtonFocus = (e: MouseEvent<HTMLButtonElement>) => {
     retainClickFocus(e);
@@ -653,7 +719,13 @@ export function WriteControls({
   if (subtype && dptMain === 10) {
     return placeSlots(
         <div {...valueColProps} style={{ ...valueCell, ...valueColProps?.style }}>
-          <ValueFieldShell unit={unit} showUnit={Boolean(value.trim())}>
+          <ValueFieldShell
+            unit={unit}
+            showUnit={Boolean(value.trim())}
+            clearable={Boolean(value.trim())}
+            clearDisabled={disabled}
+            onClear={() => onValueChange('')}
+          >
             <ThemedDatetimePicker
               variant="bare"
               mode="time"
@@ -690,7 +762,13 @@ export function WriteControls({
   if (subtype && dptMain === 11) {
     return placeSlots(
         <div {...valueColProps} style={{ ...valueCell, ...valueColProps?.style }}>
-          <ValueFieldShell unit={unit} showUnit={Boolean(value.trim())}>
+          <ValueFieldShell
+            unit={unit}
+            showUnit={Boolean(value.trim())}
+            clearable={Boolean(value.trim())}
+            clearDisabled={disabled}
+            onClear={() => onValueChange('')}
+          >
             <ThemedDatetimePicker
               variant="bare"
               mode="date"
@@ -726,7 +804,13 @@ export function WriteControls({
   if (subtype && dptMain === 19) {
     return placeSlots(
         <div {...valueColProps} style={{ ...valueCell, ...valueColProps?.style }}>
-          <ValueFieldShell unit={unit} showUnit={Boolean(value.trim())}>
+          <ValueFieldShell
+            unit={unit}
+            showUnit={Boolean(value.trim())}
+            clearable={Boolean(value.trim())}
+            clearDisabled={disabled}
+            onClear={() => onValueChange('')}
+          >
             <ThemedDatetimePicker
               variant="bare"
               mode="datetime"
@@ -789,63 +873,28 @@ export function WriteControls({
   const hasRecents = recents.length > 0;
   const valueEmpty = !value.trim();
 
-  const openRecents = () => {
-    if (!hasRecents) return;
-    setRecentsHighlight(0);
-    recentsKeyboardNav.current = false;
-    setRecentsTypedWhileOpen(false);
-    setRecentsOpen(true);
-  };
-
   const closeRecents = () => {
-    setRecentsOpen(false);
     setRecentsTypedWhileOpen(false);
+    closeRecentsList();
   };
 
   const pickRecent = (val: string) => {
-    onValueChange(val);
-    closeRecents();
-    // Chevron stays visible with recents — land focus there after a Werthilfe pick.
-    queueMicrotask(() => valueChevronRef.current?.focus());
-  };
-
-  /** Chevron ↑/↓: commit previous/next from the full (unfiltered) recents list, wrapping. */
-  const stepRecentFromChevron = (dir: 1 | -1) => {
-    if (recents.length === 0) return;
-    let idx = recents.indexOf(value);
-    if (idx < 0) idx = dir > 0 ? -1 : 0;
-    const next = (idx + dir + recents.length) % recents.length;
-    const val = recents[next];
-    if (val == null) return;
-    onValueChange(val);
+    markRecentsPicked();
     setRecentsTypedWhileOpen(false);
-    setRecentsHighlight(next);
-    setRecentsOpen(true);
-    queueMicrotask(() => valueChevronRef.current?.focus());
+    onValueChange(val);
+    // Chevron is not focusable — keep the input focused without reopening recents.
+    skipRecentsFocusOpenRef.current = true;
+    queueMicrotask(() => valueInputRef.current?.focus());
   };
 
   const onValueKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
-      // Keep Escape from dismissing a parent popover while the value Werthilfe is open.
-      if (recentsOpen) {
-        e.preventDefault();
-        e.stopPropagation();
-        closeRecents();
+      if (handleRecentsEscape(e, snapshot => onValueChange(snapshot))) {
+        setRecentsTypedWhileOpen(false);
       }
       return;
     }
-    if (hasRecents && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
-      e.preventDefault();
-      recentsKeyboardNav.current = true;
-      if (!recentsOpen) { openRecents(); return; }
-      if (filteredRecents.length === 0) return;
-      const dir = e.key === 'ArrowDown' ? 1 : -1;
-      setRecentsHighlight(h => {
-        if (h < 0) return dir > 0 ? 0 : filteredRecents.length - 1;
-        return Math.max(0, Math.min(filteredRecents.length - 1, h + dir));
-      });
-      return;
-    }
+    if (hasRecents && handleRecentsArrowKey(e)) return;
     if (e.key === 'Enter') {
       e.preventDefault();
       if (recentsOpen && recentsActive >= 0 && filteredRecents[recentsActive] != null) {
@@ -861,20 +910,26 @@ export function WriteControls({
     }
   };
 
-  const onValueChevronKeyDown = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      if (recentsOpen) {
-        e.preventDefault();
-        e.stopPropagation();
-        closeRecents();
-      }
-      return;
-    }
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault();
-      stepRecentFromChevron(e.key === 'ArrowDown' ? 1 : -1);
-    }
+  const forgetRecent = (val: string) => {
+    removeRecentValue(val, address, dptKey, dptMain);
+    setRecentsTick(t => t + 1);
   };
+
+  const recentSuggestionItems: SuggestionRow[] = filteredRecents.map((val, i) => ({
+    key: val,
+    active: i === recentsActive,
+    recent: true,
+    onRemoveRecent: () => forgetRecent(val),
+    optionRef: el => { recentsOptionRefs.current[i] = el; },
+    onMouseDown: e => { e.preventDefault(); pickRecent(val); },
+    onMouseEnter: () => {
+      recentsKeyboardNavRef.current = false;
+      setRecentsHighlight(i);
+    },
+    children: (
+      <span style={{ fontSize: '0.78rem', color: 'var(--text-main)' }}>{val}</span>
+    ),
+  }));
 
   return placeSlots(
       <div {...valueColProps} style={{ ...valueCell, ...valueColProps?.style }}>
@@ -882,55 +937,80 @@ export function WriteControls({
           shellRef={valueShellRef}
           unit={unit}
           showUnit={Boolean(value.trim())}
+          clearable={value !== '' && !hasRecents}
+          clearDisabled={disabled}
+          onClear={() => {
+            onValueChange('');
+            skipRecentsFocusOpenRef.current = true;
+            valueInputRef.current?.focus();
+          }}
           onMouseDown={e => {
             if (disabled || !hasRecents) return;
             const target = e.target as HTMLElement;
-            if (target.closest('[data-value-chevron]')) return;
+            if (target.closest('[data-value-chevron], [data-field-clear], [data-field-clear-slot]')) return;
             if (e.defaultPrevented) return;
             const input = valueInputRef.current;
-            const placingCaret = e.target === input && document.activeElement === input;
-            if (!placingCaret) e.preventDefault();
+            // Click toggles: close when open, otherwise open + focus.
+            e.preventDefault();
             if (recentsOpen) {
-              skipRecentsFocusOpen.current = true;
+              skipRecentsFocusOpenRef.current = true;
               closeRecents();
-            } else {
-              openRecents();
+              return;
             }
-            if (!placingCaret) input?.focus();
+            openRecentsList({ highlight: 0 });
+            if (document.activeElement !== input) input?.focus();
           }}
-          trailing={hasRecents ? (
-            <button
-              ref={valueChevronRef}
-              type="button"
-              className="icon-button"
-              data-value-chevron
-              aria-label="Toggle recent values"
-              disabled={disabled}
-              tabIndex={disabled ? -1 : 0}
-              onMouseDown={e => { e.preventDefault(); e.stopPropagation(); }}
-              onKeyDown={onValueChevronKeyDown}
-              onClick={() => {
-                if (disabled) return;
-                if (recentsOpen) {
-                  skipRecentsFocusOpen.current = true;
+          trailing={hasRecents
+            ? (shellHovered => (
+              <FreeValueClearChevron
+                disabled={disabled}
+                canClear={value !== ''}
+                showClear={shellHovered}
+                onClear={() => {
+                  onValueChange('');
                   closeRecents();
-                  valueInputRef.current?.blur();
-                } else {
-                  openRecents();
+                  skipRecentsFocusOpenRef.current = true;
                   valueInputRef.current?.focus();
-                }
-              }}
-              style={{
-                color: 'var(--text-dim)',
-                padding: '0.05rem',
-                flexShrink: 0,
-                marginLeft: 'auto',
-                pointerEvents: disabled ? 'none' : undefined,
-              }}
-            >
-              <ChevronDown size={13} />
-            </button>
-          ) : undefined}
+                }}
+                chevronRef={valueChevronRef}
+                onToggle={() => {
+                  if (disabled) return;
+                  if (recentsOpen) {
+                    skipRecentsFocusOpenRef.current = true;
+                    closeRecents();
+                    valueInputRef.current?.blur();
+                  } else {
+                    openRecentsList({ highlight: 0 });
+                    valueInputRef.current?.focus();
+                  }
+                }}
+              />
+            ))
+            : !unit ? (
+              <span
+                style={{
+                  marginLeft: 'auto',
+                  width: FIELD_CLEAR_SLOT_PX,
+                  height: FIELD_CLEAR_SLOT_PX,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                {value !== '' && (
+                  <FieldClearButton
+                    onClear={() => {
+                      onValueChange('');
+                      skipRecentsFocusOpenRef.current = true;
+                      valueInputRef.current?.focus();
+                    }}
+                    disabled={disabled}
+                    size={13}
+                  />
+                )}
+              </span>
+            ) : undefined}
         >
           <input
             ref={valueInputRef}
@@ -940,29 +1020,49 @@ export function WriteControls({
             placeholder={valuePlaceholder}
             value={value}
             maxLength={textWidth ?? undefined}
-            onMouseDown={selectAllMouseDown}
+          onMouseDown={e => {
+            if (document.activeElement === e.currentTarget) return;
+            selectAllMouseDown(e);
+          }}
             onChange={e => {
               if (disabled) return;
-              recentsKeyboardNav.current = false;
-              setRecentsHighlight(-1);
-              setRecentsTypedWhileOpen(true);
               onValueChange(e.target.value);
-              if (hasRecents) setRecentsOpen(true);
+              if (hasRecents) {
+                setRecentsTypedWhileOpen(true);
+                onRecentsTyped();
+              }
             }}
             onKeyDown={onValueKeyDown}
             onFocus={e => {
               const el = e.currentTarget;
-              if (skipRecentsFocusOpen.current) {
-                skipRecentsFocusOpen.current = false;
-                selectInputText(el);
-                return;
+              if (hasRecents) {
+                setRecentsTypedWhileOpen(false);
+                const idx = recents.indexOf(value);
+                const highlight = idx >= 0 ? idx : 0;
+                recentsFocusHighlightRef.current = highlight;
+                onRecentsFocusOpen(value, { highlight });
+              } else if (skipRecentsFocusOpenRef.current) {
+                skipRecentsFocusOpenRef.current = false;
               }
-              if (hasRecents) openRecents();
               selectInputText(el);
             }}
             onBlur={() => {
-              closeRecents();
-              rememberValue();
+              handleRecentsBlurAdopt({
+                adoptHighlighted: () => {
+                  const chosen = recentsActive >= 0 ? filteredRecents[recentsActive] : undefined;
+                  if (chosen == null || chosen === value) return false;
+                  // Empty field + default focus highlight: keep free text on blur.
+                  // Arrows/hover move the highlight; non-empty text can complete.
+                  const moved = recentsActive !== recentsFocusHighlightRef.current;
+                  if (!moved && value.trim() === '') return false;
+                  pickRecent(chosen);
+                  return true;
+                },
+                commitText: () => {
+                  setRecentsTypedWhileOpen(false);
+                  rememberValue();
+                },
+              });
             }}
             disabled={disabled}
             style={{
@@ -979,56 +1079,17 @@ export function WriteControls({
             }}
           />
         </ValueFieldShell>
-        {recentsOpen && filteredRecents.length > 0 && recentsBox && createPortal(
-          <div
-            ref={recentsMenuRef}
-            data-portaled-menu
-            role="listbox"
-            aria-label="Recent values"
+        {recentsOpen && filteredRecents.length > 0 && recentsBox && (
+          <SuggestionList
+            box={recentsBox}
+            menuRef={recentsMenuRef}
+            ariaLabel="Recent values"
+            maxHeight="150px"
             className="glass"
-            style={{
-              position: 'fixed',
-              top: recentsBox.top,
-              left: recentsBox.left,
-              width: recentsBox.width,
-              maxHeight: '150px',
-              overflowY: 'auto',
-              zIndex: PORTAL_MENU_Z,
-              borderRadius: '6px',
-              border: '1px solid var(--border-color)',
-              boxShadow: 'var(--shadow-lg)',
-              background: 'var(--bg-panel)',
-              padding: '0.25rem',
-            }}
-          >
-            {filteredRecents.map((val, i) => (
-              <div
-                key={val}
-                ref={el => { recentsOptionRefs.current[i] = el; }}
-                role="option"
-                aria-selected={i === recentsActive}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  pickRecent(val);
-                }}
-                onMouseEnter={() => {
-                  recentsKeyboardNav.current = false;
-                  setRecentsHighlight(i);
-                }}
-                style={{
-                  padding: '0.4rem 0.6rem',
-                  fontSize: '0.78rem',
-                  color: 'var(--text-main)',
-                  cursor: 'pointer',
-                  borderRadius: 6,
-                  background: i === recentsActive ? 'rgba(99,102,241,0.18)' : 'transparent',
-                }}
-              >
-                {val}
-              </div>
-            ))}
-          </div>,
-          document.body,
+            keyboardNav={recentsKeyboardNavRef}
+            items={recentSuggestionItems}
+            recentCount={filteredRecents.length}
+          />
         )}
       </div>,
       <div {...sendCol(1)}>

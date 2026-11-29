@@ -1,0 +1,92 @@
+import { describe, expect, test } from 'vitest';
+import {
+  applyToggleMany,
+  checkboxGesture,
+  focusIconGesture,
+  focusIconTitle,
+  invertOthers,
+  isAltInvertClick,
+  toggleGesture,
+} from './toggleClick';
+
+describe('invertOthers', () => {
+  test('keeps the clicked id and flips every other domain member', () => {
+    expect(invertOthers(['a'], ['a', 'b', 'c'], 'a')).toEqual(['a', 'b', 'c']);
+    // b stays off; a and c flip off → empty
+    expect(invertOthers(['a', 'c'], ['a', 'b', 'c'], 'b')).toEqual([]);
+    // a stays off; b flips on
+    expect(invertOthers([], ['a', 'b'], 'a')).toEqual(['b']);
+  });
+
+  test('preserves domain order and drops current ids outside the domain', () => {
+    // a stays on; b flips on; z is outside the domain
+    expect(invertOthers(['z', 'a'], ['a', 'b'], 'a')).toEqual(['a', 'b']);
+  });
+
+  test('keeps several ids when given a list', () => {
+    // a stays on; b stays off; c flips on
+    expect(invertOthers(['a'], ['a', 'b', 'c'], ['a', 'b'])).toEqual(['a', 'c']);
+  });
+});
+
+describe('applyToggleMany', () => {
+  test('additive on/off for several targets', () => {
+    expect(applyToggleMany(['a'], ['b', 'c'], true, false)).toEqual(['a', 'b', 'c']);
+    expect(applyToggleMany(['a', 'b', 'c'], ['a', 'c'], false, false)).toEqual(['b']);
+  });
+
+  test('exclusive on replaces the set; exclusive off drops the targets', () => {
+    expect(applyToggleMany(['a', 'x'], ['b', 'c'], true, true)).toEqual(['b', 'c']);
+    expect(applyToggleMany(['a', 'b', 'c'], ['a', 'c'], false, true)).toEqual(['b']);
+  });
+});
+
+describe('checkboxGesture', () => {
+  test('Alt alone inverts; Alt with other modifiers is none', () => {
+    expect(checkboxGesture({ altKey: true, ctrlKey: false, metaKey: false, shiftKey: false })).toEqual({
+      kind: 'invert',
+    });
+    expect(checkboxGesture({ altKey: true, ctrlKey: true, metaKey: false, shiftKey: false })).toEqual({
+      kind: 'none',
+    });
+  });
+
+  test('icons keep Alt = navigate via toggleGesture', () => {
+    expect(toggleGesture({ altKey: true, ctrlKey: false, metaKey: false, shiftKey: false })).toEqual({
+      kind: 'navigate',
+    });
+  });
+});
+
+describe('focusIconGesture', () => {
+  const none = { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false };
+  test('plain and Ctrl are additive; Alt is additive and navigates', () => {
+    expect(focusIconGesture(none)).toEqual({ kind: 'toggle', exclusive: false, navigate: false });
+    expect(focusIconGesture({ ...none, ctrlKey: true })).toEqual({
+      kind: 'toggle', exclusive: false, navigate: false,
+    });
+    expect(focusIconGesture({ ...none, altKey: true })).toEqual({
+      kind: 'toggle', exclusive: false, navigate: true,
+    });
+  });
+
+  test('Shift still toggles and navigates; Alt with other modifiers is none', () => {
+    expect(focusIconGesture({ ...none, shiftKey: true })).toEqual({
+      kind: 'toggle', exclusive: true, navigate: true,
+    });
+    expect(focusIconGesture({ ...none, ctrlKey: true, shiftKey: true })).toEqual({
+      kind: 'toggle', exclusive: false, navigate: true,
+    });
+    expect(focusIconGesture({ ...none, altKey: true, shiftKey: true })).toEqual({ kind: 'none' });
+  });
+
+  test('title mentions additive click and Alt opening the panel', () => {
+    expect(focusIconTitle('Focus filter', 'the telegram list')).toContain('Click keeps the others');
+    expect(focusIconTitle('Focus filter', 'the telegram list')).toContain('Alt-click keeps the others and opens the telegram list');
+  });
+});
+
+test('isAltInvertClick', () => {
+  expect(isAltInvertClick({ altKey: true, ctrlKey: false, metaKey: false, shiftKey: false })).toBe(true);
+  expect(isAltInvertClick({ altKey: true, ctrlKey: true, metaKey: false, shiftKey: false })).toBe(false);
+});

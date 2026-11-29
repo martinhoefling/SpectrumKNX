@@ -61,7 +61,9 @@ test('the switch in the filter pane reports the change (#436)', async () => {
   renderSearch({ filtersEnabled: true, onFiltersEnabledChange });
   await waitFor(() => expect(screen.getByText(/telegrams$/)).toBeInTheDocument());
 
-  fireEvent.click(screen.getByTitle('Disable all filters (keeps them)'));
+  // Closed filter pane is aria-hidden; open it before querying the master switch.
+  fireEvent.click(screen.getByRole('button', { name: 'Toggle filter panel' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Disable all filters (keeps them)' }));
   expect(onFiltersEnabledChange).toHaveBeenCalledWith(false);
 });
 

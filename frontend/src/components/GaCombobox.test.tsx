@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { expect, test, vi } from 'vitest';
 import { GaCombobox } from './GaCombobox';
 
@@ -21,6 +21,47 @@ test('the chevron toggles the suggestion list', () => {
   expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
 });
 
+test('hover on a filled field swaps the chevron for Clear and clears the value', () => {
+  const onChange = vi.fn();
+  render(
+    <GaCombobox value="1/2/3" onChange={onChange} options={OPTIONS} />,
+  );
+  const shell = screen.getByRole('combobox').parentElement!;
+  expect(screen.getByRole('button', { name: 'Toggle suggestions' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Clear' })).not.toBeInTheDocument();
+
+  fireEvent.mouseEnter(shell);
+  expect(screen.queryByRole('button', { name: 'Toggle suggestions' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+  expect(onChange).toHaveBeenCalledWith('');
+
+  fireEvent.mouseLeave(shell);
+});
+
+test('Clear does not open the suggestion dropdown', () => {
+  const onChange = vi.fn();
+  render(
+    <GaCombobox value="1/2/3" onChange={onChange} options={OPTIONS} recentAddresses={['12/0/0']} />,
+  );
+  const shell = screen.getByRole('combobox').parentElement!;
+  fireEvent.mouseEnter(shell);
+  fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+  expect(onChange).toHaveBeenCalledWith('');
+  expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+});
+
+test('Clear also fires onCommit with empty text', () => {
+  const onChange = vi.fn();
+  const onCommit = vi.fn();
+  render(
+    <GaCombobox value="1/2/3" onChange={onChange} onCommit={onCommit} options={OPTIONS} />,
+  );
+  fireEvent.mouseEnter(screen.getByRole('combobox').parentElement!);
+  fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+  expect(onChange).toHaveBeenCalledWith('');
+  expect(onCommit).toHaveBeenCalledWith('');
+});
+
 test('a click on the field shell opens the suggestion list', () => {
   render(
     <GaCombobox value="" onChange={() => {}} options={OPTIONS} recentAddresses={['12/0/0']} />,
@@ -30,7 +71,7 @@ test('a click on the field shell opens the suggestion list', () => {
   expect(screen.getByRole('listbox')).toBeInTheDocument();
 });
 
-test('focusing the combobox selects its contents and keeps it after suggestions open', async () => {
+test('focusing the combobox selects its contents; list open does not re-select', async () => {
   render(
     <GaCombobox
       value="1/2/3"
@@ -42,28 +83,50 @@ test('focusing the combobox selects its contents and keeps it after suggestions 
   const input = screen.getByRole('combobox') as HTMLInputElement;
   fireEvent.mouseDown(input);
   expect(input).toHaveFocus();
+  expect(input.selectionStart).toBe(0);
+  expect(input.selectionEnd).toBe(5);
   expect(await screen.findByRole('listbox')).toBeInTheDocument();
-  // Click-end / list mount collapses the selection the way Chrome does.
+  // After focus, collapsing the caret must stick — Werthilfe must not re-select.
   input.setSelectionRange(5, 5);
-  input.dispatchEvent(new Event('selectionchange', { bubbles: true }));
   document.dispatchEvent(new Event('selectionchange'));
-  await waitFor(() => {
-    expect(input.selectionStart).toBe(0);
-    expect(input.selectionEnd).toBe(5);
-  });
+  expect(input.selectionStart).toBe(5);
+  expect(input.selectionEnd).toBe(5);
 });
 
-test('shows only recent addresses, newest first, while the input is empty', () => {
+test('empty input shows recents above Werthilfe, separated by a divider', () => {
   render(
     <GaCombobox value="" onChange={() => {}} options={OPTIONS} recentAddresses={['12/0/0', '4/5/6']} />
   );
   fireEvent.focus(screen.getByRole('combobox'));
 
   const items = screen.getAllByRole('option');
-  expect(items).toHaveLength(2);
+  // Recents first, then remaining project options (1/2/3) after the divider.
+  expect(items).toHaveLength(3);
   expect(items[0]).toHaveTextContent('12/0/0');
   expect(items[1]).toHaveTextContent('4/5/6');
-  expect(screen.queryByText('1/2/3')).not.toBeInTheDocument();
+  expect(items[2]).toHaveTextContent('1/2/3');
+  expect(screen.getByRole('separator')).toBeInTheDocument();
+});
+
+test('X on a recent row removes that address without picking it', () => {
+  const removed: string[] = [];
+  const picks: string[] = [];
+  render(
+    <GaCombobox
+      value=""
+      onChange={(_text, option) => { if (option) picks.push(option.address ?? ''); }}
+      options={OPTIONS}
+      recentAddresses={['12/0/0', '4/5/6']}
+      onRemoveRecent={addr => removed.push(addr)}
+    />,
+  );
+  fireEvent.focus(screen.getByRole('combobox'));
+  const removeBtns = screen.getAllByRole('button', { name: 'Remove from recents' });
+  expect(removeBtns).toHaveLength(2);
+  fireEvent.mouseDown(removeBtns[0]);
+  expect(removed).toEqual(['12/0/0']);
+  expect(picks).toEqual([]);
+  expect(screen.getByRole('listbox')).toBeInTheDocument();
 });
 
 test('input size follows placeholder or value, not the browser default of 20', () => {
@@ -89,10 +152,41 @@ test('suggestion list is portaled to document.body so it does not expand the fie
   expect(list).toHaveStyle({ position: 'fixed' });
 });
 
-test('shows no dropdown on focus when there are no recents', () => {
+test('shows Werthilfe on focus when there are no recents', () => {
   render(<GaCombobox value="" onChange={() => {}} options={OPTIONS} recentAddresses={[]} />);
   fireEvent.focus(screen.getByRole('combobox'));
-  expect(screen.queryAllByRole('option')).toHaveLength(0);
+  const items = screen.getAllByRole('option');
+  expect(items).toHaveLength(3);
+  expect(screen.queryByRole('separator')).not.toBeInTheDocument();
+});
+
+test('Escape reverts the field to the focus-time value and closes the list', () => {
+  function Harness() {
+    const [value, setValue] = useState('1/2/3');
+    return <GaCombobox value={value} onChange={setValue} options={OPTIONS} />;
+  }
+  render(<Harness />);
+  const input = screen.getByRole('combobox');
+  fireEvent.focus(input);
+  fireEvent.change(input, { target: { value: '9/9/9' } });
+  expect(input).toHaveValue('9/9/9');
+  fireEvent.keyDown(input, { key: 'Escape' });
+  expect(input).toHaveValue('1/2/3');
+  expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+});
+
+test('clicking the field shell toggles the suggestion list', () => {
+  render(
+    <GaCombobox value="" onChange={() => {}} options={OPTIONS} recentAddresses={['12/0/0']} />,
+  );
+  const input = screen.getByRole('combobox');
+  const shell = input.parentElement!;
+  fireEvent.focus(input);
+  expect(screen.getByRole('listbox')).toBeInTheDocument();
+  fireEvent.mouseDown(shell);
+  expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+  fireEvent.mouseDown(shell);
+  expect(screen.getByRole('listbox')).toBeInTheDocument();
 });
 
 test('ranks the exact address match first and preselects it, ahead of infix matches (#217)', async () => {
@@ -120,7 +214,8 @@ test('ranks the exact address match first and preselects it, ahead of infix matc
   // Enter picks the preselected exact match without arrowing down.
   fireEvent.keyDown(input, { key: 'Enter' });
   expect(picked).toEqual(['2/4/1']);
-  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Toggle suggestions' })).toHaveFocus());
+  await vi.waitFor(() => expect(input).toHaveFocus());
+  expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
 });
 
 test('ranks an exact name match first (#217)', () => {
@@ -277,13 +372,21 @@ test('Enter after typing commits free text instead of a suggestion', () => {
   expect(commits).toEqual(['9/9/9']);
 });
 
-test('filters the full project list from the first typed character', () => {
-  render(<GaCombobox value="1" onChange={() => {}} options={OPTIONS} recentAddresses={['4/5/6']} />);
+test('filters recents and Werthilfe together from the first typed character', () => {
+  render(
+    <GaCombobox
+      value="1"
+      onChange={() => {}}
+      options={OPTIONS}
+      recentAddresses={['12/0/0', '4/5/6']}
+    />,
+  );
   fireEvent.focus(screen.getByRole('combobox'));
 
   const items = screen.getAllByRole('option');
-  // Matches "1/2/3" and "12/0/0" by address; recents no longer pinned while typing.
+  // Recent 12/0/0 matches "1"; 4/5/6 does not. Help adds 1/2/3 (12/0/0 already in recents).
+  expect(items[0]).toHaveTextContent('12/0/0');
+  expect(items[1]).toHaveTextContent('1/2/3');
   expect(items).toHaveLength(2);
-  expect(items[0]).toHaveTextContent('1/2/3');
-  expect(items[1]).toHaveTextContent('12/0/0');
+  expect(screen.getByRole('separator')).toBeInTheDocument();
 });

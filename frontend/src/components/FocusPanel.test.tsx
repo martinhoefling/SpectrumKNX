@@ -1,0 +1,299 @@
+import { render, screen, fireEvent } from '@testing-library/react';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { FocusPanel } from './FocusPanel';
+import { resetTargetColors, setTargetColor, TARGET_COLORS, useTargetColors } from '../utils/targetColors';
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', vi.fn(async () => ({
+    ok: true,
+    json: async () => ({ status: 'ok', tree: [], unassigned_devices: [] }),
+    text: async () => '',
+  } as Response)));
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+const base = {
+  focusTab: 'ga' as const,
+  onFocusTabChange: vi.fn(),
+  targets: [{ address: '1/1/1', name: 'Light' }],
+  sources: [{ address: '1.1.1', name: 'Switch' }],
+  focusGas: [] as string[],
+  onFocusGasChange: vi.fn(),
+  focusDevices: [] as string[],
+  onFocusDevicesChange: vi.fn(),
+  focusGaSearch: '',
+  onFocusGaSearchChange: vi.fn(),
+  focusDeviceSearch: '',
+  onFocusDeviceSearchChange: vi.fn(),
+  focusGaVerdichten: false,
+  onFocusGaVerdichtenChange: vi.fn(),
+  focusDeviceVerdichten: false,
+  onFocusDeviceVerdichtenChange: vi.fn(),
+  focusGaCompact: false,
+  onFocusGaCompactChange: vi.fn(),
+  focusDeviceCompact: false,
+  onFocusDeviceCompactChange: vi.fn(),
+};
+
+test('header shows Focus title, close chevron, and GA/PA tabs', () => {
+  const onToggle = vi.fn();
+  render(<FocusPanel {...base} onTogglePanel={onToggle} />);
+  expect(screen.getByText('Focus')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Toggle focus panel' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Targets' })).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.getByRole('button', { name: 'Sources' })).toHaveAttribute('aria-pressed', 'false');
+  fireEvent.click(screen.getByRole('button', { name: 'Toggle focus panel' }));
+  expect(onToggle).toHaveBeenCalledOnce();
+});
+
+test('Sources tab switches focusTab', () => {
+  const onFocusTabChange = vi.fn();
+  render(<FocusPanel {...base} onFocusTabChange={onFocusTabChange} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Sources' }));
+  expect(onFocusTabChange).toHaveBeenCalledWith('pa');
+});
+
+test('ctrl-click on Sources or Targets clears that side only', () => {
+  const onFocusTabChange = vi.fn();
+  const onFocusGasChange = vi.fn();
+  const onFocusDevicesChange = vi.fn();
+  const onFocusFilterGasChange = vi.fn();
+  const onFocusFilterDevicesChange = vi.fn();
+  const onVisualizedGasChange = vi.fn();
+  const onVisualizedDevicesChange = vi.fn();
+  const onLastSeenGasChange = vi.fn();
+  const onLastSeenDevicesChange = vi.fn();
+  render(
+    <FocusPanel
+      {...base}
+      onFocusTabChange={onFocusTabChange}
+      onFocusGasChange={onFocusGasChange}
+      onFocusDevicesChange={onFocusDevicesChange}
+      focusFilterGas={['1/1/1']}
+      onFocusFilterGasChange={onFocusFilterGasChange}
+      focusFilterDevices={['1.1.1']}
+      onFocusFilterDevicesChange={onFocusFilterDevicesChange}
+      visualizedGas={['1/1/1']}
+      onVisualizedGasChange={onVisualizedGasChange}
+      visualizedDevices={['1.1.1']}
+      onVisualizedDevicesChange={onVisualizedDevicesChange}
+      lastSeenGas={['1/1/1']}
+      onLastSeenGasChange={onLastSeenGasChange}
+      onLastSeenDevicesChange={onLastSeenDevicesChange}
+    />,
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: 'Sources' }), { ctrlKey: true });
+  expect(onFocusTabChange).not.toHaveBeenCalled();
+  expect(onFocusDevicesChange).toHaveBeenCalledWith([]);
+  expect(onFocusFilterDevicesChange).toHaveBeenCalledWith([]);
+  expect(onVisualizedDevicesChange).toHaveBeenCalledWith([]);
+  expect(onLastSeenDevicesChange).not.toHaveBeenCalled();
+  expect(onFocusGasChange).not.toHaveBeenCalled();
+  expect(onFocusFilterGasChange).not.toHaveBeenCalled();
+  expect(onVisualizedGasChange).not.toHaveBeenCalled();
+  expect(onLastSeenGasChange).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Targets' }), { metaKey: true });
+  expect(onFocusTabChange).not.toHaveBeenCalled();
+  expect(onFocusGasChange).toHaveBeenCalledWith([]);
+  expect(onFocusFilterGasChange).toHaveBeenCalledWith([]);
+  expect(onVisualizedGasChange).toHaveBeenCalledWith([]);
+  expect(onLastSeenGasChange).toHaveBeenCalledWith([]);
+  expect(onFocusDevicesChange).toHaveBeenCalledTimes(1);
+});
+
+test('ctrl-click on Focus clears source and target together', () => {
+  const onFocusTabChange = vi.fn();
+  const onFocusGasChange = vi.fn();
+  const onFocusDevicesChange = vi.fn();
+  const onFocusFilterGasChange = vi.fn();
+  const onFocusFilterDevicesChange = vi.fn();
+  const onLastSeenGasChange = vi.fn();
+  const onLastSeenDevicesChange = vi.fn();
+  resetTargetColors();
+  setTargetColor('1.1.1', TARGET_COLORS[1]);
+  setTargetColor('1/1/1', TARGET_COLORS[2]);
+  setTargetColor('9/9/9', TARGET_COLORS[0]);
+  render(
+    <>
+      <FocusPanel
+        {...base}
+        onFocusTabChange={onFocusTabChange}
+        onFocusGasChange={onFocusGasChange}
+        onFocusDevicesChange={onFocusDevicesChange}
+        focusFilterGas={['1/1/1']}
+        onFocusFilterGasChange={onFocusFilterGasChange}
+        focusFilterDevices={['1.1.1']}
+        onFocusFilterDevicesChange={onFocusFilterDevicesChange}
+        lastSeenDevices={['1.1.1']}
+        onLastSeenGasChange={onLastSeenGasChange}
+        onLastSeenDevicesChange={onLastSeenDevicesChange}
+      />
+      <ColorProbe />
+    </>,
+  );
+
+  fireEvent.click(screen.getByText('Focus'));
+  expect(onFocusDevicesChange).not.toHaveBeenCalled();
+  expect(onFocusGasChange).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByText('Focus'), { ctrlKey: true });
+  expect(onFocusTabChange).not.toHaveBeenCalled();
+  expect(onFocusDevicesChange).toHaveBeenCalledWith([]);
+  expect(onFocusFilterDevicesChange).toHaveBeenCalledWith([]);
+  expect(onFocusGasChange).toHaveBeenCalledWith([]);
+  expect(onFocusFilterGasChange).toHaveBeenCalledWith([]);
+  expect(onLastSeenDevicesChange).toHaveBeenCalledWith([]);
+  expect(onLastSeenGasChange).not.toHaveBeenCalled();
+  expect(JSON.parse(screen.getByTestId('colors').textContent!)).toEqual({
+    '9/9/9': TARGET_COLORS[0],
+  });
+  resetTargetColors();
+});
+
+function ColorProbe() {
+  const colors = useTargetColors();
+  return <span data-testid="colors">{JSON.stringify(colors)}</span>;
+}
+
+test('ctrl-click on Sources or Targets clears only that side\'s colours', () => {
+  resetTargetColors();
+  setTargetColor('1.1.1', TARGET_COLORS[1]);
+  setTargetColor('1/1/1', TARGET_COLORS[2]);
+  setTargetColor('9/9/9', TARGET_COLORS[0]);
+  render(
+    <>
+      <FocusPanel {...base} />
+      <ColorProbe />
+    </>,
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: 'Sources' }), { ctrlKey: true });
+  expect(JSON.parse(screen.getByTestId('colors').textContent!)).toEqual({
+    '1/1/1': TARGET_COLORS[2],
+    '9/9/9': TARGET_COLORS[0],
+  });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Targets' }), { ctrlKey: true });
+  expect(JSON.parse(screen.getByTestId('colors').textContent!)).toEqual({
+    '9/9/9': TARGET_COLORS[0],
+  });
+  resetTargetColors();
+});
+
+test('GA mode lists target addresses', () => {
+  render(<FocusPanel {...base} />);
+  expect(screen.getByText('1/1/1')).toBeInTheDocument();
+  expect(screen.queryByText('1.1.1')).not.toBeInTheDocument();
+});
+
+const tally = (targets: Record<string, number>, sources: Record<string, number> = {}) =>
+  ({ sources, targets, types: {}, directions: {}, dpts: {} });
+
+test('each tab reads its own slice of the shared option counts', () => {
+  const counts = tally({ '1/1/1': 3 }, { '1.1.1': 7 });
+  const { rerender } = render(<FocusPanel {...base} counts={counts} />);
+  expect(screen.getByTitle('Telegrams')).toHaveTextContent('3');
+  rerender(<FocusPanel {...base} focusTab="pa" counts={counts} />);
+  expect(screen.getByTitle('Telegrams')).toHaveTextContent('7');
+});
+
+test('each tab keeps its own search / Compact / Verdichten instance', () => {
+  const onFocusGaSearchChange = vi.fn();
+  const onFocusDeviceSearchChange = vi.fn();
+  const { rerender } = render(
+    <FocusPanel
+      {...base}
+      focusGaSearch="ga-q"
+      focusGaVerdichten
+      onFocusGaSearchChange={onFocusGaSearchChange}
+      onFocusDeviceSearchChange={onFocusDeviceSearchChange}
+    />,
+  );
+  expect(screen.getByRole('textbox', { name: 'Search group addresses' })).toHaveValue('ga-q');
+  expect(screen.getByRole('button', { name: 'Verdichten' })).toHaveAttribute('aria-pressed', 'true');
+
+  rerender(
+    <FocusPanel
+      {...base}
+      focusTab="pa"
+      focusGaSearch="ga-q"
+      focusDeviceSearch="pa-q"
+      focusDeviceCompact
+      onFocusGaSearchChange={onFocusGaSearchChange}
+      onFocusDeviceSearchChange={onFocusDeviceSearchChange}
+    />,
+  );
+  expect(screen.getByRole('textbox', { name: 'Search devices' })).toHaveValue('pa-q');
+  expect(screen.getByRole('button', { name: 'Verdichten' })).toHaveAttribute('aria-pressed', 'false');
+  expect(screen.getByRole('button', { name: 'Compact' })).toHaveAttribute('aria-pressed', 'true');
+
+  fireEvent.change(screen.getByRole('textbox', { name: 'Search devices' }), { target: { value: 'x' } });
+  expect(onFocusDeviceSearchChange).toHaveBeenCalledWith('x');
+  expect(onFocusGaSearchChange).not.toHaveBeenCalled();
+});
+
+test('a closed pane skips new counts and reads the current ones when it opens', () => {
+  const { rerender } = render(<FocusPanel {...base} active={false} counts={tally({ '1/1/1': 3 })} />);
+  expect(screen.getByTitle('Telegrams')).toHaveTextContent('3');
+
+  rerender(<FocusPanel {...base} active={false} counts={tally({ '1/1/1': 4 })} />);
+  expect(screen.getByTitle('Telegrams')).toHaveTextContent('3');
+
+  rerender(<FocusPanel {...base} active counts={tally({ '1/1/1': 5 })} />);
+  expect(screen.getByTitle('Telegrams')).toHaveTextContent('5');
+
+  rerender(<FocusPanel {...base} active counts={tally({ '1/1/1': 6 })} />);
+  expect(screen.getByTitle('Telegrams')).toHaveTextContent('6');
+});
+
+test('a closed pane still renders for its other props', () => {
+  const { rerender } = render(<FocusPanel {...base} active={false} counts={tally({ '1/1/1': 3 })} />);
+  rerender(<FocusPanel {...base} active={false} focusGaSearch="nothing" counts={tally({ '1/1/1': 3 })} />);
+  expect(screen.queryByText('1/1/1')).not.toBeInTheDocument();
+});
+
+test('omitHeaderChevron hides the chevron and keeps Focus ahead of the tabs', () => {
+  render(<FocusPanel {...base} omitHeaderChevron onTogglePanel={() => {}} />);
+  expect(screen.queryByRole('button', { name: 'Toggle focus panel' })).not.toBeInTheDocument();
+  const title = screen.getByText('Focus');
+  const sources = screen.getByRole('button', { name: 'Sources' });
+  expect(screen.getByRole('button', { name: 'Targets' })).toBeInTheDocument();
+  expect(title.compareDocumentPosition(sources) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+test('each tab lists only the addresses the Filter pane selects for it', () => {
+  const targets = [{ address: '1/1/1', name: 'Light' }, { address: '1/1/2', name: 'Blind' }];
+  const sources = [{ address: '1.1.1', name: 'Switch' }, { address: '1.1.2', name: 'Sensor' }];
+  const { rerender } = render(
+    <FocusPanel {...base} targets={targets} sources={sources} filterTargets={['1/1/2']} filterSources={['1.1.1']} />,
+  );
+  expect(screen.queryByText('1/1/1')).not.toBeInTheDocument();
+  expect(screen.getByText('1/1/2')).toBeInTheDocument();
+
+  rerender(
+    <FocusPanel {...base} focusTab="pa" targets={targets} sources={sources} filterTargets={['1/1/2']} filterSources={['1.1.1']} />,
+  );
+  expect(screen.getByText('1.1.1')).toBeInTheDocument();
+  expect(screen.queryByText('1.1.2')).not.toBeInTheDocument();
+});
+
+test('a tab without a Filter selection lists none until Association expands it', () => {
+  const targets = [{ address: '1/1/1', name: 'Light' }, { address: '1/1/2', name: 'Blind' }];
+  render(<FocusPanel {...base} targets={targets} filterTargets={[]} filterSources={['1.1.1']} />);
+  // Without KO maps (no building), empty target selection ⇒ empty Targets tab.
+  expect(screen.queryByText('1/1/1')).not.toBeInTheDocument();
+  expect(screen.queryByText('1/1/2')).not.toBeInTheDocument();
+  expect(screen.getByText('No matches.')).toBeInTheDocument();
+});
+
+test('master-off (undefined limits) lists every address', () => {
+  const targets = [{ address: '1/1/1', name: 'Light' }, { address: '1/1/2', name: 'Blind' }];
+  render(<FocusPanel {...base} targets={targets} />);
+  expect(screen.getByText('1/1/1')).toBeInTheDocument();
+  expect(screen.getByText('1/1/2')).toBeInTheDocument();
+});

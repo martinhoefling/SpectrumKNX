@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Send, ChevronLeft } from 'lucide-react';
 
@@ -9,15 +9,16 @@ import { describeBusPayload, type BusPayload } from '../utils/dptValues';
 import { isGroupRead, isGroupResponse, isGroupWrite } from '../utils/groupValueEvents';
 import type { FilterOption } from '../types/filters';
 import type { Telegram } from '../hooks/useWebSocket';
+import { TelegramFeedContext, useLatestTelegram } from '../hooks/telegramFeed';
 import { useDptCatalog } from './DptCatalogContext';
 import { DptField } from './DptField';
 import { WriteControls, needsValueColumn, readModeButtonMuted } from './WriteControls';
 import { BusValueText } from './BusValueText';
 import { TelegramWhenJump, telegramEventType } from './TelegramWhenJump';
 import { EventTypeLabel } from './EventTypeLabel';
-import { useGaReadPhase } from './GaReadPhase';
-import { secondaryBtn } from '../utils/buttonStyles';
-import { SecondsField } from './SecondsField';
+import { useGaReadPhase, useReadOutcome } from './GaReadPhase';
+import { readModeBtnStyle } from '../utils/buttonStyles';
+import { DurationField } from './DurationField';
 import {
   sanitizeSecondsInput,
   correspondenceKeyFromDraft,
@@ -62,13 +63,37 @@ type HostApi = {
 
 const SendToGaHostContext = createContext<HostApi | null>(null);
 
+export type CtrlSendInfo = {
+  address: string;
+  name?: string | null;
+  dptMain?: number | null;
+  dptSub?: number | null;
+};
+
+const SendGaCtrlContext = createContext<((info: CtrlSendInfo) => void) | null>(null);
+
+/**
+ * Shares the telegram-table ctrl/cmd-click: open the send panel and clear,
+ * fill, or insert this GA. Every send button picks this up when it has no
+ * own `onCtrlSend`.
+ */
+export function SendGaCtrlProvider({
+  onCtrlSend,
+  children,
+}: {
+  onCtrlSend: (info: CtrlSendInfo) => void;
+  children: React.ReactNode;
+}) {
+  return <SendGaCtrlContext.Provider value={onCtrlSend}>{children}</SendGaCtrlContext.Provider>;
+}
+
 /**
  * Keeps the send popover panel mounted outside virtualized rows so list scroll
  * cannot unmount it. Wire capture/restore from TelegramTable for stable jumps.
  */
 export function SendToGaHost({
   children,
-  latestTelegram = null,
+  latestTelegram,
   onGotoTelegram,
   captureListScroll,
   restoreListScroll,
@@ -99,12 +124,7 @@ export function SendToGaHost({
   onCancelLinked?: (rowId?: string) => void;
   onClearLinked?: (rowId?: string) => void;
   onAltSend?: () => void;
-  onCtrlSend?: (info: {
-    address: string;
-    name?: string | null;
-    dptMain?: number | null;
-    dptSub?: number | null;
-  }) => void;
+  onCtrlSend?: (info: CtrlSendInfo) => void;
 }) {
   const [session, setSession] = useState<HostSession | null>(null);
   const api = useMemo<HostApi>(() => ({
@@ -128,7 +148,7 @@ export function SendToGaHost({
     <SendToGaHostContext.Provider value={api}>
       {children}
       {session && (
-        <SendToGaPopover
+        <HostPanel
           key={session.address}
           address={session.address}
           name={session.name}
@@ -189,14 +209,10 @@ interface Props {
   onAltSend?: () => void;
   /**
    * Ctrl/Cmd-click → clear or insert the GA in the send panel (no popover).
-   * Payload is the trigger's GA / DPT.
+   * Payload is the trigger's GA / DPT. Omitted buttons use SendGaCtrlProvider,
+   * the same action as the telegram table.
    */
-  onCtrlSend?: (info: {
-    address: string;
-    name?: string | null;
-    dptMain?: number | null;
-    dptSub?: number | null;
-  }) => void;
+  onCtrlSend?: (info: CtrlSendInfo) => void;
   /** Send panel has at least one row for this GA — keep the icon opaque/blue. */
   panelMatched?: boolean;
   /** A live send-panel job targets this GA — keep the icon opaque/green. */
@@ -247,12 +263,15 @@ function rectsOverlap(
   return !(a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom);
 }
 
+type BoundsRect = Pick<DOMRect, 'top' | 'left' | 'right' | 'bottom' | 'width' | 'height'>;
+
 /**
  * Shift the card so it does not cover one overlay pill. Prefer vertical
- * clearance; fall back to horizontal.
+ * clearance; fall back to horizontal. `bounds` is the drag workspace
+ * (filter + table + focus), not only the table strip.
  */
 function clearOnePillOverlap(
-  table: Element,
+  bounds: BoundsRect,
   pill: Element,
   left: number,
   top: number,
@@ -262,7 +281,6 @@ function clearOnePillOverlap(
   gap: number,
 ): { left: number; top: number } {
   const p = pill.getBoundingClientRect();
-  const bounds = table.getBoundingClientRect();
   const minTop = bounds.top + pad;
   const maxTop = Math.max(minTop, bounds.bottom - pad - height);
   let nextLeft = left;
@@ -302,7 +320,8 @@ function clearOnePillOverlap(
 const TT_PILL_SELECTOR = '[data-jump-to-live-pill], [data-marks-pill]';
 
 function clearPillOverlaps(
-  table: Element,
+  pillRoot: Element,
+  bounds: BoundsRect,
   left: number,
   top: number,
   width: number,
@@ -312,8 +331,8 @@ function clearPillOverlaps(
 ): { left: number; top: number } {
   let nextLeft = left;
   let nextTop = top;
-  table.querySelectorAll(TT_PILL_SELECTOR).forEach(pill => {
-    const cleared = clearOnePillOverlap(table, pill, nextLeft, nextTop, width, height, pad, gap);
+  pillRoot.querySelectorAll(TT_PILL_SELECTOR).forEach(pill => {
+    const cleared = clearOnePillOverlap(bounds, pill, nextLeft, nextTop, width, height, pad, gap);
     nextLeft = cleared.left;
     nextTop = cleared.top;
   });
@@ -321,7 +340,8 @@ function clearPillOverlaps(
 }
 
 function clearOverlaps(
-  table: Element,
+  pillRoot: Element,
+  bounds: BoundsRect,
   left: number,
   top: number,
   width: number,
@@ -329,7 +349,7 @@ function clearOverlaps(
   pad: number,
   gap: number,
 ): { left: number; top: number } {
-  return clearPillOverlaps(table, left, top, width, height, pad, gap);
+  return clearPillOverlaps(pillRoot, bounds, left, top, width, height, pad, gap);
 }
 
 type BusPulseDir = 'Incoming' | 'Outgoing';
@@ -376,10 +396,20 @@ function clearSendWritePulseStyles(el: HTMLElement | null | undefined) {
   el.style.removeProperty('transform');
 }
 
+/**
+ * The host's open panel. Follows the feed when the host is not handed the
+ * newest telegram, so only the open panel renders per telegram — and nothing
+ * does while no panel is open.
+ */
+function HostPanel({ latestTelegram, ...rest }: Props) {
+  const latest = useLatestTelegram(latestTelegram);
+  return <SendToGaPopover {...rest} latestTelegram={latest} />;
+}
+
 export function SendToGaPopover({
   address, name, dptMain, dptSub, dptCatalog: dptCatalogProp,
   title = 'Send to this GA',
-  buttonClassName, buttonStyle, onGotoTelegram, latestTelegram = null,
+  buttonClassName = 'quick-send-btn', buttonStyle, onGotoTelegram, latestTelegram: latestTelegramProp,
   panelOnly = false,
   panelAnchor,
   panelListSnapshot = null,
@@ -399,6 +429,14 @@ export function SendToGaPopover({
   onClearLinked,
 }: Props) {
   const host = useContext(SendToGaHostContext);
+  const ctrlFromApp = useContext(SendGaCtrlContext);
+  const ctrlSend = onCtrlSend ?? ctrlFromApp ?? undefined;
+  const feed = useContext(TelegramFeedContext);
+  const latestTelegram = latestTelegramProp ?? null;
+  // When the host does not pass `latestTelegram`, listen to the bus feed so
+  // every GA send icon (TT, filter, focus, overlays) pulses the same way.
+  // Hosted TT rows pass the prop and skip this path.
+  const followFeed = latestTelegramProp === undefined && !panelOnly && feed != null;
   const [hovered, setHovered] = useState(false);
   const [busPulse, setBusPulse] = useState<BusPulseDir | null>(null);
   /** Bumped when a pulse ends so the send glyph mounts fresh after the keyframes. */
@@ -407,8 +445,21 @@ export function SendToGaPopover({
   const flashGenRef = useRef(0);
   const pulseTimerRef = useRef(0);
   const addressRef = useRef(address);
+  /** A pulse was shown and its keyframe leftovers are not reset yet. */
+  const pulseDirtyRef = useRef(false);
 
   useEffect(() => () => window.clearTimeout(pulseTimerRef.current), []);
+
+  const startPulse = useCallback((dir: BusPulseDir) => {
+    const gen = ++flashGenRef.current;
+    setBusPulse(dir);
+    window.clearTimeout(pulseTimerRef.current);
+    pulseTimerRef.current = window.setTimeout(() => {
+      if (flashGenRef.current !== gen) return;
+      setBusPulse(null);
+      setSendIconEpoch(epoch => epoch + 1);
+    }, BUS_PULSE_MS);
+  }, []);
 
   // Brief pulse in that direction's TT color when a bus event for this GA arrives.
   // The button stays mounted, so the attribute has to come off for the resting color.
@@ -427,21 +478,37 @@ export function SendToGaPopover({
     if (latestTelegram.target_address !== address) return;
     const dir = latestTelegram.direction;
     if (dir !== 'Outgoing' && dir !== 'Incoming') return;
-    const gen = ++flashGenRef.current;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- pulse the icon when this GA's telegram arrives
-    setBusPulse(dir);
-    window.clearTimeout(pulseTimerRef.current);
-    pulseTimerRef.current = window.setTimeout(() => {
-      if (flashGenRef.current !== gen) return;
-      setBusPulse(null);
-      setSendIconEpoch(epoch => epoch + 1);
-    }, BUS_PULSE_MS);
-  }, [latestTelegram, address]);
+    startPulse(dir);
+  }, [latestTelegram, address, startPulse]);
+
+  // Same pulse from the feed. The row of the telegram that just arrived mounts
+  // after the feed delivered it, so a trigger also pulses for a telegram that
+  // is still inside its pulse window when the trigger appears.
+  useEffect(() => {
+    if (!followFeed || !feed) return;
+    const pulseFor = (t: Telegram) => {
+      if (t.target_address !== address) return;
+      const dir = t.direction;
+      if (dir !== 'Outgoing' && dir !== 'Incoming') return;
+      startPulse(dir);
+    };
+    const newest = feed.getLatest();
+    if (newest && performance.now() - feed.getLatestAt() < BUS_PULSE_MS) pulseFor(newest);
+    return feed.subscribe(pulseFor);
+  }, [followFeed, feed, address, startPulse]);
 
   // After the pulse attribute drops, hard-reset animation leftovers before paint
   // so panel-match / job / hover opacity and color rules apply to a visible icon.
+  // Only after a pulse: the reset reads layout, and a trigger that mounts with
+  // a scrolled-in row has nothing to reset.
   useLayoutEffect(() => {
-    if (busPulse != null) return;
+    if (busPulse != null) {
+      pulseDirtyRef.current = true;
+      return;
+    }
+    if (!pulseDirtyRef.current) return;
+    pulseDirtyRef.current = false;
     clearSendWritePulseStyles(btnRef.current);
   }, [busPulse]);
 
@@ -474,13 +541,14 @@ export function SendToGaPopover({
         onMouseLeave={() => setHovered(false)}
         onMouseDown={suppressTriggerFocus ? (e => { e.preventDefault(); }) : undefined}
         onClick={e => {
-          e.stopPropagation();
+          // Do not stopPropagation: in the telegram table a trigger click also
+          // selects the row. Outside the table there is usually no row handler.
           if (e.altKey) {
             onAltSend?.();
             return;
           }
           if (e.ctrlKey || e.metaKey) {
-            onCtrlSend?.({ address, name, dptMain, dptSub });
+            ctrlSend?.({ address, name, dptMain, dptSub });
             return;
           }
           const b = btnRef.current?.getBoundingClientRect();
@@ -530,7 +598,7 @@ export function SendToGaPopover({
       panelTriggerId={panelTriggerId}
       onPanelClose={onPanelClose}
       onAltSend={onAltSend}
-      onCtrlSend={onCtrlSend}
+      onCtrlSend={ctrlSend}
       panelMatched={panelMatched}
       jobActive={jobActive}
       suppressTriggerFocus={suppressTriggerFocus}
@@ -549,7 +617,7 @@ export function SendToGaPopover({
 function SendToGaPopoverPanel({
   address, name, dptMain, dptSub, dptCatalog: dptCatalogProp,
   title = 'Send to this GA',
-  buttonClassName, buttonStyle, onGotoTelegram, latestTelegram = null,
+  buttonClassName = 'quick-send-btn', buttonStyle, onGotoTelegram, latestTelegram = null,
   panelOnly = false,
   panelAnchor,
   panelListSnapshot = null,
@@ -703,9 +771,16 @@ function SendToGaPopoverPanel({
     ?? document.querySelector('[data-telegram-table]')
   );
 
-  /** Boundary for clamping: telegram table when present, else the viewport. */
-  const boundaryRect = () => {
-    const boundaryEl = tableEl();
+  /** Filter + table + focus row — drag/place bound. Falls back to the table. */
+  const workspaceEl = () => (
+    btnRef.current?.closest('[data-tt-workspace]') as HTMLElement | null
+    ?? document.querySelector('[data-tt-workspace]')
+    ?? tableEl()
+  );
+
+  /** Boundary for clamping: TT workspace (incl. sidepanel + focus), else viewport. */
+  const boundaryRect = (): BoundsRect => {
+    const boundaryEl = workspaceEl();
     return boundaryEl?.getBoundingClientRect() ?? {
       top: 0, left: 0, right: window.innerWidth, bottom: window.innerHeight,
       width: window.innerWidth, height: window.innerHeight,
@@ -755,8 +830,9 @@ function SendToGaPopoverPanel({
    * the send button when that fits; otherwise keep the previous right/left +
    * top-align fallback, then clear overlaps with TT pills.
    * `bounds`: refresh max dims and nudge when card growth would leave the
-   * table; may also shift to clear overlaps. List scroll does not re-anchor.
-   * Never auto-closes — the popover stays until outside click / Escape / toggle.
+   * workspace (filter + table + focus); may also shift to clear overlaps.
+   * List scroll does not re-anchor. Never auto-closes — the popover stays
+   * until outside click / Escape / toggle.
    */
   const place = (mode: 'full' | 'bounds' = 'full'): boolean => {
     const pad = 8;
@@ -780,7 +856,7 @@ function SendToGaPopoverPanel({
         }
         let left = prev.left;
         if (table) {
-          const cleared = clearOverlaps(table, left, top, width, height, pad, gap);
+          const cleared = clearOverlaps(table, bounds, left, top, width, height, pad, gap);
           left = cleared.left;
           top = cleared.top;
         }
@@ -805,7 +881,7 @@ function SendToGaPopoverPanel({
     const minTop = bounds.top + pad;
     const maxTop = Math.max(minTop, bounds.bottom - height - pad);
 
-    // Prefer right-below the trigger when the card fits in the TT boundary.
+    // Prefer right-below the trigger when the card fits in the workspace.
     const belowRightLeft = b.right + gap;
     const belowRightTop = b.bottom + gap;
     const fitsBelowRight =
@@ -840,7 +916,7 @@ function SendToGaPopoverPanel({
     }
 
     if (table) {
-      const cleared = clearOverlaps(table, left, top, width, height, pad, gap);
+      const cleared = clearOverlaps(table, bounds, left, top, width, height, pad, gap);
       left = cleared.left;
       top = cleared.top;
     }
@@ -885,7 +961,7 @@ function SendToGaPopoverPanel({
     let nextTop = Math.min(maxTop, Math.max(minTop, top));
     const table = tableEl();
     if (table) {
-      const cleared = clearOverlaps(table, nextLeft, nextTop, width, height, pad, gap);
+      const cleared = clearOverlaps(table, bounds, nextLeft, nextTop, width, height, pad, gap);
       nextLeft = cleared.left;
       nextTop = cleared.top;
     }
@@ -1012,13 +1088,14 @@ function SendToGaPopoverPanel({
     const nudgeForOverlaps = () => {
       const table = tableEl();
       if (!table) return;
+      const bounds = boundaryRect();
       setPos(prev => {
         if (!prev) return prev;
         const pad = 8;
         const gap = 6;
         const width = Math.min(cardRef.current?.offsetWidth || 360, prev.maxWidth);
         const height = Math.min(cardRef.current?.offsetHeight || 200, prev.maxHeight);
-        const cleared = clearOverlaps(table, prev.left, prev.top, width, height, pad, gap);
+        const cleared = clearOverlaps(table, bounds, prev.left, prev.top, width, height, pad, gap);
         if (cleared.left === prev.left && cleared.top === prev.top) return prev;
         return { ...prev, left: cleared.left, top: cleared.top };
       });
@@ -1156,6 +1233,7 @@ function SendToGaPopoverPanel({
   const { retainClickFocus: retainReadFocus } = useRetainFocusThroughDisabled(inputsLocked);
   const showValueField = needsValueColumn(dpt || null, parseDptMain(dpt));
   const readPhase = useGaReadPhase(address);
+  const lastReadOutcome = useReadOutcome(last);
 
   // Same status shell as the send panel (always mounted; content when active).
   // Clear hides the current linked snapshot until the panel row actually changes.
@@ -1278,13 +1356,15 @@ function SendToGaPopoverPanel({
                   value={last}
                   dpt={dpt}
                   as="span"
-                  pulse={last.direction === 'Incoming' || last.direction === 'Outgoing' ? last.direction : null}
-                  pulseKey={last.timestamp}
+                  dir={last.direction === 'Incoming' || last.direction === 'Outgoing' ? last.direction : null}
+                  pulse={busPulse}
                 />
               </span>
               <TelegramWhenJump
                 timestamp={last.timestamp}
                 eventType={telegramEventType(last)}
+                readOutcome={lastReadOutcome}
+                readAnswered={lastReadOutcome != null && lastReadOutcome !== 'unanswered'}
                 onJump={onGotoTelegram ? () => { onGotoTelegram(last); } : undefined}
               />
             </div>
@@ -1307,7 +1387,7 @@ function SendToGaPopoverPanel({
                   void read();
                 }}
                 disabled={inputsLocked}
-                style={secondaryBtn(inputsLocked, modeMuted)}
+                style={readModeBtnStyle(inputsLocked, modeMuted, respond)}
                 title={
                   jobLocked
                     ? `${respond ? 'Response' : 'Read'} (locked while this job is running)`
@@ -1379,7 +1459,7 @@ function SendToGaPopoverPanel({
                     justifySelf: 'start',
                   }}
                 >
-                  <SecondsField
+                  <DurationField
                     placeholder="delay"
                     value={delay}
                     onChange={setDelay}
@@ -1392,7 +1472,7 @@ function SendToGaPopoverPanel({
                     onBlur={sanitized => commitScheduleLink({ delay: sanitized })}
                     onKeyDown={scheduleEnter}
                   />
-                  <SecondsField
+                  <DurationField
                     placeholder="every"
                     value={every}
                     onChange={setEvery}

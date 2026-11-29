@@ -17,7 +17,7 @@ function bucket(rows: number): ChartBucket {
     unit: 'binary', isBinary: true, isEvents: false,
     timestamps: [1_000, 2_000],
     series: Array.from({ length: rows }, (_, i) => ({
-      name: `GA ${i}`, address: `1/1/${i}`, data: [1, 0], real: [true, true],
+      name: `GA ${i}`, address: `1/1/${i}`, data: [1, 0], real: [true, true], views: [null, null],
     })) as unknown as ChartBucket['series'],
   };
 }
@@ -32,7 +32,12 @@ test.each([1, 3, 8])('the lowest of %i bars fits inside the plot area (#536)', (
 
   const rects: [number, number, number, number][] = [];
   const ctx = new Proxy({}, {
-    get: (_t, k) => k === 'fillRect' ? (...a: [number, number, number, number]) => rects.push(a) : () => {},
+    get: (_t, k) => {
+      if (k === 'fillRect') return (...a: [number, number, number, number]) => rects.push(a);
+      // The bar label is only painted when it fits, so its width is measured.
+      if (k === 'measureText') return () => ({ width: 10 });
+      return () => {};
+    },
     set: () => true,
   });
   const u = {

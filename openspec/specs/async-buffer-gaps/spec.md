@@ -16,8 +16,12 @@ The system SHALL ensure that a time interval is marked as covered in the coverag
 - **THEN** the corresponding time range MUST NOT be marked as covered in the coverage tracker
 
 ### Requirement: Continuous History Paging and Eviction
-The system SHALL continue paging backward and loading historical telegrams for a requested range even when the in-memory buffer is at maximum capacity. It must evict the oldest entries to maintain size limits while ensuring that the requested range is successfully filled and marked as covered.
+The system SHALL continue paging backward and loading historical telegrams for a requested range even when the in-memory buffer is at maximum capacity, persisting those chunks to the IndexedDB cache and marking coverage. Chunks that would only be evicted from the in-memory buffer MUST NOT be merged into it, and the visible history-loading indicator MUST clear once paging has switched to that silent cache fill.
 
 #### Scenario: Load range on full buffer
 - **WHEN** a user loads history for a specific range and the in-memory buffer is full
-- **THEN** the history loader continues fetching and merging all chunks for that range, evicting older/newer entries to stay within the buffer limit rather than breaking out early
+- **THEN** the history loader continues fetching chunks for that range into the IndexedDB cache (and coverage) rather than breaking out early, without merging discardable chunks into the in-memory buffer
+
+#### Scenario: Spinner clears on silent cache fill
+- **WHEN** a user-initiated history load switches to IndexedDB-only paging because the in-memory buffer cannot retain further chunks
+- **THEN** the visible history-loading indicator clears while the silent cache fill may still be in flight

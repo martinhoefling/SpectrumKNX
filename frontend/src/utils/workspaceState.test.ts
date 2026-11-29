@@ -11,13 +11,10 @@ import {
   sameWorkspaceApartFromLayout,
   type WorkspaceState,
 } from './workspaceState';
-import { DEFAULT_FILTERS } from '../types/filters';
+import { DEFAULT_FILTERS, filterSetsFromFilters, timeDeltaFromFilters } from '../types/filters';
 
-const sampleWorkspace = (): WorkspaceState => ({
-  tab: 'live',
-  view: 'visualizer',
-  filterOpen: false,
-  filters: {
+const sampleWorkspace = (): WorkspaceState => {
+  const filters = {
     ...DEFAULT_FILTERS,
     sources: ['1.2.3'],
     targets: ['0/1/2', '0/1/3'],
@@ -27,12 +24,22 @@ const sampleWorkspace = (): WorkspaceState => ({
     deltaBeforeMs: 500,
     deltaAfterMs: 1000,
     // Only AND round-trips now — `rel_st` is no longer written (#275).
-    sourceTargetRelation: 'AND',
-  },
-  plot: ['0/1/2'],
-  lastSeenAddresses: ['0/1/2'],
-  lastSeenMode: 'pa',
-});
+    sourceTargetRelation: 'AND' as const,
+  };
+  const filterSets = filterSetsFromFilters(filters);
+  return {
+    tab: 'live',
+    view: 'visualizer',
+    filterOpen: false,
+    filters,
+    filterSets,
+    activeFilterSetId: filterSets[0]!.id,
+    timeDelta: timeDeltaFromFilters(filters),
+    plot: ['0/1/2'],
+    lastSeenAddresses: ['0/1/2'],
+    lastSeenMode: 'pa',
+  };
+};
 
 beforeEach(() => {
   localStorage.clear();
@@ -74,9 +81,13 @@ describe('workspace localStorage persistence', () => {
       }),
     );
     const ws = loadWorkspace();
+    const filters = { ...DEFAULT_FILTERS, sources: ['1.2.3'], dpts: ['1.001'] };
+    const filterSets = filterSetsFromFilters(filters);
     expect(ws).toEqual({
       ...DEFAULT_WORKSPACE,
-      filters: { ...DEFAULT_FILTERS, sources: ['1.2.3'], dpts: ['1.001'] },
+      filters,
+      filterSets,
+      activeFilterSetId: filterSets[0]!.id,
     });
   });
 });
@@ -110,22 +121,76 @@ describe('monitor URL encoding', () => {
 
   it('sanitizes hostile URL values', () => {
     const ws = parseMonitorSearch('?view=monitor&tab=evil&panel=evil&dpt=1.001,drop&lsm=zz');
+    const filters = { ...DEFAULT_FILTERS, dpts: ['1.001'] };
+    const filterSets = filterSetsFromFilters(filters);
     expect(ws).toEqual({
       ...DEFAULT_WORKSPACE,
-      filters: { ...DEFAULT_FILTERS, dpts: ['1.001'] },
+      filters,
+      filterSets,
+      activeFilterSetId: filterSets[0]!.id,
     });
   });
 
-  it('round-trips a disabled Time-Delta-Context, keeping the stored values (#318)', () => {
+  it('round-trips two OR filter sets through indexed URL params', () => {
+    const a = filterSetsFromFilters({ ...DEFAULT_FILTERS, sources: ['1.1.1'] }, 'Licht')[0]!;
+    const b = filterSetsFromFilters({ ...DEFAULT_FILTERS, targets: ['0/1/2'] }, 'HVAC')[0]!;
+    b.id = 'fs-url-b';
     const ws: WorkspaceState = {
       ...DEFAULT_WORKSPACE,
-      filters: { ...DEFAULT_FILTERS, deltaBeforeMs: 500, deltaContextEnabled: false },
+      filters: b.filters,
+      filterSets: [a, b],
+      activeFilterSetId: b.id,
+    };
+    const search = buildMonitorSearch(ws);
+    const p = new URLSearchParams(search);
+    expect(p.get('f0_src')).toBe('1.1.1');
+    expect(p.get('f1_tgt')).toBe('0/1/2');
+    expect(p.get('factive')).toBe('1');
+    const parsed = parseMonitorSearch('?' + search)!;
+    expect(parsed.filterSets).toHaveLength(2);
+    expect(parsed.filterSets[0]!.filters.sources).toEqual(['1.1.1']);
+    expect(parsed.filterSets[1]!.filters.targets).toEqual(['0/1/2']);
+    expect(parsed.activeFilterSetId).toBe(parsed.filterSets[1]!.id);
+  });
+
+  it('round-trips a disabled QF Time-Delta window, keeping the stored values (#318)', () => {
+    const ws: WorkspaceState = {
+      ...DEFAULT_WORKSPACE,
+      filters: { ...DEFAULT_FILTERS, deltaBeforeMs: 500, qfDeltaContextEnabled: false },
     };
     const search = buildMonitorSearch(ws);
     expect(search).toContain('delta_off=1');
+    expect(search).not.toContain('delta_max_off=');
+    const parsed = parseMonitorSearch('?' + search);
+    expect(parsed!.filters.qfDeltaContextEnabled).toBe(false);
+    expect(parsed!.filters.deltaContextEnabled).toBe(true);
+    expect(parsed!.filters.deltaBeforeMs).toBe(500);
+  });
+
+  it('round-trips a disabled sidepanel Time-Delta category Power independently', () => {
+    const ws: WorkspaceState = {
+      ...DEFAULT_WORKSPACE,
+      filters: {
+        ...DEFAULT_FILTERS,
+        deltaBeforeMs: 500,
+        deltaContextEnabled: false,
+        qfDeltaContextEnabled: true,
+      },
+    };
+    const search = buildMonitorSearch(ws);
+    expect(search).toContain('delta_max_off=1');
+    expect(search).not.toContain('delta_off=');
     const parsed = parseMonitorSearch('?' + search);
     expect(parsed!.filters.deltaContextEnabled).toBe(false);
-    expect(parsed!.filters.deltaBeforeMs).toBe(500);
+    expect(parsed!.filters.qfDeltaContextEnabled).toBe(true);
+  });
+
+  it('keeps the default workspace URL empty when Power is off without a window', () => {
+    const ws: WorkspaceState = {
+      ...DEFAULT_WORKSPACE,
+      filters: { ...DEFAULT_FILTERS, deltaContextEnabled: false },
+    };
+    expect(buildMonitorSearch(ws)).toBe('');
   });
 });
 
@@ -184,9 +249,13 @@ describe('browser history', () => {
 
 describe('switched-off filters (#437)', () => {
   it('round-trip through the URL and storage', () => {
+    const filters = { ...DEFAULT_FILTERS, sources: ['1.2.3'], targets: ['0/1/2', '0/1/3'], disabled: ['targets:0/1/3'] };
+    const filterSets = filterSetsFromFilters(filters);
     const ws: WorkspaceState = {
       ...DEFAULT_WORKSPACE,
-      filters: { ...DEFAULT_FILTERS, sources: ['1.2.3'], targets: ['0/1/2', '0/1/3'], disabled: ['targets:0/1/3'] },
+      filters,
+      filterSets,
+      activeFilterSetId: filterSets[0]!.id,
     };
     const search = buildMonitorSearch(ws);
     expect(new URLSearchParams(search).get('off')).toBe('targets:0/1/3');
@@ -205,5 +274,28 @@ describe('switched-off filters (#437)', () => {
     localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify({ v: 1, tab: 'live', view: 'none', filterOpen: true, filters: { sources: ['1.2.3'] }, plot: [] }));
     expect(loadWorkspace()?.filters.disabled).toEqual([]);
     expect(loadWorkspace()?.filters.sources).toEqual(['1.2.3']);
+  });
+});
+
+describe('disabled filter categories', () => {
+  it('round-trips cat_off through the URL and storage', () => {
+    const filters = { ...DEFAULT_FILTERS, sources: ['1.2.3'], disabledCategories: ['sources', 'types'] };
+    const filterSets = filterSetsFromFilters(filters);
+    const ws: WorkspaceState = {
+      ...DEFAULT_WORKSPACE,
+      filters,
+      filterSets,
+      activeFilterSetId: filterSets[0]!.id,
+    };
+    const search = buildMonitorSearch(ws);
+    expect(new URLSearchParams(search).get('cat_off')).toBe('sources,types');
+    expect(parseMonitorSearch(search)).toEqual(ws);
+    saveWorkspace(ws);
+    expect(loadWorkspace()).toEqual(ws);
+  });
+
+  it('ignores unknown category ids in cat_off', () => {
+    const parsed = parseMonitorSearch('view=monitor&src=1.2.3&cat_off=sources,bogus,dpts');
+    expect(parsed?.filters.disabledCategories).toEqual(['sources', 'dpts']);
   });
 });
