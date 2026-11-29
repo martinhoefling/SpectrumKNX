@@ -578,6 +578,53 @@ export function newFilterSetId(): string {
 /** Default name / input placeholder for a filter set (`Set 1`, then `Set 2`, …). */
 export const FILTER_SET_NAME_PLACEHOLDER = 'Set 1';
 
+/**
+ * Named filter set owned by the Telegram List row filter icons.
+ * Created on first icon toggle when missing.
+ */
+export const TELEGRAM_LIST_FILTER_SET_NAME = 'Telegram List';
+
+export function findFilterSetByName(
+  sets: readonly FilterSet[],
+  name: string,
+): FilterSet | undefined {
+  const want = name.trim();
+  if (!want) return undefined;
+  return sets.find(s => s.name.trim() === want);
+}
+
+/**
+ * Toggle a category value on the named filter set. Creates the set (empty,
+ * then with the value) when it is missing. Returns the updated list and the
+ * set id to select.
+ */
+export function toggleNamedFilterSetValue(
+  sets: FilterSet[],
+  name: string,
+  key: 'sources' | 'targets' | 'types' | 'dpts',
+  value: string | number,
+): { sets: FilterSet[]; activeId: string } {
+  const existing = findFilterSetByName(sets, name);
+  const target = existing ?? createFilterSet({ name: name.trim() || FILTER_SET_NAME_PLACEHOLDER });
+  const list = existing ? sets : [...sets, target];
+  const prevFilters = target.filters;
+  const current = prevFilters[key] as (string | number)[];
+  const present = current.includes(value as never);
+  const nextValues = (present
+    ? current.filter(v => v !== value)
+    : [...current, value]) as ActiveFilters[typeof key];
+  const nextFilters = pruneDisabled({ ...prevFilters, [key]: nextValues });
+  const updated = withFilterSetEnabledFromCategories(
+    { ...target, filters: nextFilters },
+    nextFilters,
+    prevFilters,
+  );
+  return {
+    sets: list.map(s => (s.id === updated.id ? updated : s)),
+    activeId: updated.id,
+  };
+}
+
 export function createFilterSet(
   partial?: Partial<Pick<FilterSet, 'id' | 'name' | 'enabled' | 'filters'>>,
 ): FilterSet {

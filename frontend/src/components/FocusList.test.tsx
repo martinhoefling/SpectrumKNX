@@ -231,10 +231,11 @@ test('shows row actions on focused rows and on hover, and quick filter toggles o
   expect(seen).toHaveAttribute('aria-pressed', 'false');
 });
 
-test('Focus icons: plain click is additive, Alt-click only navigates', () => {
+test('Focus icons: plain click is additive; Ctrl-click is exclusive for that action', () => {
   const onNavigateList = vi.fn();
   renderList({ onNavigateList });
   const filter = (address: string) => within(row(address)).getByRole('button', { name: 'Focus filter' });
+  const viz = (address: string) => within(row(address)).getByRole('button', { name: /Visualize this/ });
 
   fireEvent.click(filter('0/1/2'));
   fireEvent.click(filter('1/0/1'));
@@ -242,13 +243,24 @@ test('Focus icons: plain click is additive, Alt-click only navigates', () => {
   expect(filter('1/0/1')).toHaveAttribute('aria-pressed', 'true');
   expect(onNavigateList).not.toHaveBeenCalled();
 
-  fireEvent.click(filter('2/0/1'), { altKey: true });
-  expect(filter('0/1/2')).toHaveAttribute('aria-pressed', 'true');
+  fireEvent.click(filter('2/0/1'), { ctrlKey: true });
+  expect(filter('0/1/2')).toHaveAttribute('aria-pressed', 'false');
+  expect(filter('1/0/1')).toHaveAttribute('aria-pressed', 'false');
+  expect(filter('2/0/1')).toHaveAttribute('aria-pressed', 'true');
+  expect(onNavigateList).not.toHaveBeenCalled();
+
+  fireEvent.click(viz('0/1/2'));
+  fireEvent.click(filter('1/0/1'), { ctrlKey: true });
+  expect(viz('0/1/2')).toHaveAttribute('aria-pressed', 'true');
   expect(filter('1/0/1')).toHaveAttribute('aria-pressed', 'true');
+  expect(filter('2/0/1')).toHaveAttribute('aria-pressed', 'false');
+
+  fireEvent.click(filter('2/0/1'), { altKey: true });
   expect(filter('2/0/1')).toHaveAttribute('aria-pressed', 'false');
   expect(onNavigateList).toHaveBeenCalledTimes(1);
 
   expect(filter('2/0/1').getAttribute('title') ?? '').toContain('Click keeps the others');
+  expect(filter('2/0/1').getAttribute('title') ?? '').toContain('Ctrl-click is exclusive for this action');
   expect(filter('2/0/1').getAttribute('title') ?? '').toContain('Alt-click only opens');
 });
 
@@ -561,12 +573,12 @@ test('Verdichten keeps an entry while a toggle on it is on', () => {
   fireEvent.click(within(row('2/0/1')).getByRole('button', { name: 'Focus filter' }), { ctrlKey: true });
   fireEvent.click(within(row('2/0/1')).getByRole('button', { name: 'Toggle last seen values' }));
   fireEvent.click(screen.getByRole('button', { name: 'Verdichten' }));
-  expect(shown()).toEqual(['0/1/2', '2/0/1', '3/0/1']);
+  expect(shown()).toEqual(['2/0/1', '3/0/1']);
 
   fireEvent.click(within(row('2/0/1')).getByRole('button', { name: 'Focus filter' }), { ctrlKey: true });
-  expect(shown()).toEqual(['0/1/2', '2/0/1', '3/0/1']);
+  expect(shown()).toEqual(['2/0/1', '3/0/1']);
   fireEvent.click(within(row('2/0/1')).getByRole('button', { name: 'Toggle last seen values' }));
-  expect(shown()).toEqual(['0/1/2', '3/0/1']);
+  expect(shown()).toEqual(['3/0/1']);
 
   rerender(
     <FocusList

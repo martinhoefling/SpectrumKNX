@@ -20,8 +20,8 @@
   --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
   --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
   --glass-blur: blur(12px);
-  --scrollbar-thumb: rgba(255, 255, 255, 0.1);
-  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.2);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.28);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.45);
   --gradient-1: rgba(99, 102, 241, 0.15);
   --gradient-2: rgba(168, 85, 247, 0.1);
   --error: #ef4444;
@@ -98,8 +98,8 @@
     --border-color: rgba(0, 0, 0, 0.1);
     --border-subtle: rgba(0, 0, 0, 0.07);
     --border-hover: rgba(0, 0, 0, 0.2);
-    --scrollbar-thumb: rgba(0, 0, 0, 0.15);
-    --scrollbar-thumb-hover: rgba(0, 0, 0, 0.25);
+    --scrollbar-thumb: rgba(0, 0, 0, 0.28);
+    --scrollbar-thumb-hover: rgba(0, 0, 0, 0.42);
     --gradient-1: rgba(99, 102, 241, 0.07);
     --gradient-2: rgba(168, 85, 247, 0.05);
     --warning-text: #a04a08;
@@ -128,8 +128,8 @@
   --border-color: rgba(255, 255, 255, 0.1);
   --border-subtle: rgba(255, 255, 255, 0.05);
   --border-hover: rgba(255, 255, 255, 0.2);
-  --scrollbar-thumb: rgba(255, 255, 255, 0.1);
-  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.2);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.28);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.45);
   --gradient-1: rgba(99, 102, 241, 0.15);
   --gradient-2: rgba(168, 85, 247, 0.1);
   --warning-text: #fbbf24;
@@ -156,8 +156,8 @@
   --border-color: rgba(0, 0, 0, 0.1);
   --border-subtle: rgba(0, 0, 0, 0.07);
   --border-hover: rgba(0, 0, 0, 0.2);
-  --scrollbar-thumb: rgba(0, 0, 0, 0.15);
-  --scrollbar-thumb-hover: rgba(0, 0, 0, 0.25);
+  --scrollbar-thumb: rgba(0, 0, 0, 0.28);
+  --scrollbar-thumb-hover: rgba(0, 0, 0, 0.42);
   --gradient-1: rgba(99, 102, 241, 0.07);
   --gradient-2: rgba(168, 85, 247, 0.05);
   --warning-text: #a04a08;
@@ -617,6 +617,7 @@ button[data-bus-pulse="Outgoing"] {
 }
 
 .log-row:hover .quick-send-btn,
+.log-row.marked .quick-send-btn,
 .log-row.row-marked .quick-send-btn,
 [data-focus-address]:hover .quick-send-btn,
 [data-filter-leaf]:hover .quick-send-btn,

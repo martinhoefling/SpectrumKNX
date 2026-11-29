@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { DEFAULT_FILTERS, READ_OUTCOME_ANSWERED_MULTI, READ_OUTCOME_ANSWERED_ONE, READ_OUTCOME_UNANSWERED, addressesFromSpMatchingTelegrams, adjustFilterCounts, answeredReadSelectionState, appliedFilterSets, appliedFilterSetsForFacets, buildTelegramMatchContext, categoryMasterState, clampQfDeltaToMax, clearCategorySelections, countFacetFilterOptions, countFilterOptions, countFilteredBufferOptions, countSelections, createFilterSet, dptKey, addFilterSet, removeFilterSet, ensureSoleFilterSetActive, effectiveDeltaContext, enabledFilters, ensureEmptyCategoriesDisabled, filterSetsFromFilters, filtersForFacetCounts, focusAddressesFromAppliedFilters, hasActiveCategoryPower, hasActiveFilters, hasAnyFilterSetEnabled, isCategoryEnabled, isFilterDisabled, masterEnabledFromFilterSetTransition, matchesAnyFilterSet, matchesDpt, matchesTelegram, needFilteredBufferCounts, pruneDisabled, readTypeSelectionState, resolveFilterCounts, setAllCategoriesEnabled, spCapsQfDelta, spFilterLeavesNothing, syncCategoryPowers, toggleAnsweredReadParent, toggleCategoryEnabled, toggleFilterDisabled, toggleReadOutcome, toggleReadTypeParent, typesForHistoryApi, unionAppliedFilterAddresses, withFilterSetEnabledFromCategories, withTimeDelta, type FilterSection } from './filters';
+import { DEFAULT_FILTERS, READ_OUTCOME_ANSWERED_MULTI, READ_OUTCOME_ANSWERED_ONE, READ_OUTCOME_UNANSWERED, addressesFromSpMatchingTelegrams, adjustFilterCounts, answeredReadSelectionState, appliedFilterSets, appliedFilterSetsForFacets, buildTelegramMatchContext, categoryMasterState, clampQfDeltaToMax, clearCategorySelections, countFacetFilterOptions, countFilterOptions, countFilteredBufferOptions, countSelections, createFilterSet, dptKey, addFilterSet, removeFilterSet, ensureSoleFilterSetActive, effectiveDeltaContext, enabledFilters, ensureEmptyCategoriesDisabled, filterSetsFromFilters, filtersForFacetCounts, findFilterSetByName, focusAddressesFromAppliedFilters, hasActiveCategoryPower, hasActiveFilters, hasAnyFilterSetEnabled, isCategoryEnabled, isFilterDisabled, masterEnabledFromFilterSetTransition, matchesAnyFilterSet, matchesDpt, matchesTelegram, needFilteredBufferCounts, pruneDisabled, readTypeSelectionState, resolveFilterCounts, setAllCategoriesEnabled, spCapsQfDelta, spFilterLeavesNothing, syncCategoryPowers, TELEGRAM_LIST_FILTER_SET_NAME, toggleAnsweredReadParent, toggleCategoryEnabled, toggleFilterDisabled, toggleNamedFilterSetValue, toggleReadOutcome, toggleReadTypeParent, typesForHistoryApi, unionAppliedFilterAddresses, withFilterSetEnabledFromCategories, withTimeDelta, type FilterSection } from './filters';
 
 describe('clearCategorySelections / syncCategoryPowers', () => {
   test('clears one category and forces empty Power off', () => {
@@ -782,6 +782,44 @@ describe('filter sets OR (multi-filter-set-or)', () => {
     expect(sets[1]!.enabled).toBe(true);
     expect(activeId).toBe(sets[1]!.id);
     expect(sets[1]!.name).toBe('Set 2');
+  });
+
+  test('toggleNamedFilterSetValue creates Telegram List and toggles there', () => {
+    const base = [createFilterSet({ id: 'fs-a', name: 'Set 1' })];
+    const added = toggleNamedFilterSetValue(base, TELEGRAM_LIST_FILTER_SET_NAME, 'sources', '1.1.1');
+    expect(added.sets).toHaveLength(2);
+    expect(added.sets[0]!.filters.sources).toEqual([]);
+    const list = findFilterSetByName(added.sets, TELEGRAM_LIST_FILTER_SET_NAME)!;
+    expect(list.name).toBe('Telegram List');
+    expect(list.filters.sources).toEqual(['1.1.1']);
+    expect(list.enabled).toBe(true);
+    expect(added.activeId).toBe(list.id);
+
+    const cleared = toggleNamedFilterSetValue(added.sets, TELEGRAM_LIST_FILTER_SET_NAME, 'sources', '1.1.1');
+    expect(findFilterSetByName(cleared.sets, TELEGRAM_LIST_FILTER_SET_NAME)!.filters.sources).toEqual([]);
+    expect(cleared.sets).toHaveLength(2);
+  });
+
+  test('toggleNamedFilterSetValue does not touch other sets', () => {
+    const other = createFilterSet({
+      id: 'fs-other',
+      name: 'HVAC',
+      filters: { ...DEFAULT_FILTERS, targets: ['0/1/2'] },
+    });
+    const list = createFilterSet({
+      id: 'fs-list',
+      name: TELEGRAM_LIST_FILTER_SET_NAME,
+      filters: { ...DEFAULT_FILTERS, sources: ['1.1.1'] },
+    });
+    const next = toggleNamedFilterSetValue(
+      [other, list], TELEGRAM_LIST_FILTER_SET_NAME, 'targets', '9/9/9',
+    );
+    expect(next.sets.find(s => s.id === 'fs-other')!.filters.targets).toEqual(['0/1/2']);
+    expect(next.sets.find(s => s.id === 'fs-list')!.filters).toEqual({
+      ...DEFAULT_FILTERS,
+      sources: ['1.1.1'],
+      targets: ['9/9/9'],
+    });
   });
 
   test('addFilterSet empty set does not inherit the previous set’s selections', () => {

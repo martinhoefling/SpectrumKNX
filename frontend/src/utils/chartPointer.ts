@@ -1,5 +1,6 @@
 import type uPlot from 'uplot';
 import { nearestDataIdx } from './chartCursor';
+import type { MarkedDotSpec } from './chartMarkedDots';
 
 // Pointer handling shared by the visualization charts (metrics, binary
 // timeline, events): which click navigates to the telegram list, the cursor
@@ -59,6 +60,10 @@ export function pickDotTime(
 export interface ChartPointerHandlers {
   /** Time in ms of the telegram dot at (`x`, `y`) in the plot area, or null. */
   pickDot: (x: number, y: number) => number | null;
+  /** The mark dot under (`x`, `y`) in the plot area, or null. */
+  pickMarkedDot?: (x: number, y: number) => MarkedDotSpec | null;
+  /** A click on a mark dot: jump to that telegram, not the time under the cursor. */
+  onMarkedDotClick?: (dot: MarkedDotSpec) => void;
   /** A click on a telegram dot or on the time ruler below the plot. */
   onTimeClick: (ms: number) => void;
   /** A double-click on the plot or the time ruler. */
@@ -134,7 +139,14 @@ export function attachChartPointer(u: uPlot, handlers: ChartPointerHandlers): ()
     const at = locate(e);
     const x = e.clientX - at.over.left;
     if (at.inPlot) {
-      const ms = handlers.pickDot(x, e.clientY - at.over.top);
+      const plotX = x;
+      const plotY = e.clientY - at.over.top;
+      const marked = handlers.pickMarkedDot?.(plotX, plotY);
+      if (marked) {
+        handlers.onMarkedDotClick?.(marked);
+        return;
+      }
+      const ms = handlers.pickDot(plotX, plotY);
       if (ms !== null) handlers.onTimeClick(ms);
     } else if (at.onRuler) {
       // Delayed past the double-click window, so the first click of a

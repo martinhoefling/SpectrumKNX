@@ -3,6 +3,7 @@ import { DEFAULT_FILTERS } from '../types/filters';
 import { makeTelegram } from '../test/telegramFactory';
 import { anchorKey } from './anchorKey';
 import {
+  dropOrphanStructuralContextRows,
   filtersVisibleRows,
   selectVisibleTelegrams,
   visibleSelectionMode,
@@ -72,6 +73,34 @@ describe('filtersVisibleRows', () => {
 
   it('is off for a Quick Filter pattern in a column that is switched off', () => {
     expect(filtersVisibleRows({ ...baseOpts, ...quickOn, quickColumnEnabled: { target: false } })).toBe(false);
+  });
+});
+
+describe('dropOrphanStructuralContextRows', () => {
+  it('removes structural context when no anchor row remains', () => {
+    const anchor = makeTelegram({ target_address: '1/2/1', raw_hex: '0xa' });
+    const ctxA = makeTelegram({ target_address: '1/2/2', raw_hex: '0xctxA' });
+    const ctxB = makeTelegram({ target_address: '1/2/3', raw_hex: '0xctxB' });
+    const contextKeys = new Set([anchorKey(ctxA), anchorKey(ctxB)]);
+    expect(dropOrphanStructuralContextRows([ctxA, ctxB], contextKeys).map(t => t.raw_hex))
+      .toEqual([]);
+  });
+
+  it('keeps context neighbors when an anchor row is still present', () => {
+    const anchor = makeTelegram({ target_address: '1/2/1', raw_hex: '0xa' });
+    const ctx = makeTelegram({ target_address: '1/2/2', raw_hex: '0xctx' });
+    const contextKeys = new Set([anchorKey(ctx)]);
+    expect(dropOrphanStructuralContextRows([anchor, ctx], contextKeys).map(t => t.raw_hex))
+      .toEqual(['0xa', '0xctx']);
+  });
+
+  it('treats pinned keys as anchors even when they are in contextKeys', () => {
+    const pinned = makeTelegram({ target_address: '1/2/9', raw_hex: '0xpin' });
+    const ctx = makeTelegram({ target_address: '1/2/2', raw_hex: '0xctx' });
+    const key = anchorKey(pinned);
+    const contextKeys = new Set([key, anchorKey(ctx)]);
+    expect(dropOrphanStructuralContextRows([pinned, ctx], contextKeys, new Set([key])).map(t => t.raw_hex))
+      .toEqual(['0xpin', '0xctx']);
   });
 });
 

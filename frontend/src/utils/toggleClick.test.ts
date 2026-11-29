@@ -6,6 +6,7 @@ import {
   focusIconTitle,
   invertOthers,
   isAltInvertClick,
+  soloExclusiveTurnOn,
   toggleGesture,
 } from './toggleClick';
 
@@ -58,12 +59,20 @@ describe('checkboxGesture', () => {
   });
 });
 
+describe('soloExclusiveTurnOn', () => {
+  test('turns on solo unless the targets already are the whole set', () => {
+    expect(soloExclusiveTurnOn(['a', 'b'], ['b'])).toBe(true);
+    expect(soloExclusiveTurnOn(['b'], ['b'])).toBe(false);
+    expect(soloExclusiveTurnOn([], ['b'])).toBe(true);
+  });
+});
+
 describe('focusIconGesture', () => {
   const none = { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false };
-  test('plain and Ctrl are additive; Alt only navigates', () => {
+  test('plain is additive; Ctrl is exclusive; Alt only navigates', () => {
     expect(focusIconGesture(none)).toEqual({ kind: 'toggle', exclusive: false, navigate: false });
     expect(focusIconGesture({ ...none, ctrlKey: true })).toEqual({
-      kind: 'toggle', exclusive: false, navigate: false,
+      kind: 'toggle', exclusive: true, navigate: false,
     });
     expect(focusIconGesture({ ...none, altKey: true })).toEqual({ kind: 'navigate' });
   });
@@ -78,8 +87,9 @@ describe('focusIconGesture', () => {
     expect(focusIconGesture({ ...none, altKey: true, shiftKey: true })).toEqual({ kind: 'none' });
   });
 
-  test('title mentions additive click and Alt opening the panel', () => {
+  test('title mentions additive click and Ctrl exclusivity', () => {
     expect(focusIconTitle('Focus filter', 'the telegram list')).toContain('Click keeps the others');
+    expect(focusIconTitle('Focus filter', 'the telegram list')).toContain('Ctrl-click is exclusive for this action');
     expect(focusIconTitle('Focus filter', 'the telegram list')).toContain('Alt-click only opens the telegram list');
   });
 });

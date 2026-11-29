@@ -18,9 +18,20 @@ import { useTargetColors } from '../utils/targetColors';
 import { spansMultipleDays, formatAxisTime, formatFullTime } from '../utils/timeFormat';
 import { labelGutterWidth } from '../utils/chartGutter';
 import { floorDataIdx } from '../utils/chartCursor';
+import { getChartLive, subscribeChartScale } from '../utils/chartLiveScale';
 import { isRightSideHoverActive } from '../utils/rightSideHoverSync';
 import { RIGHT_VALUE_BAND, attachChartPointer, pickDotTime, selectedTimeRange } from '../utils/chartPointer';
 import { thinPlotVlineXs, VLINE_MIN_GAP_CSS } from '../utils/chartVlines';
+import { listLegendPinned, toggleLegendPinned } from '../utils/legendPins';
+import {
+  columnHidesNormalDot,
+  drawMarkedDotsFromSpecs,
+  mergeMarkTimesByAddress,
+  mergeMarkedKeySet,
+  pickMarkedDot,
+  type MarkedDotSpec,
+} from '../utils/chartMarkedDots';
+import type { MarkColorIndexMap } from '../utils/markColors';
 
 interface EventDotsChartProps {
   bucket: ChartBucket;
@@ -33,6 +44,8 @@ interface EventDotsChartProps {
   /** Click on an event dot or on the time ruler below the plot: navigate to
    * the telegram list around this timestamp (#308). */
   onTimeClick?: (ms: number) => void;
+  /** Click on a mark dot: jump to that telegram. */
+  onMarkedDotClick?: (dot: MarkedDotSpec) => void;
   /** Left gutter shared with the other charts on screen, so all time axes
    * start at the same column. Defaults to this chart's own label gutter. */
   leftGutter?: number;
@@ -41,6 +54,10 @@ interface EventDotsChartProps {
   /** Show each row's latest value in the band right of the plot. On while
    * the view follows live data. */
   showCurrentValueBand?: boolean;
+  /** Rail-marked telegram keys — drawn larger in the mark colour. */
+  markedKeys?: readonly string[];
+  markedDots?: readonly MarkedDotSpec[];
+  markColorIndices?: MarkColorIndexMap;
 }
 
 const syncCursor = uPlot.sync('knx-time-axis');
@@ -60,8 +77,9 @@ const X_AXIS_SIZE = 50;
  * formatted value.
  */
 export const EventDotsChart: React.FC<EventDotsChartProps> = ({
-  bucket, minTime, maxTime, showVlines = true, autoFollow = false, onZoomRangeChange, onTimeClick, leftGutter, onGaClick,
+  bucket, minTime, maxTime, showVlines = true, autoFollow = false, onZoomRangeChange, onTimeClick, onMarkedDotClick, leftGutter, onGaClick,
   showCurrentValueBand = false,
+  markedKeys, markedDots, markColorIndices,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const plotRef = useRef<uPlot | null>(null);
@@ -74,6 +92,8 @@ export const EventDotsChart: React.FC<EventDotsChartProps> = ({
   const hotSeriesIdxRef = useRef(-1);
   const [hoverTime, setHoverTime] = useState<ChartHoverTime | null>(null);
   const legendHoverIdxRef = useRef(-1);
+  const [pinnedAddresses, setPinnedAddresses] = useState<string[]>(() => listLegendPinned());
+  const pinnedAddressesRef = useRef<string[]>(pinnedAddresses);
   const pointerOverRef = useRef(false);
   const targetColors = useTargetColors();
   const seriesAddresses = useMemo(() => bucket.series.map(s => s.address), [bucket.series]);
@@ -89,8 +109,43 @@ export const EventDotsChart: React.FC<EventDotsChartProps> = ({
   // Ref-read inside the stable draw/cursor plugins (same pattern as the other
   // charts) so live data/callback updates don't force a chart rebuild.
   const realRef = useRef<boolean[][]>([]);
+  const keysRef = useRef<(string | null)[][]>([]);
+  const markedKeySetRef = useRef<Set<string>>(new Set());
+  const markTimesByAddrRef = useRef<Map<string, number[]>>(new Map());
+  const timestampsMsRef = useRef<number[]>([]);
+  const addressesRefForMarks = useRef<string[]>([]);
   // eslint-disable-next-line react-hooks/refs
   realRef.current = bucket.series.map(s => s.real);
+  // eslint-disable-next-line react-hooks/refs
+  keysRef.current = bucket.series.map(s => s.keys);
+  // eslint-disable-next-line react-hooks/refs
+  addressesRefForMarks.current = bucket.series.map(s => s.address);
+  // eslint-disable-next-line react-hooks/refs
+  timestampsMsRef.current = bucket.timestamps;
+  // eslint-disable-next-line react-hooks/refs
+  markedKeySetRef.current = mergeMarkedKeySet(markedKeys, markedDots);
+  // eslint-disable-next-line react-hooks/refs
+  markTimesByAddrRef.current = mergeMarkTimesByAddress(
+    markedDots,
+    bucket.timestamps,
+    keysRef.current,
+    addressesRefForMarks.current,
+    markedKeySetRef.current,
+  );
+  const markedDotsRef = useRef(markedDots ?? []);
+  // eslint-disable-next-line react-hooks/refs
+  markedDotsRef.current = markedDots ?? [];
+  const markColorIndicesRef = useRef(markColorIndices);
+  // eslint-disable-next-line react-hooks/refs
+  markColorIndicesRef.current = markColorIndices;
+  const addressToSeriesIdx = useMemo(() => {
+    const m = new Map<string, number>();
+    bucket.series.forEach((s, i) => m.set(s.address, i));
+    return m;
+  }, [bucket.series]);
+  const addressToSeriesIdxRef = useRef(addressToSeriesIdx);
+  // eslint-disable-next-line react-hooks/refs
+  addressToSeriesIdxRef.current = addressToSeriesIdx;
   const colorOfRef = useRef(colorOf);
   // eslint-disable-next-line react-hooks/refs
   colorOfRef.current = colorOf;
@@ -117,6 +172,15 @@ export const EventDotsChart: React.FC<EventDotsChartProps> = ({
       setHotSeriesIdx(next);
     }
     plotRef.current?.redraw();
+  };
+
+  const toggleLegendPin = (sIdx: number) => {
+    const addr = bucket.series[sIdx]?.address;
+    if (!addr) return;
+    toggleLegendPinned(addr);
+    const next = listLegendPinned();
+    pinnedAddressesRef.current = next;
+    setPinnedAddresses(next);
   };
 
   useLayoutEffect(() => {
@@ -183,6 +247,7 @@ export const EventDotsChart: React.FC<EventDotsChartProps> = ({
     if (hotSeriesIdxRef.current !== hot) {
       hotSeriesIdxRef.current = hot;
       setHotSeriesIdx(hot);
+      plotRef.current?.redraw();
     }
   };
 
@@ -190,15 +255,24 @@ export const EventDotsChart: React.FC<EventDotsChartProps> = ({
   const pickDot = (u: uPlot, x: number, y: number) => {
     const seriesCount = u.data.length - 1;
     const rowSlot = seriesCount > 0 ? u.over.clientHeight / seriesCount : 0;
-    return pickDotTime(u, x, y, (sIdx, idx) =>
-      realRef.current[sIdx]?.[idx] ? (sIdx + 0.5) * rowSlot : null);
+    return pickDotTime(u, x, y, (sIdx, idx) => {
+      if (!realRef.current[sIdx]?.[idx]) return null;
+      const addr = addressesRefForMarks.current[sIdx];
+      const xs = u.data[0] as number[];
+      if (columnHidesNormalDot(
+        addr, idx, xs, timestampsMsRef.current,
+        keysRef.current[sIdx]?.[idx], markedKeySetRef.current, markTimesByAddrRef.current,
+        markedDotsRef.current,
+      )) return null;
+      return (sIdx + 0.5) * rowSlot;
+    });
   };
 
   // Read inside the stable uPlot hooks and DOM listeners, so a new prop or a
   // new render neither rebuilds the chart nor goes stale there.
-  const latestRef = useRef({ onTimeClick, onZoomRangeChange, writeLegend, pickDot });
+  const latestRef = useRef({ onTimeClick, onMarkedDotClick, onZoomRangeChange, writeLegend, pickDot });
   // eslint-disable-next-line react-hooks/refs
-  latestRef.current = { onTimeClick, onZoomRangeChange, writeLegend, pickDot };
+  latestRef.current = { onTimeClick, onMarkedDotClick, onZoomRangeChange, writeLegend, pickDot };
 
   // While the pointer is in any chart's current-value band, the legend shows
   // the current values; redraw it when that changes.
@@ -236,7 +310,9 @@ export const EventDotsChart: React.FC<EventDotsChartProps> = ({
           const px = uPlot.pxRatio || 1;
 
           const eventXs: number[] = [];
-          const legendHot = legendHoverIdxRef.current;
+          const legendHot = legendHoverIdxRef.current >= 0
+            ? legendHoverIdxRef.current
+            : hotSeriesIdxRef.current;
           // eslint-disable-next-line react-hooks/refs -- the draw hook runs after render and reads the latest colours
           const colorFor = colorOfRef.current;
 
@@ -256,12 +332,20 @@ export const EventDotsChart: React.FC<EventDotsChartProps> = ({
             ctx.stroke();
 
             const real = realRef.current[sIdx];
+            const rowKeys = keysRef.current[sIdx];
+            const addr = addressesRefForMarks.current[sIdx] ?? '';
+            const marked = markedKeySetRef.current;
+            const markTimes = markTimesByAddrRef.current;
+            const tsMs = timestampsMsRef.current;
             const rowEventXs: number[] = [];
             for (let i = 0; i < xs.length; i++) {
               if (!real?.[i]) continue;
               const x = u.valToPos(xs[i], 'x', true);
               eventXs.push(x);
               rowEventXs.push(x);
+              if (columnHidesNormalDot(
+                addr, i, xs, tsMs, rowKeys?.[i], marked, markTimes, markedDotsRef.current,
+              )) continue;
               ctx.beginPath();
               ctx.arc(x, yMid, (legendHot === sIdx ? 5.5 : 4.5) * px, 0, Math.PI * 2);
               ctx.fillStyle = color;
@@ -293,6 +377,17 @@ export const EventDotsChart: React.FC<EventDotsChartProps> = ({
               ctx.stroke();
             }
           }
+
+          // Rail marks replace the normal event dot at the same receipt.
+          drawMarkedDotsFromSpecs(
+            u,
+            markedDotsRef.current,
+            addressToSeriesIdxRef.current,
+            markColorIndicesRef.current,
+            {
+              yForSeries: sIdx => top + sIdx * rowSlot + rowSlot / 2,
+            },
+          );
 
           ctx.restore();
         }]
@@ -363,6 +458,15 @@ export const EventDotsChart: React.FC<EventDotsChartProps> = ({
     plotRef.current = u;
     detachPointerRef.current = attachChartPointer(u, {
       pickDot: (x, y) => latestRef.current.pickDot(u, x, y),
+      pickMarkedDot: (x, y) => {
+        const n = u.data.length - 1;
+        const rowSlot = n > 0 ? u.over.clientHeight / n : 0;
+        return pickMarkedDot(
+          u, x, y, markedDotsRef.current, addressToSeriesIdxRef.current,
+          { yCssForSeries: sIdx => (sIdx + 0.5) * rowSlot },
+        );
+      },
+      onMarkedDotClick: dot => latestRef.current.onMarkedDotClick?.(dot),
       onTimeClick: ms => latestRef.current.onTimeClick?.(ms),
       onResetZoom: () => latestRef.current.onZoomRangeChange?.(null),
       onRightBandHover: setRightBandHovering,
@@ -376,16 +480,25 @@ export const EventDotsChart: React.FC<EventDotsChartProps> = ({
 
   // Apply the caller's x-range after uPlot has the latest data. Layout effect
   // so FF-to-now lands before paint; `data` in the deps covers setData resets.
+  // Clock/now ticks only change minTime/maxTime — series data stay put (same
+  // robustness as TimelineChart / MixedChart hold-to-edge).
   useLayoutEffect(() => {
-    if (minTime == null || maxTime == null) return;
-    plotRef.current?.setScale('x', { min: minTime / 1000, max: maxTime / 1000 });
+    const live = getChartLive();
+    const minMs = live?.[0] ?? minTime;
+    const maxMs = live?.[1] ?? maxTime;
+    if (minMs == null || maxMs == null) return;
+    plotRef.current?.setScale('x', { min: minMs / 1000, max: maxMs / 1000 });
   }, [minTime, maxTime, data]);
 
-  // Focus swatch colours are read from a ref in the draw plugin — redraw when
-  // they change so dots pick up the new paint without rebuilding the chart.
+  useLayoutEffect(() => subscribeChartScale((minMs, maxMs) => {
+    plotRef.current?.setScale('x', { min: minMs / 1000, max: maxMs / 1000 });
+  }), []);
+
+  // Focus swatch colours / marks are read from refs in the draw plugin —
+  // redraw when they change so paint updates without rebuilding the chart.
   useEffect(() => {
     plotRef.current?.redraw();
-  }, [targetColors]);
+  }, [targetColors, markedKeys, markedDots, markColorIndices]);
 
   return (
     <div
@@ -427,7 +540,9 @@ export const EventDotsChart: React.FC<EventDotsChartProps> = ({
                 color={colorOf(s.address)}
                 focusColored={!!targetColors[s.address]}
                 highlighted={sIdx === hotSeriesIdx}
+                selected={pinnedAddresses.includes(s.address)}
                 onHoverChange={(hovering) => setLegendRowHover(sIdx, hovering)}
+                onSelectToggle={() => toggleLegendPin(sIdx)}
                 value={<ChartBusValue value={view} dpt={s.dpt} />}
                 onGaClick={onGaClick}
                 style={{ flex: 1, minHeight: 0, borderRadius: 4, transition: 'background 0.1s' }}

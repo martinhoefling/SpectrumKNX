@@ -80,6 +80,8 @@ describe('attachChartPointer', () => {
   let detach: () => void;
   const handlers = {
     pickDot: vi.fn<(x: number, y: number) => number | null>(),
+    pickMarkedDot: vi.fn(),
+    onMarkedDotClick: vi.fn(),
     onTimeClick: vi.fn(),
     onResetZoom: vi.fn(),
     onRightBandHover: vi.fn(),
@@ -97,6 +99,15 @@ describe('attachChartPointer', () => {
     detach();
     u.root.remove();
     vi.useRealTimers();
+  });
+
+  it('a click on a mark dot jumps to that telegram and not the time under it', () => {
+    const dot = { key: 'k', address: '1/1/1', timeMs: 1_100_000 };
+    handlers.pickMarkedDot.mockReturnValue(dot);
+    handlers.pickDot.mockReturnValue(1_100_000);
+    click(u.over, 200, 90);
+    expect(handlers.onMarkedDotClick).toHaveBeenCalledWith(dot);
+    expect(handlers.onTimeClick).not.toHaveBeenCalled();
   });
 
   it('navigates at once on a click on a telegram dot', () => {

@@ -41,3 +41,6 @@ export function removeRecentList(storageKey: string, value: string): string[] {
 export function qfRecentKey(column: string, row: 'top' | 'bottom'): string {
   return `spectrumknx-recent-qf-${column}-${row}`;
 }
+
+/** Storage key for the Go-to-time field in the telegram list. */
+export const GOTO_TIME_RECENT_KEY = 'spectrumknx-recent-goto-time';

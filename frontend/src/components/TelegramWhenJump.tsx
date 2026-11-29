@@ -196,7 +196,10 @@ export function TelegramWhenJump({
       className="quick-filter-bar-toggle"
       title={jumpLabel}
       aria-label={jumpLabel}
-      onClick={onJump}
+      onClick={e => {
+        e.stopPropagation();
+        onJump();
+      }}
       style={{ flexShrink: 0, margin: 0 }}
     >
       <Clock size={13} />

@@ -8,6 +8,7 @@ import { BuildingOverlay } from './BuildingOverlay';
 import { LastSeenOverlay } from './LastSeenOverlay';
 import { makeTelegram } from '../test/telegramFactory';
 import { DEFAULT_FILTERS } from '../types/filters';
+import { installVirtualLayout } from '../test/virtualLayout';
 
 // ── Mock heavy/chart components to avoid uPlot/canvas errors in JSDOM ──
 vi.mock('./TimelineChart', () => ({
@@ -32,23 +33,7 @@ vi.mock('./TimeBrush', () => ({
 }));
 
 beforeAll(() => {
-  globalThis.ResizeObserver = class {
-    private cb: ResizeObserverCallback;
-    constructor(cb: ResizeObserverCallback) {
-      this.cb = cb;
-    }
-    observe(el: Element) {
-      const size = { inlineSize: 1000, blockSize: 800 };
-      this.cb(
-        [{ target: el, contentRect: el.getBoundingClientRect(), borderBoxSize: [size], contentBoxSize: [size] } as unknown as ResizeObserverEntry],
-        this as unknown as ResizeObserver
-      );
-    }
-    unobserve() {}
-    disconnect() {}
-  } as unknown as typeof ResizeObserver;
-  Element.prototype.getBoundingClientRect = () =>
-    ({ width: 1000, height: 800, top: 0, bottom: 800, left: 0, right: 1000, x: 0, y: 0, toJSON: () => {} }) as DOMRect;
+  installVirtualLayout();
 
   vi.stubGlobal('fetch', vi.fn().mockImplementation(() =>
     Promise.resolve({
@@ -116,6 +101,58 @@ test('TelegramTable quick-filter and follow/anchor survive unmount/remount', () 
   // Remount
   fireEvent.click(screen.getByText('Toggle Table'));
   expect(screen.getByLabelText('Quick filter Target pattern')).toHaveValue('1/1/1');
+});
+
+test('TelegramTable column-header Focus-filter power survives unmount/remount (incl. armed)', () => {
+  const telegrams = [
+    makeTelegram({ source_address: '1.1.1', target_address: '1/1/1', raw_hex: '0x01' }),
+    makeTelegram({ source_address: '1.1.2', target_address: '1/1/2', raw_hex: '0x02' }),
+  ];
+
+  function TestWrapper() {
+    const [show, setShow] = useState(true);
+    const [focusDevices] = useState(['1.1.1']);
+    const [sourceOn, setSourceOn] = useState(true);
+
+    return (
+      <div>
+        <button onClick={() => setShow(s => !s)}>Toggle Table</button>
+        {show && (
+          <TelegramTable
+            telegrams={telegrams}
+            visibleColumns={visibleColumns}
+            sortConfig={[{ key: 'timestamp', direction: 'desc' }]}
+            onSort={vi.fn()}
+            activeFilters={DEFAULT_FILTERS}
+            onQuickFilter={vi.fn()}
+            onQuickVisualize={vi.fn()}
+            focusSourceAddresses={focusDevices}
+            sourceFocusOn={sourceOn}
+            onSourceFocusOnChange={setSourceOn}
+          />
+        )}
+      </div>
+    );
+  }
+
+  const { container } = render(<TestWrapper />);
+  const rows = () => container.querySelectorAll('.log-row').length;
+
+  expect(rows()).toBe(1);
+  const power = () => screen.getByLabelText('Filter list by focused sources');
+  expect(power()).toHaveAttribute('data-power', 'on');
+
+  // Arm off — list shows everything; power must stay armed across remount.
+  fireEvent.click(power());
+  expect(rows()).toBe(2);
+  expect(power()).toHaveAttribute('data-power', 'armed');
+
+  fireEvent.click(screen.getByText('Toggle Table'));
+  expect(screen.queryByLabelText('Filter list by focused sources')).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByText('Toggle Table'));
+  expect(power()).toHaveAttribute('data-power', 'armed');
+  expect(rows()).toBe(2);
 });
 
 // ── Visualizer zoom persistence ──

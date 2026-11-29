@@ -3,56 +3,73 @@ import { createPortal } from 'react-dom';
 import { format } from 'date-fns';
 import { Clock } from 'lucide-react';
 
-import { ClearableFieldFrame, FIELD_CLEAR_PAD_RIGHT } from './FieldClearButton';
+import { ThemedDatetimePicker } from './ThemedDatetimePicker';
+import { GOTO_TIME_RECENT_KEY } from '../utils/recentList';
 
-// "Quick goto time" control for the telegram list (#282): a clock button that
-// opens a small time-entry popover. Submitting jumps the list to the telegram
-// nearest that time and (via the parent) stops live-following.
+// "Quick goto time" (#282): a clock button in the column-header rail. Click
+// opens a time field vertically centered on the column header, beside the
+// button, together with the date/time picker. Ctrl/Cmd-click jumps back to
+// the last jumped row.
 
 interface GotoTimeControlProps {
-  /** Newest telegram time (epoch ms) used to seed the input, or null when empty. */
+  /** Newest telegram time (epoch ms) used to seed the field, or null when empty. */
   seedMs: number | null;
-  /** Called with the chosen time (epoch ms) when the user submits. */
+  /** Called with the chosen time (epoch ms) when the user confirms. */
   onGoto: (targetMs: number) => void;
+  /** Ctrl/Cmd-click: return to the last jumped row. */
+  onRecall?: () => void;
 }
 
-/** date-fns pattern for an <input type="datetime-local" step="1"> value (local time). */
+/** date-fns pattern matching the picker's committed datetime value (local time). */
 const INPUT_FMT = "yyyy-MM-dd'T'HH:mm:ss";
+const FIELD_H = 24;
+const FIELD_W = 196;
+/** Opaque in both themes, so the field and picker stay readable over the list. */
+const SOLID_BG = 'var(--bg-dark)';
 
-export const GotoTimeControl: React.FC<GotoTimeControlProps> = ({ seedMs, onGoto }) => {
-  const [open, setOpen] = useState(false);
-  const [value, setValue] = useState('');
+export const GotoTimeControl: React.FC<GotoTimeControlProps> = ({ seedMs, onGoto, onRecall }) => {
   const btnRef = useRef<HTMLButtonElement>(null);
-  const cardRef = useRef<HTMLDivElement>(null);
+  const fieldRef = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  const seed = seedMs != null ? format(new Date(seedMs), INPUT_FMT) : '';
 
-  const toggle = () => {
-    if (open) { setOpen(false); return; }
-    // Reseed to the newest telegram each time the popover opens.
-    setValue(seedMs != null ? format(new Date(seedMs), INPUT_FMT) : '');
-    const r = btnRef.current?.getBoundingClientRect();
-    if (r) setPos({ top: r.bottom + 4, left: r.left });
+  const openField = () => {
+    const btn = btnRef.current;
+    if (!btn) return;
+    const r = btn.getBoundingClientRect();
+    const header = btn.closest('[data-tt-col-header]');
+    const hr = header instanceof HTMLElement ? header.getBoundingClientRect() : r;
+    let top = hr.top + (hr.height - FIELD_H) / 2;
+    let left = r.right + 6;
+    if (left + FIELD_W > window.innerWidth - 8) left = Math.max(8, r.left - FIELD_W - 6);
+    if (top < 8) top = 8;
+    setPos({ top, left });
     setOpen(true);
   };
 
-  // Close on Escape or an outside click, mirroring SendToGaPopover.
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
     const onDown = (e: MouseEvent) => {
       const n = e.target as Node;
-      if (!cardRef.current?.contains(n) && !btnRef.current?.contains(n)) setOpen(false);
+      if (btnRef.current?.contains(n) || fieldRef.current?.contains(n)) return;
+      if (n instanceof Element && n.closest('[data-themed-datetime-picker]')) return;
+      setOpen(false);
     };
-    document.addEventListener('keydown', onKey);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
     document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
     return () => {
-      document.removeEventListener('keydown', onKey);
       document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
     };
   }, [open]);
 
-  const submit = () => {
-    const ms = new Date(value).getTime();
+  const confirm = (v: string) => {
+    if (!v.trim()) return;
+    const ms = new Date(v).getTime();
     if (!Number.isNaN(ms)) onGoto(ms);
     setOpen(false);
   };
@@ -61,33 +78,60 @@ export const GotoTimeControl: React.FC<GotoTimeControlProps> = ({ seedMs, onGoto
     <>
       <button
         ref={btnRef}
+        type="button"
         className={`quick-filter-bar-toggle ${open ? 'open' : ''}`}
-        onClick={toggle}
-        title="Go to time"
         aria-label="Go to time"
+        title="Go to time · Ctrl-click jumps to the last jumped row"
+        onClick={(e) => {
+          e.stopPropagation();
+          if (e.ctrlKey || e.metaKey) {
+            e.preventDefault();
+            onRecall?.();
+            return;
+          }
+          if (open) setOpen(false);
+          else openField();
+        }}
       >
         <Clock size={13} />
       </button>
       {open && pos && createPortal(
         <div
-          ref={cardRef}
-          className="goto-time-popover"
-          style={{ position: 'fixed', top: pos.top, left: pos.left, zIndex: 1000 }}
+          ref={fieldRef}
+          data-goto-time-field=""
+          style={{
+            position: 'fixed',
+            top: pos.top,
+            left: pos.left,
+            width: FIELD_W,
+            height: FIELD_H,
+            zIndex: 1000,
+            display: 'flex',
+            alignItems: 'center',
+            background: SOLID_BG,
+            borderRadius: 5,
+          }}
         >
-          <ClearableFieldFrame value={value} onClear={() => setValue('')} style={{ flex: 1, minWidth: 0 }}>
-            <input
-              type="datetime-local"
-              step="1"
-              className="goto-time-input"
-              value={value}
-              autoFocus
-              aria-label="Target time"
-              onChange={e => setValue(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter') submit(); }}
-              style={{ paddingRight: FIELD_CLEAR_PAD_RIGHT, width: '100%', boxSizing: 'border-box' }}
-            />
-          </ClearableFieldFrame>
-          <button className="goto-time-go" onClick={submit} disabled={!value}>Go</button>
+          <ThemedDatetimePicker
+            value={seed}
+            withSeconds
+            autoFocus
+            className="quick-filter-bar-input"
+            aria-label="Target time"
+            placeholder="YYYY-MM-DD HH:mm:ss"
+            style={{ height: FIELD_H, boxSizing: 'border-box', background: SOLID_BG }}
+            panelStyle={{ background: SOLID_BG, backdropFilter: 'none', WebkitBackdropFilter: 'none' }}
+            recentKey={GOTO_TIME_RECENT_KEY}
+            onChange={() => {}}
+            onConfirm={confirm}
+            onClear={() => setOpen(false)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setOpen(false);
+              }
+            }}
+          />
         </div>,
         document.body,
       )}

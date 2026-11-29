@@ -5,6 +5,11 @@ import type { ChartBucket } from '../hooks/useChartData';
 import { MixedChart } from './MixedChart';
 import { setRightSideHoverSource } from '../utils/rightSideHoverSync';
 import { clearSeriesHidden } from '../utils/legendVisibility';
+import { resetLegendPinsForTests } from '../utils/legendPins';
+import {
+  CHART_SERIES_WIDTH_CSS,
+  CHART_SERIES_WIDTH_EMPHASIS_CSS,
+} from '../utils/chartSeriesStyle';
 
 interface CapturedProps {
   options: uPlot.Options;
@@ -40,6 +45,7 @@ const bucket: ChartBucket = {
     name: 'Temperature',
     data: [20, 21, 22],
     real: [true, true, true],
+    keys: ['k1', 'k2', 'k3'],
     dpt: '9.001',
     views: [
       { value_numeric: 20, value_formatted: '20', unit: '°C' },
@@ -123,7 +129,10 @@ describe('MixedChart', () => {
   });
 
   describe('legend', () => {
-    afterEach(() => clearSeriesHidden(['1/1/1']));
+    afterEach(() => {
+      clearSeriesHidden(['1/1/1', '1/1/2']);
+      resetLegendPinsForTests([]);
+    });
 
     it('names each GA, outside the chart area that pauses on a click', () => {
       renderChart();
@@ -136,17 +145,40 @@ describe('MixedChart', () => {
       const chart = {
         root: document.createElement('div'),
         series: [{}, { show: true }],
+        scales: { x: { min: 1, max: 10 }, y: { min: 0, max: 30 } },
         setSeries: vi.fn(),
+        setScale: vi.fn(),
       };
       act(() => latest().onCreate(chart as unknown as uPlot));
 
       fireEvent.click(screen.getByRole('button', { name: 'Hide Temperature' }));
       expect(chart.setSeries).toHaveBeenCalledWith(1, { show: false });
+      // Re-apply x so y auto-ranges to the remaining visible series.
+      expect(chart.setScale).toHaveBeenCalledWith('x', { min: 1, max: 10 });
 
       // uPlot reports the change back; the legend follows it.
       const [setSeries] = latest().options.hooks!.setSeries!;
       act(() => setSeries!(chart as unknown as uPlot, 1, { show: false }));
       expect(screen.getByRole('button', { name: 'Show Temperature' })).toHaveAttribute('aria-pressed', 'false');
+    });
+
+    it('re-fits the y-scale after unhiding a series', () => {
+      renderChart();
+      const chart = {
+        root: document.createElement('div'),
+        series: [{}, { show: false }],
+        scales: { x: { min: 1, max: 10 }, y: { min: 0, max: 1 } },
+        setSeries: vi.fn(),
+        setScale: vi.fn(),
+      };
+      act(() => latest().onCreate(chart as unknown as uPlot));
+      // Start hidden so the first click shows it again.
+      const [setSeriesHook] = latest().options.hooks!.setSeries!;
+      act(() => setSeriesHook!(chart as unknown as uPlot, 1, { show: false }));
+
+      fireEvent.click(screen.getByRole('button', { name: 'Show Temperature' }));
+      expect(chart.setSeries).toHaveBeenCalledWith(1, { show: true });
+      expect(chart.setScale).toHaveBeenCalledWith('x', { min: 1, max: 10 });
     });
 
     it('highlights legend GAs for the nearest plot line and stacked overlaps', () => {
@@ -198,8 +230,8 @@ describe('MixedChart', () => {
       expect(tempRow).toHaveAttribute('data-legend-highlight', '1');
       expect(humidRow).toHaveAttribute('data-legend-highlight', '1');
       // Plot scrub must not thicken lines — only legend hover / pin does.
-      expect(seriesOpts[1].width).toBe(2);
-      expect(seriesOpts[2].width).toBe(2);
+      expect(seriesOpts[1].width).toBe(CHART_SERIES_WIDTH_CSS);
+      expect(seriesOpts[2].width).toBe(CHART_SERIES_WIDTH_CSS);
     });
 
     it('emphasizes the matching graph line when hovering a GA in the legend', () => {
@@ -225,8 +257,8 @@ describe('MixedChart', () => {
       // Real uPlot.setSeries ignores width/stroke; emphasis mutates series + redraw.
       const seriesOpts = [
         {},
-        { show: true, width: 2, stroke: () => '#aaa', _paths: {}, _stroke: '#aaa' },
-        { show: true, width: 2, stroke: () => '#bbb', _paths: {}, _stroke: '#bbb' },
+        { show: true, width: CHART_SERIES_WIDTH_CSS, stroke: () => '#aaa', _paths: {}, _stroke: '#aaa' },
+        { show: true, width: CHART_SERIES_WIDTH_CSS, stroke: () => '#bbb', _paths: {}, _stroke: '#bbb' },
       ];
       const chart = {
         root: document.createElement('div'),
@@ -241,13 +273,13 @@ describe('MixedChart', () => {
       // Name → value column → legend row (owns onMouseEnter → series emphasis).
       const humidityRow = screen.getByText('Humidity').parentElement!.parentElement!;
       fireEvent.mouseEnter(humidityRow);
-      expect(seriesOpts[2].width).toBe(3);
-      expect(seriesOpts[1].width).toBe(2);
+      expect(seriesOpts[2].width).toBe(CHART_SERIES_WIDTH_EMPHASIS_CSS);
+      expect(seriesOpts[1].width).toBe(CHART_SERIES_WIDTH_CSS);
       expect(chart.redraw).toHaveBeenCalled();
 
       fireEvent.mouseLeave(humidityRow);
-      expect(seriesOpts[1].width).toBe(2);
-      expect(seriesOpts[2].width).toBe(2);
+      expect(seriesOpts[1].width).toBe(CHART_SERIES_WIDTH_CSS);
+      expect(seriesOpts[2].width).toBe(CHART_SERIES_WIDTH_CSS);
     });
 
     it('pins line emphasis on legend GA click and clears on second click', () => {
@@ -272,8 +304,8 @@ describe('MixedChart', () => {
       renderChart({ bucket: twoSeries });
       const seriesOpts = [
         {},
-        { show: true, width: 2, stroke: () => '#aaa', _paths: {}, _stroke: '#aaa' },
-        { show: true, width: 2, stroke: () => '#bbb', _paths: {}, _stroke: '#bbb' },
+        { show: true, width: CHART_SERIES_WIDTH_CSS, stroke: () => '#aaa', _paths: {}, _stroke: '#aaa' },
+        { show: true, width: CHART_SERIES_WIDTH_CSS, stroke: () => '#bbb', _paths: {}, _stroke: '#bbb' },
       ];
       const chart = {
         root: document.createElement('div'),
@@ -286,29 +318,35 @@ describe('MixedChart', () => {
       const humidityRow = screen.getByText('Humidity').parentElement!.parentElement!;
       fireEvent.click(humidityRow);
       expect(humidityRow).toHaveAttribute('data-legend-selected', '1');
-      expect(seriesOpts[2].width).toBe(3);
-      expect(seriesOpts[1].width).toBe(2);
+      expect(seriesOpts[2].width).toBe(CHART_SERIES_WIDTH_EMPHASIS_CSS);
+      expect(seriesOpts[1].width).toBe(CHART_SERIES_WIDTH_CSS);
 
       // Pin survives leaving the card.
       fireEvent.mouseLeave(screen.getByText(/Metrics/).closest('div')!.parentElement!);
-      expect(seriesOpts[2].width).toBe(3);
+      expect(seriesOpts[2].width).toBe(CHART_SERIES_WIDTH_EMPHASIS_CSS);
 
       fireEvent.click(humidityRow);
       expect(humidityRow).not.toHaveAttribute('data-legend-selected');
-      expect(seriesOpts[2].width).toBe(2);
+      expect(seriesOpts[2].width).toBe(CHART_SERIES_WIDTH_CSS);
     });
   });
 
-  it('carries the latest value on to the right edge of the range', () => {
+  it('keeps series data free of a synthetic now point (scale + hold plugin track the edge)', () => {
     renderChart();
-    expect(latest().data).toEqual([[1, 2, 3, 10], [20, 21, 22, 22]]);
+    // Timestamps stay on telegrams only — clock/now moves via setScale, and the
+    // hold-to-edge draw plugin paints out to the plot's right edge (like binary).
+    expect(latest().data).toEqual([[1, 2, 3], [20, 21, 22]]);
+    expect(latest().options.plugins?.length).toBeGreaterThanOrEqual(1);
   });
 
   it('keeps the chart when only the time range moves', () => {
     const view = renderChart();
     const before = latest().options.hooks;
+    const dataBefore = latest().data;
     view.rerender(<MixedChart bucket={bucket} minTime={1000} maxTime={11_000} stepped={false} showDots={false} />);
     expect(latest().options.hooks).toBe(before);
+    // Clock-only range move must not rewrite series data (TimelineChart parity).
+    expect(latest().data).toBe(dataBefore);
   });
 
   it('reserves the current-value band right of the plot', () => {
@@ -351,9 +389,9 @@ describe('MixedChart', () => {
         data: latest().data,
         valToPos: () => 100,
       } as unknown as uPlot;
-      // currentValueMarkers sits between vlines and emphasize-on-top.
+      // currentValueMarkers sits after hold-to-edge + vlines, before emphasize-on-top.
       const plugins = latest().options.plugins ?? [];
-      plugins[1].hooks.draw![0]!(u);
+      plugins[2].hooks.draw![0]!(u);
       return ctx;
     };
 

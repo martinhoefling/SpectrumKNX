@@ -8,7 +8,7 @@
  * Any other combination does nothing.
  *
  * Focus-panel icon strip uses {@link focusIconGesture} instead
- * (plain = additive; Alt = navigate only).
+ * (plain = additive; Ctrl/Cmd = solo for that action; Alt = navigate only).
  */
 export type ToggleGesture =
   | { kind: 'none' }
@@ -35,8 +35,9 @@ export function toggleGesture(e: {
 
 /**
  * Focus-panel filter / visualize / last-seen icons.
- * Plain / Ctrl/Cmd: additive toggle (plain takes over the old Ctrl action).
- * Alt: open the matching panel without changing the toggle.
+ * Plain click: additive toggle.
+ * Ctrl/Cmd: solo for that action ({@link soloExclusiveTurnOn} in FocusList).
+ * Alt: navigate only.
  * Shift / Ctrl+Shift: toggle + navigate (Shift alone is exclusive).
  */
 export function focusIconGesture(e: {
@@ -50,7 +51,7 @@ export function focusIconGesture(e: {
   const shift = e.shiftKey;
   if (alt) return ctrl || shift ? { kind: 'none' } : { kind: 'navigate' };
   if (shift) return { kind: 'toggle', exclusive: !ctrl, navigate: true };
-  if (ctrl) return { kind: 'toggle', exclusive: false, navigate: false };
+  if (ctrl) return { kind: 'toggle', exclusive: true, navigate: false };
   return { kind: 'toggle', exclusive: false, navigate: false };
 }
 
@@ -87,6 +88,22 @@ export function applyToggle(
  * Same as {@link applyToggle} for one or many targets (Focus multi-select).
  * Exclusive on → the set becomes exactly `targets`; exclusive off → drop them.
  */
+/**
+ * Focus icon Ctrl/Cmd: exclusive on unless the targets are already the only
+ * members of the set — then turn them off.
+ */
+export function soloExclusiveTurnOn(
+  current: readonly string[],
+  targets: readonly string[],
+): boolean {
+  if (targets.length === 0) return false;
+  const targetSet = new Set(targets);
+  const onlyTargets = current.length === targets.length
+    && targets.every(t => current.includes(t))
+    && current.every(id => targetSet.has(id));
+  return !onlyTargets;
+}
+
 export function applyToggleMany(
   current: readonly string[],
   targets: readonly string[],
@@ -148,7 +165,7 @@ export function toggleTitle(action: string, panel: string): string {
 }
 
 export function focusIconTitle(action: string, panel: string): string {
-  return `${action}. Click keeps the others. Alt-click only opens ${panel}. Shift-click is exclusive and opens ${panel}.`;
+  return `${action}. Click keeps the others. Ctrl-click is exclusive for this action. Alt-click only opens ${panel}. Shift-click is exclusive and opens ${panel}.`;
 }
 
 export function checkboxTitle(action: string): string {

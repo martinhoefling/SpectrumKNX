@@ -24,7 +24,7 @@ import { TelegramTable, type SortConfig, type SortKey, type ListGotoRequest } fr
 import { anchorKey } from './utils/anchorKey';
 import { findPreviousVisibleVisualizationTelegrams } from './utils/visualizationNavigation';
 import { resolvePlottedTargets } from './utils/plottedTargets';
-import type { MarkColorIndexMap } from './utils/markColors';
+import { assignExclusiveGotoColor, type MarkColorIndexMap } from './utils/markColors';
 import { readSortConfigPref, writeSortConfigPref, toggleSortLevel } from './utils/sortConfig';
 import { deriveLiveTelegramView, type LiveTelegramView } from './utils/liveTelegramView';
 import { filtersVisibleRows } from './utils/selectVisibleTelegrams';
@@ -104,6 +104,9 @@ import {
   withFilterSetEnabledFromCategories,
   hasActiveFilters,
   masterEnabledFromFilterSetTransition,
+  TELEGRAM_LIST_FILTER_SET_NAME,
+  findFilterSetByName,
+  toggleNamedFilterSetValue,
   type ActiveFilters,
   type AddFilterSetOpts,
   type FilterOptions,
@@ -112,6 +115,10 @@ import {
 } from './types/filters';
 
 declare const __APP_VERSION__: string;
+
+function toggleAddressList(prev: string[], address: string): string[] {
+  return prev.includes(address) ? prev.filter(a => a !== address) : [...prev, address];
+}
 
 // Remembers the latest version the user already dismissed, so the popup shows
 // once per new release rather than on every load.
@@ -390,10 +397,29 @@ function App() {
   const [focusTab, setFocusTab] = useState<'ga' | 'pa'>(initialUiState.focusTab);
   const [focusGas, setFocusGas] = useState<string[]>(initialUiState.focusGas);
   const [focusDevices, setFocusDevices] = useState<string[]>(initialUiState.focusDevices);
-  // Focus-panel filter toggles. The matching column-header filter is active
-  // while the list for that side has at least one address.
-  const [focusFilterGas, setFocusFilterGas] = useState<string[]>([]);
-  const [focusFilterDevices, setFocusFilterDevices] = useState<string[]>([]);
+  // Focus-panel filter toggles + column-header Focus-filter power (lifted so
+  // Visu↔list remounts keep on / armed). First address turns power on; last
+  // turns it off — same rules TelegramTable applies when uncontrolled.
+  const [focusFilterGas, setFocusFilterGas] = useState<string[]>(initialUiState.focusFilterGas);
+  const [focusFilterDevices, setFocusFilterDevices] = useState<string[]>(initialUiState.focusFilterDevices);
+  const [sourceFocusOn, setSourceFocusOn] = useState(initialUiState.sourceFocusOn);
+  const [targetFocusOn, setTargetFocusOn] = useState(initialUiState.targetFocusOn);
+  const sourceFocusFilterCountRef = useRef(initialUiState.focusFilterDevices.length);
+  const targetFocusFilterCountRef = useRef(initialUiState.focusFilterGas.length);
+  useEffect(() => {
+    const n = focusFilterDevices.length;
+    const prev = sourceFocusFilterCountRef.current;
+    sourceFocusFilterCountRef.current = n;
+    if (n === 0) setSourceFocusOn(false);
+    else if (prev === 0) setSourceFocusOn(true);
+  }, [focusFilterDevices.length]);
+  useEffect(() => {
+    const n = focusFilterGas.length;
+    const prev = targetFocusFilterCountRef.current;
+    targetFocusFilterCountRef.current = n;
+    if (n === 0) setTargetFocusOn(false);
+    else if (prev === 0) setTargetFocusOn(true);
+  }, [focusFilterGas.length]);
   const [focusGaSearch, setFocusGaSearch] = useState(initialUiState.focusGaSearch);
   const [focusDeviceSearch, setFocusDeviceSearch] = useState(initialUiState.focusDeviceSearch);
   const [focusGaCompact, setFocusGaCompact] = useState(initialUiState.focusGaCompact);
@@ -482,11 +508,23 @@ function App() {
   const [restoreOnStartup, setRestoreOnStartup] = useState(() => getPref('restoreOnStartup') !== 'false');
 
   const [isHistoryLoaderOpen, setIsHistoryLoaderOpen] = useState(false);
-  const [selectedVisualizationTargets, setSelectedVisualizationTargets] = useState<string[]>(
-    initialView?.plot ?? initialWorkspace?.plot ?? [],
-  );
+  const [selectedVisualizationTargets, setSelectedVisualizationTargets] = useState<string[]>(() => {
+    if (initialView?.plot?.length) return initialView.plot;
+    if (initialWorkspace?.plot?.length) return initialWorkspace.plot;
+    return initialUiState.focusVisualizedGas;
+  });
   /** Devices whose Focus-Sources visualize toggle is on. */
-  const [visualizedDevices, setVisualizedDevices] = useState<string[]>([]);
+  const [visualizedDevices, setVisualizedDevices] = useState<string[]>(initialUiState.visualizedDevices);
+  const [focusLastSeenGas, setFocusLastSeenGas] = useState<string[]>(() => {
+    if (initialUiState.focusLastSeenGas.length > 0) return initialUiState.focusLastSeenGas;
+    if (initialWorkspace?.lastSeenMode === 'ga') return initialWorkspace.lastSeenAddresses;
+    return [];
+  });
+  const [focusLastSeenDevices, setFocusLastSeenDevices] = useState<string[]>(() => {
+    if (initialUiState.focusLastSeenDevices.length > 0) return initialUiState.focusLastSeenDevices;
+    if (initialWorkspace?.lastSeenMode === 'pa') return initialWorkspace.lastSeenAddresses;
+    return [];
+  });
 
   // ── Live State ──────────────────────────────────────────────────────────────
   // Buffer + IndexedDB cache + coverage bookkeeping (#246): cached telegrams
@@ -605,13 +643,15 @@ function App() {
     });
   }, [activeFilterSetId]);
 
-  // Apply pending selection after filterSets commit (pairs with add/remove updaters).
+  // Apply pending selection after filterSets commit (pairs with add/remove/TT filter updaters).
   useEffect(() => {
     const pending = pendingActiveFilterSetIdRef.current;
     if (!pending) return;
     if (!filterSets.some(s => s.id === pending)) return;
     pendingActiveFilterSetIdRef.current = null;
     if (pending !== activeFilterSetId) setActiveFilterSetId(pending);
+    // Expand that set in the pane (Telegram List after a TT row filter click).
+    filterPanelRef.current?.revealFilterSet(pending);
   }, [filterSets, activeFilterSetId]);
 
   // Always keep exactly one selected filter-set tab.
@@ -914,6 +954,14 @@ function App() {
         focusDeviceCompact,
         focusGaVerdichten,
         focusDeviceVerdichten,
+        focusFilterGas,
+        focusFilterDevices,
+        sourceFocusOn,
+        targetFocusOn,
+        focusVisualizedGas: selectedVisualizationTargets,
+        visualizedDevices,
+        focusLastSeenGas,
+        focusLastSeenDevices,
       });
     }, 500);
     return () => clearTimeout(handle);
@@ -942,6 +990,14 @@ function App() {
     focusDeviceCompact,
     focusGaVerdichten,
     focusDeviceVerdichten,
+    focusFilterGas,
+    focusFilterDevices,
+    sourceFocusOn,
+    targetFocusOn,
+    selectedVisualizationTargets,
+    visualizedDevices,
+    focusLastSeenGas,
+    focusLastSeenDevices,
   ]);
 
   // ── Rate Calculation Loop ───────────────────────────────────────────────────
@@ -1024,13 +1080,17 @@ function App() {
     setListFollow(true);
   }, [setCachePaused]);
 
-  // Visualization catch-up (FF on the pinned right TimeBrush handle):
-  // Manual: publish the whole pause backlog while staying manually paused.
-  // Auto: go live.
-  const catchUpVisualization = useCallback(() => {
+  // Visualization catch-up (FF on the TimeBrush right handle):
+  // Manual: publish the whole pause backlog while staying manually paused
+  // (Ctrl-click also goes live). Auto: go live.
+  const catchUpVisualization = useCallback((opts?: { goLive?: boolean }) => {
     if (pauseMode === 'playing') return;
     if (pauseMode === 'manual') {
       flushPauseBacklog();
+      if (opts?.goLive) {
+        jumpToLiveResume();
+        return;
+      }
       setListFollow(false);
       return;
     }
@@ -1063,6 +1123,12 @@ function App() {
   // only when the current filters still show that exact telegram.
   const listGotoSeq = useRef(0);
   const [listGoto, setListGoto] = useState<ListGotoRequest | null>(null);
+  // The table tracks "already applied" in a local ref that resets on remount.
+  // Drop a consumed request when leaving Telegram List so selecting that tab
+  // again does not re-run the jump.
+  useEffect(() => {
+    if (activePanel !== 'list') setListGoto(null);
+  }, [activePanel]);
 
   // ── Per-message Time-Delta-Context flags (#319) ─────────────────────────────
   // Same lifting rationale as marks; each flagged telegram always anchors a
@@ -1094,24 +1160,47 @@ function App() {
     });
   }, []);
 
+  // Row filter icons (and Focus device filter) toggle the named "Telegram List"
+  // set — create it when missing, then set/clear the value there.
   const handleQuickFilter = useCallback((key: 'sources' | 'targets' | 'types' | 'dpts', value: string | number) => {
-    handleFiltersChange(prev => {
-      const current = prev[key] as (string | number)[];
-      const isPresent = current.includes(value as never);
-      return {
-        ...prev,
-        [key]: isPresent ? current.filter(v => v !== value) : [...current, value]
-      };
+    setFilterSets(prev => {
+      const { sets, activeId } = toggleNamedFilterSetValue(
+        prev, TELEGRAM_LIST_FILTER_SET_NAME, key, value,
+      );
+      pendingActiveFilterSetIdRef.current = activeId;
+      return ensureSoleFilterSetActive(
+        sets.map(s => ({ ...s, filters: clampQfDeltaToMax(withTimeDelta(s.filters, timeDelta)) })),
+      );
     });
     setIsFilterOpen(true);
-  }, [handleFiltersChange]);
+  }, [timeDelta]);
 
-  const handleQuickVisualize = useCallback((targetAddress: string) => {
-    setSelectedVisualizationTargets(prev =>
-      prev.includes(targetAddress) ? prev : [...prev, targetAddress]
-    );
+  /** Selections that light the Telegram List row filter icons. */
+  const telegramListFilterIcons = useMemo(() => {
+    const set = findFilterSetByName(filterSets, TELEGRAM_LIST_FILTER_SET_NAME);
+    return set?.filters ?? emptyActiveFilters();
+  }, [filterSets]);
+
+  const handleQuickVisualize = useCallback((address: string, mode: 'ga' | 'pa' = 'ga') => {
+    if (mode === 'pa') {
+      setVisualizedDevices(prev => toggleAddressList(prev, address));
+    } else {
+      setSelectedVisualizationTargets(prev => toggleAddressList(prev, address));
+    }
     setActivePanel('visualizer');
     setIsDatabaseOpen(false);
+  }, []);
+
+  const handleRowFocus = useCallback((address: string, mode: 'ga' | 'pa') => {
+    if (mode === 'pa') setFocusDevices(prev => toggleAddressList(prev, address));
+    else setFocusGas(prev => toggleAddressList(prev, address));
+    setFocusTab(mode);
+    setIsFocusOpen(true);
+  }, []);
+
+  const handleRowFocusFilter = useCallback((address: string, mode: 'ga' | 'pa') => {
+    if (mode === 'pa') setFocusFilterDevices(prev => toggleAddressList(prev, address));
+    else setFocusFilterGas(prev => toggleAddressList(prev, address));
   }, []);
 
   const openSettings = useCallback(() => setIsSettingsOpen(true), []);
@@ -1124,33 +1213,36 @@ function App() {
     setIsDatabaseOpen(false);
   }, []);
 
-  // Click a time/dot on a visualization chart: close the panel and land, with
-  // live-follow paused, on the telegram that set the value shown at that time
-  // (#308). Each visible series of the clicked chart contributes its last
-  // telegram at or before the click; the list goes to the latest of those.
+  // Last value / chart click / Last Seen / …: open the telegram list and center
+  // that telegram. An unmarked row is rail-marked and painted with the goto
+  // colour so a filtered row is force-included before the table scrolls to it.
+  // An already marked row keeps its colour.
+  const handleGotoTelegram = useCallback((telegram: Telegram) => {
+    const key = anchorKey(telegram);
+    handleListFollowChange(false);
+    // Drop a restored anchor so mounting the list does not pin a different row
+    // after this jump. The table captures a new anchor once it has centered.
+    applyListAnchorKey(null);
+    const alreadyMarked = markedTelegramKeys.includes(key);
+    setMarkedTelegramKeys(prev => (prev.includes(key) ? prev : [...prev, key]));
+    if (!alreadyMarked) setMarkColorIndices(prev => assignExclusiveGotoColor(prev, key));
+    setIsDatabaseOpen(false);
+    setActivePanel('list');
+    listGotoSeq.current += 1;
+    setListGoto({ id: listGotoSeq.current, telegram });
+  }, [handleListFollowChange, applyListAnchorKey, markedTelegramKeys]);
+
+  // Click a time/dot on a visualization chart: same goto as every other jump
+  // (#308). Each visible series contributes its last telegram at or before the
+  // click; the list goes to the latest of those.
   const handleChartTimeClick = useCallback((ms: number, chartTargets?: string[]) => {
     const scope = chartTargets?.length ? chartTargets : plottedTargets;
     const previous = findPreviousVisibleVisualizationTelegrams(visuTelegrams, scope, ms);
     if (previous.length === 0) return;
     const time = (t: Telegram) => new Date(t.timestamp).getTime();
     const latest = previous.reduce((best, item) => (time(item.telegram) > time(best.telegram) ? item : best));
-    handleListFollowChange(false);
-    applyListAnchorKey(anchorKey(latest.telegram));
-    setActivePanel('list');
-  }, [visuTelegrams, plottedTargets, handleListFollowChange, applyListAnchorKey]);
-
-  // Last value in a write row: open the telegram list and center that telegram.
-  // Marking happens in the table, and only if the telegram is not filtered out.
-  const handleGotoTelegram = useCallback((telegram: Telegram) => {
-    handleListFollowChange(false);
-    // Drop a restored anchor so mounting the list does not pin a different row
-    // after this jump. The table captures a new anchor once it has centered.
-    applyListAnchorKey(null);
-    setIsDatabaseOpen(false);
-    setActivePanel('list');
-    listGotoSeq.current += 1;
-    setListGoto({ id: listGotoSeq.current, telegram });
-  }, [handleListFollowChange, applyListAnchorKey]);
+    handleGotoTelegram(latest.telegram);
+  }, [visuTelegrams, plottedTargets, handleGotoTelegram]);
 
   const handleAltSend = useCallback(() => {
     setIsSendOpen(o => {
@@ -1485,6 +1577,7 @@ function App() {
 
   // Stable callbacks for the memoized Focus pane.
   const handleLastSeenGasChange = useCallback((addresses: string[]) => {
+    setFocusLastSeenGas(addresses);
     setLastSeenMode(prev => (prev === 'ga' ? prev : 'ga'));
     setLastSeenAddresses(prev => (
       prev.length === addresses.length && prev.every((a, i) => a === addresses[i])
@@ -1493,6 +1586,7 @@ function App() {
     ));
   }, []);
   const handleLastSeenDevicesChange = useCallback((addresses: string[]) => {
+    setFocusLastSeenDevices(addresses);
     setLastSeenMode(prev => (prev === 'pa' ? prev : 'pa'));
     setLastSeenAddresses(prev => (
       prev.length === addresses.length && prev.every((a, i) => a === addresses[i])
@@ -1509,6 +1603,8 @@ function App() {
     else setVisualizedDevices(addresses);
   }, []);
   const handleLeafLastSeenChange = useCallback((addresses: string[], mode: 'ga' | 'pa') => {
+    if (mode === 'ga') setFocusLastSeenGas(addresses);
+    else setFocusLastSeenDevices(addresses);
     setLastSeenMode(prev => (prev === mode ? prev : mode));
     setLastSeenAddresses(prev => (
       prev.length === addresses.length && prev.every((a, i) => a === addresses[i])
@@ -2215,8 +2311,8 @@ function App() {
                     visualizedGas={selectedVisualizationTargets}
                     visualizedDevices={visualizedDevices}
                     onVisualizedChange={handleLeafVisualizedChange}
-                    lastSeenGas={lastSeenMode === 'ga' ? lastSeenAddresses : NO_ADDRESSES}
-                    lastSeenDevices={lastSeenMode === 'pa' ? lastSeenAddresses : NO_ADDRESSES}
+                    lastSeenGas={focusLastSeenGas}
+                    lastSeenDevices={focusLastSeenDevices}
                     onLastSeenChange={handleLeafLastSeenChange}
                     onNavigateFocus={navigateFocus}
                     onNavigateVisualizer={navigateToVisualizer}
@@ -2319,6 +2415,7 @@ function App() {
                     zoomRange={zoomRange}
                     onZoomRangeChange={setZoomRange}
                     onTimeClick={handleChartTimeClick}
+                    onGotoTelegram={handleGotoTelegram}
                     following={pauseMode === 'playing'}
                     onPauseFollow={pauseFollow}
                     onShowGaTelegrams={handleShowGaTelegrams}
@@ -2453,9 +2550,18 @@ function App() {
                     sortConfig={sortConfig}
                     onSort={handleSort}
                     activeFilters={activeFilters}
+                    filterIconFilters={telegramListFilterIcons}
                     onQuickFilter={handleQuickFilter}
                     onQuickVisualize={handleQuickVisualize}
                     onQuickLastSeen={handleQuickLastSeen}
+                    onRowFocus={handleRowFocus}
+                    onRowFocusFilter={handleRowFocusFilter}
+                    focusedSources={focusDevices}
+                    focusedTargets={focusGas}
+                    visualizedSources={visualizedDevices}
+                    visualizedTargets={selectedVisualizationTargets}
+                    lastSeenAddresses={lastSeenAddresses}
+                    lastSeenMode={lastSeenMode}
                     canSend={serverConfig?.status?.write_enabled}
                     onGotoTelegram={handleGotoTelegram}
                     onAltSend={handleAltSend}
@@ -2507,6 +2613,10 @@ function App() {
                     onFocusCategorySelect={handleFocusCategorySelect}
                     focusSourceAddresses={focusFilterDevices}
                     focusTargetAddresses={focusFilterGas}
+                    sourceFocusOn={sourceFocusOn}
+                    onSourceFocusOnChange={setSourceFocusOn}
+                    targetFocusOn={targetFocusOn}
+                    onTargetFocusOnChange={setTargetFocusOn}
                     contextKeys={contextTelegramKeys}
                     displayKey={visibleOpts}
                     infoBarOpen={infoBarOpen}
@@ -2553,8 +2663,8 @@ function App() {
                   writeEnabled={serverConfig?.status?.write_enabled}
                   sendPanelAddresses={sendPanelAddresses}
                   activeSendJobAddresses={activeSendJobAddresses}
-                  lastSeenGas={lastSeenMode === 'ga' ? lastSeenAddresses : undefined}
-                  lastSeenDevices={lastSeenMode === 'pa' ? lastSeenAddresses : undefined}
+                  lastSeenGas={focusLastSeenGas}
+                  lastSeenDevices={focusLastSeenDevices}
                   onLastSeenGasChange={handleLastSeenGasChange}
                   onLastSeenDevicesChange={handleLastSeenDevicesChange}
                   visualizedGas={selectedVisualizationTargets}

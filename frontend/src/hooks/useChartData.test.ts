@@ -76,6 +76,8 @@ describe('useChartData — datatype override for untyped GAs (#315)', () => {
     expect(result.current.buckets[0].isEvents).toBe(true);
     const series = result.current.buckets[0]?.series[0];
     expect(series?.real).toEqual([true, true]);
+    expect(series?.keys).toHaveLength(2);
+    expect(series?.keys.every(k => typeof k === 'string')).toBe(true);
   });
 
   test('a chosen datatype decodes raw payloads and groups by its unit', () => {

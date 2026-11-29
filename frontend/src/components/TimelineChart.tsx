@@ -18,11 +18,22 @@ import { useTargetColors } from '../utils/targetColors';
 import { spansMultipleDays, formatAxisTime, formatFullTime } from '../utils/timeFormat';
 import { labelGutterWidth } from '../utils/chartGutter';
 import { floorDataIdx } from '../utils/chartCursor';
+import { getChartLive, subscribeChartScale } from '../utils/chartLiveScale';
 import { isRightSideHoverActive } from '../utils/rightSideHoverSync';
 import { RIGHT_VALUE_BAND, attachChartPointer, pickDotTime, selectedTimeRange } from '../utils/chartPointer';
 import { thinPlotVlineXs, VLINE_MIN_GAP_CSS } from '../utils/chartVlines';
 import { formatBusValueForDpt } from '../utils/dptValues';
 import type { ChartValueView } from '../hooks/useChartData';
+import { listLegendPinned, toggleLegendPinned } from '../utils/legendPins';
+import {
+  columnHidesNormalDot,
+  drawMarkedDotsFromSpecs,
+  mergeMarkTimesByAddress,
+  mergeMarkedKeySet,
+  pickMarkedDot,
+  type MarkedDotSpec,
+} from '../utils/chartMarkedDots';
+import type { MarkColorIndexMap } from '../utils/markColors';
 
 interface TimelineChartProps {
   bucket: ChartBucket;
@@ -43,6 +54,8 @@ interface TimelineChartProps {
   /** Click on a telegram dot or on the time ruler below the plot: navigate to
    * the telegram list around this timestamp (#308). */
   onTimeClick?: (ms: number) => void;
+  /** Click on a mark dot: jump to that telegram. */
+  onMarkedDotClick?: (dot: MarkedDotSpec) => void;
   /** Left gutter shared with the other charts on screen, so all time axes
    * start at the same column. Defaults to this chart's own label gutter. */
   leftGutter?: number;
@@ -51,6 +64,10 @@ interface TimelineChartProps {
   /** Show each row's current state in the band right of the plot. On while
    * the view follows live data. */
   showCurrentValueBand?: boolean;
+  /** Rail-marked telegram keys — always shown as larger mark-coloured dots. */
+  markedKeys?: readonly string[];
+  markedDots?: readonly MarkedDotSpec[];
+  markColorIndices?: MarkColorIndexMap;
 }
 
 const syncCursor = uPlot.sync('knx-time-axis');
@@ -65,8 +82,9 @@ const PLOT_TOP = 10;
 const X_AXIS_SIZE = 50;
 
 export const TimelineChart: React.FC<TimelineChartProps> = ({
-  bucket, minTime, maxTime, showDots, showVlines = true, autoFollow = false, onZoomRangeChange, onTimeClick,
+  bucket, minTime, maxTime, showDots, showVlines = true, autoFollow = false, onZoomRangeChange, onTimeClick, onMarkedDotClick,
   leftGutter, onGaClick, showCurrentValueBand = false,
+  markedKeys, markedDots, markColorIndices,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const plotRef = useRef<uPlot | null>(null);
@@ -77,6 +95,9 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({
   const hoverIdxRef = useRef<number | null>(null);
   const [hotSeriesIdx, setHotSeriesIdx] = useState(-1);
   const hotSeriesIdxRef = useRef(-1);
+  const legendHoverIdxRef = useRef(-1);
+  const [pinnedAddresses, setPinnedAddresses] = useState<string[]>(() => listLegendPinned());
+  const pinnedAddressesRef = useRef<string[]>(pinnedAddresses);
   const [hoverTime, setHoverTime] = useState<ChartHoverTime | null>(null);
   const pointerOverRef = useRef(false);
   const targetColors = useTargetColors();
@@ -95,8 +116,43 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({
   // Written in render so it is fresh before uPlot's child draw effect on this
   // commit; only ever read inside the imperative draw plugin, never in render.
   const realRef = useRef<boolean[][]>([]);
+  const keysRef = useRef<(string | null)[][]>([]);
+  const markedKeySetRef = useRef<Set<string>>(new Set());
+  const markTimesByAddrRef = useRef<Map<string, number[]>>(new Map());
+  const timestampsMsRef = useRef<number[]>([]);
+  const addressesRefForMarks = useRef<string[]>([]);
   // eslint-disable-next-line react-hooks/refs
   realRef.current = bucket.series.map(s => s.real);
+  // eslint-disable-next-line react-hooks/refs
+  keysRef.current = bucket.series.map(s => s.keys);
+  // eslint-disable-next-line react-hooks/refs
+  addressesRefForMarks.current = bucket.series.map(s => s.address);
+  // eslint-disable-next-line react-hooks/refs
+  timestampsMsRef.current = bucket.timestamps;
+  // eslint-disable-next-line react-hooks/refs
+  markedKeySetRef.current = mergeMarkedKeySet(markedKeys, markedDots);
+  // eslint-disable-next-line react-hooks/refs
+  markTimesByAddrRef.current = mergeMarkTimesByAddress(
+    markedDots,
+    bucket.timestamps,
+    keysRef.current,
+    addressesRefForMarks.current,
+    markedKeySetRef.current,
+  );
+  const markedDotsRef = useRef(markedDots ?? []);
+  // eslint-disable-next-line react-hooks/refs
+  markedDotsRef.current = markedDots ?? [];
+  const markColorIndicesRef = useRef(markColorIndices);
+  // eslint-disable-next-line react-hooks/refs
+  markColorIndicesRef.current = markColorIndices;
+  const addressToSeriesIdx = useMemo(() => {
+    const m = new Map<string, number>();
+    bucket.series.forEach((s, i) => m.set(s.address, i));
+    return m;
+  }, [bucket.series]);
+  const addressToSeriesIdxRef = useRef(addressToSeriesIdx);
+  // eslint-disable-next-line react-hooks/refs
+  addressToSeriesIdxRef.current = addressToSeriesIdx;
   // Bus views + DPT for on-bar labels (same words as BusValueText decoded).
   const viewsRef = useRef<(ChartValueView | null)[][]>([]);
   // eslint-disable-next-line react-hooks/refs
@@ -153,10 +209,30 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({
 
   // Hover column for BusValueText (null = latest / not hovering the plot).
   const clearGaHighlight = () => {
+    legendHoverIdxRef.current = -1;
     if (hotSeriesIdxRef.current !== -1) {
       hotSeriesIdxRef.current = -1;
       setHotSeriesIdx(-1);
     }
+  };
+
+  const setLegendRowHover = (sIdx: number, hovering: boolean) => {
+    if (!pointerOverRef.current && hovering) return;
+    const next = hovering ? sIdx : -1;
+    legendHoverIdxRef.current = next;
+    if (hotSeriesIdxRef.current !== next) {
+      hotSeriesIdxRef.current = next;
+      setHotSeriesIdx(next);
+    }
+  };
+
+  const toggleLegendPin = (sIdx: number) => {
+    const addr = series[sIdx]?.address;
+    if (!addr) return;
+    toggleLegendPinned(addr);
+    const next = listLegendPinned();
+    pinnedAddressesRef.current = next;
+    setPinnedAddresses(next);
   };
 
   const writeLegend = (u: uPlot) => {
@@ -175,6 +251,8 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({
       clearGaHighlight();
       return;
     }
+    // Legend-row hover owns the wash; plot cursor fills it otherwise.
+    if (legendHoverIdxRef.current >= 0) return;
     let hot = -1;
     if (hovering) {
       const y = u.cursor.top ?? -1;
@@ -194,15 +272,22 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({
     if (!showDots) return null;
     return pickDotTime(u, x, y, (sIdx, idx) => {
       if (!realRef.current[sIdx]?.[idx] || u.data[sIdx + 1][idx] == null) return null;
+      const addr = addressesRefForMarks.current[sIdx];
+      const xs = u.data[0] as number[];
+      if (columnHidesNormalDot(
+        addr, idx, xs, timestampsMsRef.current,
+        keysRef.current[sIdx]?.[idx], markedKeySetRef.current, markTimesByAddrRef.current,
+        markedDotsRef.current,
+      )) return null;
       return sIdx * ROW_PITCH + ROW_GAP + ROW_HEIGHT / 2;
     });
   };
 
   // Read inside the stable uPlot hooks and DOM listeners, so a new prop or a
   // new render neither rebuilds the chart nor goes stale there.
-  const latestRef = useRef({ onTimeClick, onZoomRangeChange, writeLegend, pickDot });
+  const latestRef = useRef({ onTimeClick, onMarkedDotClick, onZoomRangeChange, writeLegend, pickDot });
   // eslint-disable-next-line react-hooks/refs
-  latestRef.current = { onTimeClick, onZoomRangeChange, writeLegend, pickDot };
+  latestRef.current = { onTimeClick, onMarkedDotClick, onZoomRangeChange, writeLegend, pickDot };
 
   // While the pointer is in any chart's current-value band, the legend shows
   // the current values; redraw it when that changes.
@@ -257,7 +342,11 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({
             const yTop = top + (sIdx * ROW_PITCH + ROW_GAP) * px;
             /* eslint-disable react-hooks/refs -- the draw hook runs after render and reads the latest series data */
             const real = realRef.current[sIdx];
-            const base = colorOfRef.current(addressesRef.current[sIdx] ?? '');
+            const rowKeys = keysRef.current[sIdx];
+            const addr = addressesRef.current[sIdx] ?? '';
+            const marked = markedKeySetRef.current;
+            const markTimes = markTimesByAddrRef.current;
+            const base = colorOfRef.current(addr);
             const rowViews = viewsRef.current[sIdx];
             const rowDpt = dptRef.current[sIdx];
             /* eslint-enable react-hooks/refs */
@@ -265,6 +354,7 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({
             let runStart = -1;
             let runVal: number | null = null;
             const rowEventXs: number[] = [];
+            const dotXs: number[] = [];
             const flushRun = (endIdx: number) => {
               if (runStart < 0 || runVal === null) return;
               const xStart = u.valToPos(xs[runStart], 'x', true);
@@ -311,6 +401,9 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({
                 const x = u.valToPos(xs[i], 'x', true);
                 eventXs.push(x);
                 rowEventXs.push(x);
+                if (!columnHidesNormalDot(
+                  addr, i, xs, timestampsMsRef.current, rowKeys?.[i], marked, markTimes, markedDotsRef.current,
+                )) dotXs.push(x);
               }
             }
             flushRun(xs.length);
@@ -319,9 +412,9 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({
             // so cyclic same-value repeats — e.g. a 90 s "server alive" — are
             // visible as ticks along the bar (#195). `real` is read from the ref
             // so it tracks live data while `options` stay stable (#207).
+            const yMid = yTop + rowHeight / 2;
             if (showDots) {
-              const yMid = yTop + rowHeight / 2;
-              for (const x of rowEventXs) {
+              for (const x of dotXs) {
                 ctx.beginPath();
                 ctx.arc(x, yMid, 2.5 * px, 0, Math.PI * 2);
                 ctx.fillStyle = 'rgba(255,255,255,0.9)';
@@ -331,7 +424,6 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({
                 ctx.stroke();
               }
             }
-
             // Bar-local ticks when full-height guides are off (also density-thinned).
             if (!showVlines) {
               ctx.lineWidth = px;
@@ -355,6 +447,20 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({
               ctx.stroke();
             }
           }
+
+          // Rail marks: always a larger mark-coloured dot (Dots on/off irrelevant).
+          drawMarkedDotsFromSpecs(
+            u,
+            markedDotsRef.current,
+            addressToSeriesIdxRef.current,
+            markColorIndicesRef.current,
+            {
+              yForSeries: sIdx => {
+                const yTop = top + (sIdx * ROW_PITCH + ROW_GAP) * px;
+                return yTop + rowHeight / 2;
+              },
+            },
+          );
 
           ctx.restore();
         }]
@@ -428,6 +534,11 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({
     plotRef.current = u;
     detachPointerRef.current = attachChartPointer(u, {
       pickDot: (x, y) => latestRef.current.pickDot(u, x, y),
+      pickMarkedDot: (x, y) => pickMarkedDot(
+        u, x, y, markedDotsRef.current, addressToSeriesIdxRef.current,
+        { yCssForSeries: sIdx => sIdx * ROW_PITCH + ROW_GAP + ROW_HEIGHT / 2 },
+      ),
+      onMarkedDotClick: dot => latestRef.current.onMarkedDotClick?.(dot),
       onTimeClick: ms => latestRef.current.onTimeClick?.(ms),
       onResetZoom: () => latestRef.current.onZoomRangeChange?.(null),
       onRightBandHover: setRightBandHovering,
@@ -441,16 +552,25 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({
 
   // Apply the caller's x-range after uPlot has the latest data. Layout effect
   // so FF-to-now lands before paint; `data` in the deps covers setData resets.
+  // Bars fill to the plot's physical right edge in the draw plugin, so a
+  // clock-driven maxTime follows live now without rewriting series data.
   useLayoutEffect(() => {
-    if (minTime == null || maxTime == null) return;
-    plotRef.current?.setScale('x', { min: minTime / 1000, max: maxTime / 1000 });
+    const live = getChartLive();
+    const minMs = live?.[0] ?? minTime;
+    const maxMs = live?.[1] ?? maxTime;
+    if (minMs == null || maxMs == null) return;
+    plotRef.current?.setScale('x', { min: minMs / 1000, max: maxMs / 1000 });
   }, [minTime, maxTime, data]);
 
-  // Legend / Focus colours are read from refs in the draw plugin — redraw when
-  // they change so bars pick up the new paint without rebuilding the chart.
+  useLayoutEffect(() => subscribeChartScale((minMs, maxMs) => {
+    plotRef.current?.setScale('x', { min: minMs / 1000, max: maxMs / 1000 });
+  }), []);
+
+  // Legend / Focus colours / marks are read from refs in the draw plugin —
+  // redraw when they change so paint updates without rebuilding the chart.
   useEffect(() => {
     plotRef.current?.redraw();
-  }, [colorMap]);
+  }, [colorMap, markedKeys, markedDots, markColorIndices]);
 
   return (
     <div
@@ -494,6 +614,9 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({
                 color={colorOf(s.address)}
                 focusColored={!!targetColors[s.address]}
                 highlighted={sIdx === hotSeriesIdx}
+                selected={pinnedAddresses.includes(s.address)}
+                onHoverChange={(hovering) => setLegendRowHover(sIdx, hovering)}
+                onSelectToggle={() => toggleLegendPin(sIdx)}
                 value={<ChartBusValue value={view} dpt={s.dpt} />}
                 onGaClick={onGaClick}
                 style={{ height: ROW_HEIGHT, marginBottom: ROW_GAP, flexShrink: 0, boxSizing: 'border-box', borderRadius: 4, transition: 'background 0.1s' }}

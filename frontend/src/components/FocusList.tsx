@@ -17,6 +17,7 @@ import {
   checkboxGesture,
   checkboxTitle,
   invertOthers,
+  soloExclusiveTurnOn,
   toggleGesture,
   type ToggleGesture,
 } from '../utils/toggleClick';
@@ -519,7 +520,10 @@ export const FocusList: React.FC<FocusListProps> = ({
       return;
     }
     if (gesture.kind === 'toggle') {
-      const turnOn = !current.includes(address);
+      let turnOn = !current.includes(address);
+      if (gesture.exclusive && !gesture.navigate) {
+        turnOn = soloExclusiveTurnOn(current, targets);
+      }
       const next = applyToggleMany(current, targets, turnOn, gesture.exclusive);
       if (anchor && (next.length !== current.length || next.some((item, index) => item !== current[index]))) {
         rememberAnchor(address);

@@ -1,4 +1,4 @@
-import { render, fireEvent, screen } from '@testing-library/react';
+import { render, fireEvent, screen, waitFor } from '@testing-library/react';
 import { expect, test, vi, beforeAll, beforeEach } from 'vitest';
 import { TelegramTable, type SortConfig } from './TelegramTable';
 import { makeTelegram } from '../test/telegramFactory';
@@ -6,7 +6,7 @@ import { anchorKey } from '../utils/anchorKey';
 import type { Telegram } from '../hooks/useWebSocket';
 import { DEFAULT_FILTERS } from '../types/filters';
 import { installVirtualLayout } from '../test/virtualLayout';
-import { CONTEXT_MARK_COLOR_HEX, resetLastPaletteColorIndex } from '../utils/markColors';
+import { CONTEXT_MARK_COLOR_HEX, GOTO_MARK_COLOR, GOTO_MARK_COLOR_HEX, resetLastPaletteColorIndex } from '../utils/markColors';
 import { cssValue } from '../test/cssValue';
 
 // jsdom has no layout: give the virtualizer a viewport so it renders rows.
@@ -100,6 +100,36 @@ test('Ctrl/Cmd+Shift+click adds the range to existing selection', () => {
   expect(selected(container)).toEqual([true, true, false, false, true]);
 });
 
+test('Ctrl/Cmd+A with focus on the telegram table selects every visible row', () => {
+  const { container } = renderTable();
+  const table = container.querySelector('[data-telegram-table]') as HTMLElement;
+  fireEvent.click(rows(container)[2]);
+  expect(selected(container)).toEqual([false, false, true, false, false]);
+  fireEvent.keyDown(table, { key: 'a', ctrlKey: true });
+  expect(selected(container)).toEqual([true, true, true, true, true]);
+  expect(latestIdx(container)).toBe(2);
+});
+
+test('Ctrl/Cmd+A in a quick-filter field does not select telegrams', () => {
+  const { container } = renderTable({
+    quickFilterOpen: true,
+    quickFilterEnabled: true,
+    quickPatterns: { target: { top: '1/2/*', bottom: '' } },
+  });
+  const input = container.querySelector('.quick-filter-bar-input') as HTMLInputElement | null
+    ?? container.querySelector('input') as HTMLInputElement;
+  fireEvent.click(rows(container)[0]);
+  fireEvent.keyDown(input, { key: 'a', ctrlKey: true });
+  expect(selected(container).filter(Boolean)).toHaveLength(1);
+});
+
+test('Shift+mousedown on a row prevents native text selection', () => {
+  const { container } = renderTable();
+  const row = rows(container)[1];
+  const ev = fireEvent.mouseDown(row, { shiftKey: true, button: 0 });
+  expect(ev).toBe(false);
+});
+
 test('wheel over the marks pill scrolls the port and does not activate a button', () => {
   const { container } = renderTable();
   fireEvent.click(rail(rows(container)[0]));
@@ -174,9 +204,11 @@ test('prev/next-mark arrows appear with rail marks or selection and stop live-fo
 
   fireEvent.click(screen.getByTitle('Jump to next mark'));
   expect(onListFollowChange).toHaveBeenLastCalledWith(false);
+  expect(rows(container)[1].querySelector('[data-pin-outline]')).toBeTruthy();
   onListFollowChange.mockClear();
   fireEvent.click(screen.getByTitle('Jump to previous mark'));
   expect(onListFollowChange).toHaveBeenLastCalledWith(false);
+  expect(rows(container)[3].querySelector('[data-pin-outline]')).toBeTruthy();
 
   // Jumping never changes rail marks or selection.
   expect(railMarked(container)).toEqual([false, true, false, true, false]);
@@ -205,30 +237,160 @@ test('clicking a row at the live edge anchors that row, not the top one (#435)',
   expect(onListAnchorKeyChange).toHaveBeenLastCalledWith(rows(container)[3].getAttribute('data-akey'));
 });
 
-test('a goto request selects the telegram when it is in the list and stops live-following', () => {
+test('a goto request rail-marks and paints the exclusive goto colour without changing selection', () => {
   const onListFollowChange = vi.fn();
   const onMouseSelectedKeysChange = vi.fn();
   const onLastSelectedKeyChange = vi.fn();
   const onMarkedKeysChange = vi.fn();
-  renderTable({
+  const onMarkColorIndicesChange = vi.fn();
+  const { container } = renderTable({
     listFollow: true,
     onListFollowChange,
     onMouseSelectedKeysChange,
     onLastSelectedKeyChange,
     onMarkedKeysChange,
+    onMarkColorIndicesChange,
+    mouseSelectedKeys: [anchorKey(TELEGRAMS[0])],
+    lastSelectedKey: anchorKey(TELEGRAMS[0]),
     gotoRequest: { id: 1, telegram: TELEGRAMS[2] },
   });
 
   const key = anchorKey(TELEGRAMS[2]);
-  expect(onMouseSelectedKeysChange).toHaveBeenCalledWith([key]);
-  expect(onLastSelectedKeyChange).toHaveBeenCalledWith(key);
-  expect(onMarkedKeysChange).not.toHaveBeenCalled();
+  expect(onMouseSelectedKeysChange).not.toHaveBeenCalled();
+  expect(onLastSelectedKeyChange).not.toHaveBeenCalled();
+  expect(selected(container)).toEqual([true, false, false, false, false]);
+  expect(onMarkedKeysChange).toHaveBeenCalledWith([key]);
+  expect(onMarkColorIndicesChange).toHaveBeenCalledWith({ [key]: GOTO_MARK_COLOR });
   expect(onListFollowChange).toHaveBeenCalledWith(false);
+  expect(railMarked(container)[2]).toBe(true);
+  expect(swatch(rows(container)[2]).style.background).toBe(cssValue('background', GOTO_MARK_COLOR_HEX));
+  expect(rows(container)[2].querySelector('[data-pin-outline]')).toBeTruthy();
+  const cells = rows(container)[2].querySelector('[data-row-cells]') as HTMLElement;
+  expect(cells.style.background).toBe(
+    cssValue('background', `color-mix(in srgb, ${GOTO_MARK_COLOR_HEX} 9%, transparent)`),
+  );
 });
 
-test('a goto request does not select a telegram the current list has filtered out', () => {
+test('selection and context wash beat the goto wash', () => {
+  const selectedKey = anchorKey(TELEGRAMS[1]);
+  const contextKey = anchorKey(TELEGRAMS[2]);
+  const { container } = renderTable({
+    markedKeys: [selectedKey, contextKey],
+    markColorIndices: { [selectedKey]: GOTO_MARK_COLOR, [contextKey]: GOTO_MARK_COLOR },
+    mouseSelectedKeys: [selectedKey],
+    lastSelectedKey: selectedKey,
+    contextKeys: new Set([contextKey]),
+  });
+  const selectedCells = rows(container)[1].querySelector('[data-row-cells]') as HTMLElement;
+  const contextCells = rows(container)[2].querySelector('[data-row-cells]') as HTMLElement;
+  expect(selectedCells.style.background).toBe(
+    cssValue('background', 'color-mix(in srgb, var(--accent-primary) 34%, transparent)'),
+  );
+  expect(contextCells.style.background).toBe(
+    cssValue('background', 'color-mix(in srgb, var(--warning, #f59e0b) 12%, transparent)'),
+  );
+});
+
+test('a goto leaves an already marked row colour alone', () => {
+  const key = anchorKey(TELEGRAMS[2]);
+  const onMarkColorIndicesChange = vi.fn();
+  const onMarkedKeysChange = vi.fn();
+  const { container } = renderTable({
+    markedKeys: [key],
+    markColorIndices: { [key]: 1 },
+    onMarkColorIndicesChange,
+    onMarkedKeysChange,
+    gotoRequest: { id: 1, telegram: TELEGRAMS[2] },
+  });
+  expect(onMarkColorIndicesChange).not.toHaveBeenCalled();
+  expect(onMarkedKeysChange).not.toHaveBeenCalled();
+  expect(railMarked(container)[2]).toBe(true);
+  expect(swatch(rows(container)[2]).style.background).toBe(cssValue('background', '#ef4444'));
+  expect(rows(container)[2].querySelector('[data-pin-outline]')).toBeTruthy();
+});
+
+test('a goto on a colourless mark does not paint the goto colour', () => {
+  const key = anchorKey(TELEGRAMS[2]);
+  const onMarkColorIndicesChange = vi.fn();
+  const { container } = renderTable({
+    markedKeys: [key],
+    onMarkColorIndicesChange,
+    gotoRequest: { id: 1, telegram: TELEGRAMS[2] },
+  });
+  expect(onMarkColorIndicesChange).not.toHaveBeenCalled();
+  expect(swatch(rows(container)[2]).style.background).toBe(cssValue('background', 'transparent'));
+  expect(rows(container)[2].querySelector('[data-pin-outline]')).toBeTruthy();
+});
+
+test('a second goto moves the jump colour and leaves the previous mark', () => {
+  const first = TELEGRAMS[2];
+  const second = TELEGRAMS[4];
+  const { container, rerender } = renderTable({ gotoRequest: { id: 1, telegram: first } });
+  rerender(
+    <TelegramTable
+      telegrams={TELEGRAMS}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={DEFAULT_FILTERS}
+      onQuickFilter={vi.fn()}
+      onQuickVisualize={vi.fn()}
+      gotoRequest={{ id: 2, telegram: second }}
+    />,
+  );
+  expect(railMarked(container)[2]).toBe(true);
+  expect(railMarked(container)[4]).toBe(true);
+  expect(swatch(rows(container)[2]).style.background).toBe(cssValue('background', 'transparent'));
+  expect(swatch(rows(container)[4]).style.background).toBe(cssValue('background', GOTO_MARK_COLOR_HEX));
+});
+
+test('a plain swatch click replaces the goto colour with a palette colour', () => {
+  const { container } = renderTable({ gotoRequest: { id: 1, telegram: TELEGRAMS[1] } });
+  expect(swatch(rows(container)[1]).style.background).toBe(cssValue('background', GOTO_MARK_COLOR_HEX));
+  fireEvent.click(swatch(rows(container)[1]));
+  expect(swatch(rows(container)[1]).style.background).not.toBe(cssValue('background', GOTO_MARK_COLOR_HEX));
+  expect(swatch(rows(container)[1]).style.background).not.toBe(cssValue('background', 'transparent'));
+  expect(railMarked(container)[1]).toBe(true);
+});
+
+test('a goto scrolls once a force-included mark row appears in the list', async () => {
+  const target = TELEGRAMS[4];
+  const key = anchorKey(target);
+  const without = TELEGRAMS.filter(t => anchorKey(t) !== key);
+  const { container, rerender } = renderTable({
+    telegrams: without,
+    readPhaseTelegrams: TELEGRAMS,
+    gotoRequest: { id: 1, telegram: target },
+  });
+  expect(rows(container)).toHaveLength(without.length);
+  expect(rows(container).some(r => r.querySelector('[data-pin-outline]'))).toBe(false);
+
+  rerender(
+    <TelegramTable
+      telegrams={TELEGRAMS}
+      readPhaseTelegrams={TELEGRAMS}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={DEFAULT_FILTERS}
+      onQuickFilter={vi.fn()}
+      onQuickVisualize={vi.fn()}
+      markedKeys={[key]}
+      gotoRequest={{ id: 1, telegram: target }}
+    />,
+  );
+  const idx = TELEGRAMS.findIndex(t => anchorKey(t) === key);
+  await waitFor(() => {
+    expect(rows(container)[idx].querySelector('[data-pin-outline]')).toBeTruthy();
+  });
+  expect(railMarked(container)[idx]).toBe(true);
+  expect(swatch(rows(container)[idx]).style.background).toBe(cssValue('background', GOTO_MARK_COLOR_HEX));
+});
+
+test('a goto request marks a telegram the current list has filtered out without selecting it yet', () => {
   const onMouseSelectedKeysChange = vi.fn();
   const onLastSelectedKeyChange = vi.fn();
+  const onMarkedKeysChange = vi.fn();
   const onListFollowChange = vi.fn();
   const hidden = makeTelegram({
     timestamp: '2024-01-01T10:00:03.500Z',
@@ -238,26 +400,70 @@ test('a goto request does not select a telegram the current list has filtered ou
   renderTable({
     onMouseSelectedKeysChange,
     onLastSelectedKeyChange,
+    onMarkedKeysChange,
     onListFollowChange,
     gotoRequest: { id: 1, telegram: hidden },
   });
 
+  expect(onMarkedKeysChange).toHaveBeenCalledWith([anchorKey(hidden)]);
   expect(onMouseSelectedKeysChange).not.toHaveBeenCalled();
   expect(onLastSelectedKeyChange).not.toHaveBeenCalled();
   expect(onListFollowChange).toHaveBeenCalledWith(false);
 });
 
-test('a goto request with only a time moves to that time without marking (#566)', () => {
+test('a goto time jumps to the telegram against the time sort', () => {
   const onMarkedKeysChange = vi.fn();
+  const onMarkColorIndicesChange = vi.fn();
+  const onMouseSelectedKeysChange = vi.fn();
   const onListFollowChange = vi.fn();
-  renderTable({
+  // Newest-first. 02.400 sits between 03 and 02; against desc is 03, not the nearer 02.
+  const { container } = renderTable({
     listFollow: true,
     onMarkedKeysChange,
+    onMarkColorIndicesChange,
+    onMouseSelectedKeysChange,
     onListFollowChange,
     gotoRequest: { id: 1, timeMs: Date.parse('2024-01-01T10:00:02.400Z') },
   });
-  expect(onMarkedKeysChange).not.toHaveBeenCalled();
+  const key = anchorKey(TELEGRAMS[2]);
+  expect(onMouseSelectedKeysChange).not.toHaveBeenCalled();
+  expect(onMarkedKeysChange).toHaveBeenCalledWith([key]);
+  expect(onMarkColorIndicesChange).toHaveBeenCalledWith({ [key]: GOTO_MARK_COLOR });
   expect(onListFollowChange).toHaveBeenCalledWith(false);
+  expect(railMarked(container)[2]).toBe(true);
+  expect(swatch(rows(container)[2]).style.background).toBe(cssValue('background', GOTO_MARK_COLOR_HEX));
+  expect(rows(container)[2].querySelector('[data-pin-outline]')).toBeTruthy();
+});
+
+test('ctrl-click on go to time flashes the last jumped row again without a new colour', () => {
+  const onMarkColorIndicesChange = vi.fn();
+  const { container } = renderTable({
+    onMarkColorIndicesChange,
+    gotoRequest: { id: 1, telegram: TELEGRAMS[2] },
+  });
+  expect(rows(container)[2].querySelector('[data-pin-outline]')?.getAttribute('data-pin-outline')).toBe('1');
+  onMarkColorIndicesChange.mockClear();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Go to time' }), { ctrlKey: true });
+
+  expect(screen.queryByRole('dialog', { name: 'Date and time picker' })).not.toBeInTheDocument();
+  expect(onMarkColorIndicesChange).not.toHaveBeenCalled();
+  expect(rows(container)[2].querySelector('[data-pin-outline]')?.getAttribute('data-pin-outline')).toBe('2');
+  expect(swatch(rows(container)[2]).style.background).toBe(cssValue('background', GOTO_MARK_COLOR_HEX));
+});
+
+test('a goto time on an oldest-first list jumps toward the older side', () => {
+  const onMarkColorIndicesChange = vi.fn();
+  const ascending = [...TELEGRAMS].reverse();
+  renderTable({
+    telegrams: ascending,
+    sortConfig: [{ key: 'timestamp', direction: 'asc' }],
+    onMarkColorIndicesChange,
+    gotoRequest: { id: 1, timeMs: Date.parse('2024-01-01T10:00:02.400Z') },
+  });
+  expect(onMarkColorIndicesChange).toHaveBeenCalledWith({
+    [anchorKey(TELEGRAMS[3])]: GOTO_MARK_COLOR,
+  });
 });
 
 // ── Row icon rail (mark + colour) ────────────────────────────────────────────
@@ -347,6 +553,23 @@ test('rail mark on a selected row applies to the whole selection', () => {
   fireEvent.click(rail(rows(container)[0]));
   expect(railMarked(container)).toEqual([true, false, true, false, false]);
   expect(selected(container)).toEqual([true, false, true, false, false]);
+});
+
+test('swatch colour on a selected row applies to the whole selection', () => {
+  const onMarkColorIndicesChange = vi.fn();
+  const { container } = renderTable({ onMarkColorIndicesChange });
+  const key0 = anchorKey(TELEGRAMS[0]);
+  const key2 = anchorKey(TELEGRAMS[2]);
+
+  fireEvent.click(rows(container)[0]);
+  fireEvent.click(rows(container)[2], { ctrlKey: true });
+  fireEvent.click(swatch(rows(container)[0]));
+
+  expect(railMarked(container)).toEqual([true, false, true, false, false]);
+  expect(selected(container)).toEqual([true, false, true, false, false]);
+  expect(onMarkColorIndicesChange).toHaveBeenLastCalledWith({ [key0]: 0, [key2]: 0 });
+  expect(swatch(rows(container)[0]).style.backgroundColor).not.toBe('transparent');
+  expect(swatch(rows(container)[2]).style.backgroundColor).not.toBe('transparent');
 });
 
 test('rail mark can be removed while the colour stays; selection stays untouched', () => {

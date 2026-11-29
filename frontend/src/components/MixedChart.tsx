@@ -17,6 +17,7 @@ import {
 } from './ChartHoverTimePill';
 import { allocateChartSeriesColors } from '../utils/seriesColors';
 import { isSeriesHidden, setSeriesHidden } from '../utils/legendVisibility';
+import { listLegendPinned, toggleLegendPinned } from '../utils/legendPins';
 import { useTargetColors } from '../utils/targetColors';
 import {
   colorGroupLegendClick,
@@ -27,11 +28,28 @@ import { spansMultipleDays, formatAxisTime, formatFullTime } from '../utils/time
 import { metricAxisWidth, metricLegendWidth } from '../utils/chartGutter';
 import { clampChartHeight, readChartHeight, writeChartHeight } from '../utils/chartHeight';
 import { floorDataIdx } from '../utils/chartCursor';
+import { getChartLive, isChartScaleLive, subscribeChartScale } from '../utils/chartLiveScale';
+import {
+  columnHidesNormalDot,
+  drawMarkedDotsFromSpecs,
+  mergeMarkTimesByAddress,
+  mergeMarkedKeySet,
+  pickMarkedDot,
+  syncMarkedHoverCursorPoints,
+  unmarkedRealIndices,
+  type MarkedDotSpec,
+} from '../utils/chartMarkedDots';
+import type { MarkColorIndexMap } from '../utils/markColors';
 import { isRightSideHoverActive } from '../utils/rightSideHoverSync';
 import { RIGHT_VALUE_BAND, attachChartPointer, pickDotTime, selectedTimeRange } from '../utils/chartPointer';
 import { thinPlotVlineXs, VLINE_MIN_GAP_CSS } from '../utils/chartVlines';
+import { paintHoldToPlotRightEdge } from '../utils/chartHoldToEdge';
 import {
-  extendYRangeWithPriorHold,
+  CHART_SERIES_WIDTH_CSS,
+  CHART_SERIES_WIDTH_EMPHASIS_CSS,
+} from '../utils/chartSeriesStyle';
+import {
+  metricYRangeForVisibleWindow,
   padMetricYRange,
   resolveMetricYView,
 } from '../utils/metricYScale';
@@ -64,6 +82,8 @@ interface MixedChartProps {
   /** Click on a telegram dot or on the time ruler below the plot: navigate to
    * the telegram list around this timestamp (#308). */
   onTimeClick?: (ms: number) => void;
+  /** Click on a mark dot: jump to that telegram. */
+  onMarkedDotClick?: (dot: MarkedDotSpec) => void;
   /** Left gutter shared with the other charts on screen, so all time axes
    * start at the same column. Holds the legend and, right of it, the y-axis
    * tick labels. Defaults to what this chart needs on its own. */
@@ -73,6 +93,11 @@ interface MixedChartProps {
   /** Mark each series' current value in the band right of the plot. On while
    * the view follows live data. */
   showCurrentValueBand?: boolean;
+  /** Rail-marked telegram keys — always shown as larger mark-coloured dots. */
+  markedKeys?: readonly string[];
+  /** Precomputed mark overlays (from telegrams ∩ marks); preferred over keys alone. */
+  markedDots?: readonly MarkedDotSpec[];
+  markColorIndices?: MarkColorIndexMap;
 }
 
 // Ensure we have a shared sync cursor across all charts
@@ -85,8 +110,9 @@ const X_AXIS_SIZE = 50;
 
 export const MixedChart: React.FC<MixedChartProps> = ({
   bucket, minTime, maxTime, stepped, showDots, showVlines = true, autoFollow = false, onZoomRangeChange,
-  groupLabel, locked, onToggleLock, onTimeClick, leftGutter: sharedGutter, heightKey,
+  groupLabel, locked, onToggleLock, onTimeClick, onMarkedDotClick, leftGutter: sharedGutter, heightKey,
   showCurrentValueBand = false,
+  markedKeys, markedDots, markColorIndices,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const plotRef = useRef<uPlot | null>(null);
@@ -170,19 +196,15 @@ export const MixedChart: React.FC<MixedChartProps> = ({
   // With both ends given, the x-range is the caller's; otherwise uPlot fits it to the data.
   const fixedRange = minTime != null && maxTime != null;
 
-  // Prepare data array: [ [x], [y1], [y2] ]
-  // We divide timestamps by 1000 since uPlot expects unix seconds by default
+  // Prepare data array: [ [x], [y1], [y2] ] — unix seconds for uPlot.
+  // Keep series data free of a synthetic "now" point (same as TimelineChart /
+  // EventDotsChart): a clock tick only moves the scale via setScale, and the
+  // hold-to-edge draw plugin paints the last value out to the plot's right
+  // edge so metrics track live now as robustly as binary state bars.
   const data: uPlot.AlignedData = useMemo(() => {
     const xs = timestamps.map(t => t / 1000);
-    const ys = series.map(s => s.data);
-    // Carry each series' latest value on to the right edge, so its line does
-    // not stop short of the edge while that moves on with the clock.
-    const lastTs = timestamps[timestamps.length - 1];
-    if (!isBinary && maxTime != null && lastTs != null && lastTs < maxTime) {
-      return [[...xs, maxTime / 1000], ...ys.map(y => [...y, y[y.length - 1] ?? null])];
-    }
-    return [xs, ...ys];
-  }, [timestamps, series, isBinary, maxTime]);
+    return [xs, ...series.map(s => s.data)];
+  }, [timestamps, series]);
 
   // Only the chart's *structure* (size, theme, series identity, unit) should
   // rebuild `options`; a new telegram changes `data`, not `options`, so
@@ -201,26 +223,69 @@ export const MixedChart: React.FC<MixedChartProps> = ({
   useLayoutEffect(() => {
     if (!enforceColorGroupVisibility(seriesAddresses, colorOf)) return;
     const u = plotRef.current;
+    let changed = false;
     seriesAddresses.forEach((address, sIdx) => {
       const show = !isSeriesHidden(address);
       if (u && u.series[sIdx + 1] && u.series[sIdx + 1].show !== show) {
         u.setSeries(sIdx + 1, { show });
+        changed = true;
       }
     });
+    // Visibility may have dropped extremes — re-fit y like a legend hide/unhide.
+    if (changed && u && !isBinary) {
+      const x = u.scales.x;
+      if (x?.min != null && x?.max != null) {
+        u.setScale('x', { min: x.min, max: x.max });
+      } else if (minTime != null && maxTime != null) {
+        u.setScale('x', { min: minTime / 1000, max: maxTime / 1000 });
+      }
+    }
     // eslint-disable-next-line react-hooks/set-state-in-effect -- redraw the legend after uPlot took the new colours
     setLegendVersion(v => v + 1);
-  }, [seriesAddresses, colorOf, colorKey]);
+  }, [seriesAddresses, colorOf, colorKey, isBinary, minTime, maxTime]);
 
   // Indices (per series) where an actual telegram was received, so dots mark
   // real receipts rather than every forward-filled column (#195). Held in a ref
   // that is refreshed every render, so the points.filter (kept in the stable
   // memoized options for #207) reads live data instead of a stale snapshot.
   const realIndicesRef = useRef<number[][]>([]);
+  const dotIndicesRef = useRef<number[][]>([]);
+  const markedKeySetRef = useRef<Set<string>>(new Set());
+  const markTimesByAddrRef = useRef<Map<string, number[]>>(new Map());
   // Written in render (not an effect) so it is fresh before uPlot's child draw
   // effect runs on this commit; only ever read inside the imperative points
   // filter, never during React render.
   // eslint-disable-next-line react-hooks/refs
+  markedKeySetRef.current = mergeMarkedKeySet(markedKeys, markedDots);
+  // eslint-disable-next-line react-hooks/refs
+  markTimesByAddrRef.current = mergeMarkTimesByAddress(
+    markedDots,
+    timestamps,
+    series.map(s => s.keys),
+    series.map(s => s.address),
+    markedKeySetRef.current,
+  );
+  // eslint-disable-next-line react-hooks/refs
   realIndicesRef.current = series.map(s => s.real.flatMap((r, i) => (r ? [i] : [])));
+  // eslint-disable-next-line react-hooks/refs
+  dotIndicesRef.current = series.map(s => unmarkedRealIndices(
+    s.address, s.real, s.keys, timestamps, markedKeySetRef.current, markTimesByAddrRef.current,
+    markedDots, data[0] as number[],
+  ));
+  const markedDotsRef = useRef(markedDots ?? []);
+  // eslint-disable-next-line react-hooks/refs
+  markedDotsRef.current = markedDots ?? [];
+  const markColorIndicesRef = useRef(markColorIndices);
+  // eslint-disable-next-line react-hooks/refs
+  markColorIndicesRef.current = markColorIndices;
+  const addressToSeriesIdx = useMemo(() => {
+    const m = new Map<string, number>();
+    series.forEach((s, i) => m.set(s.address, i));
+    return m;
+  }, [series]);
+  const addressToSeriesIdxRef = useRef(addressToSeriesIdx);
+  // eslint-disable-next-line react-hooks/refs
+  addressToSeriesIdxRef.current = addressToSeriesIdx;
 
   // Fixed legend (#349) in the gutter left of the plot: unlike uPlot's native
   // legend, this doesn't move around under the cursor. Each row's value tracks
@@ -233,9 +298,9 @@ export const MixedChart: React.FC<MixedChartProps> = ({
   /** Effective emphasis (pinned ∪ legend hover) for legend wash + line width. */
   const [hotSeriesIdxs, setHotSeriesIdxs] = useState<number[]>([]);
   const hotSeriesIdxsRef = useRef<number[]>([]);
-  /** Click-pinned GA addresses — survive mouse leave; toggle via legend row click. */
-  const [pinnedAddresses, setPinnedAddresses] = useState<string[]>([]);
-  const pinnedAddressesRef = useRef<string[]>([]);
+  /** Click-pinned GA addresses — survive mouse leave and page reload. */
+  const [pinnedAddresses, setPinnedAddresses] = useState<string[]>(() => listLegendPinned());
+  const pinnedAddressesRef = useRef<string[]>(pinnedAddresses);
   /** Shared BusValue facet for legend GAs, y-guide label and y-axis ticks. */
   const [legendFacet, setLegendFacet] = useState<ValueDisplayMode>('decoded');
   /** HTML overlays sharing {@link MetricYFacetLabel} with the legend facet. */
@@ -274,11 +339,10 @@ export const MixedChart: React.FC<MixedChartProps> = ({
     return [...set].sort((a, b) => a - b);
   };
 
-  /** Legend row wash: pin ∪ legend hover ∪ plot-cursor hits. */
-  const mergeLegendHighlightIdxs = () => {
-    const set = new Set(pinnedSeriesIdxs());
+  /** Temporary legend wash: legend-row hover ∪ plot-cursor hits (not pin). */
+  const mergeLegendHoverIdxs = () => {
+    const set = new Set(plotHoverIdxsRef.current);
     if (legendHoverIdxRef.current >= 0) set.add(legendHoverIdxRef.current);
-    for (const i of plotHoverIdxsRef.current) set.add(i);
     return [...set].sort((a, b) => a - b);
   };
 
@@ -297,7 +361,7 @@ export const MixedChart: React.FC<MixedChartProps> = ({
       const base = colorOf(address);
       const hot = !!hotSet?.has(sIdx);
       // Hot GA: slightly thicker stroke — other lines stay full colour / normal width.
-      s.width = hot ? 3 : 2;
+      s.width = hot ? CHART_SERIES_WIDTH_EMPHASIS_CSS : CHART_SERIES_WIDTH_CSS;
       s.stroke = () => base;
       s._paths = null;
       s._stroke = undefined;
@@ -309,7 +373,7 @@ export const MixedChart: React.FC<MixedChartProps> = ({
   paintSeriesEmphasisRef.current = paintSeriesEmphasis;
 
   const syncLegendEmphasis = () => {
-    const legendHot = mergeLegendHighlightIdxs();
+    const legendHot = mergeLegendHoverIdxs();
     if (!sameHotIdxs(hotSeriesIdxsRef.current, legendHot)) {
       hotSeriesIdxsRef.current = legendHot;
       setHotSeriesIdxs(legendHot);
@@ -327,8 +391,8 @@ export const MixedChart: React.FC<MixedChartProps> = ({
   const toggleLegendPin = (sIdx: number) => {
     const addr = series[sIdx]?.address;
     if (!addr) return;
-    const cur = pinnedAddressesRef.current;
-    const next = cur.includes(addr) ? cur.filter(a => a !== addr) : [...cur, addr];
+    toggleLegendPinned(addr);
+    const next = listLegendPinned();
     pinnedAddressesRef.current = next;
     setPinnedAddresses(next);
     syncLegendEmphasis();
@@ -346,6 +410,17 @@ export const MixedChart: React.FC<MixedChartProps> = ({
       if (idx == null) continue;
       if (u) u.setSeries(idx + 1, { show });
     }
+    // Re-apply x so y auto-ranges to visible GAs (invalidates extrema caches;
+    // setSeries alone can leave a stale y when extremes were on the toggled GA).
+    // setScale hooks refresh the HTML y-facet overlay.
+    if (u && !isBinary) {
+      const x = u.scales.x;
+      if (x?.min != null && x?.max != null) {
+        u.setScale('x', { min: x.min, max: x.max });
+      } else if (minTime != null && maxTime != null) {
+        u.setScale('x', { min: minTime / 1000, max: maxTime / 1000 });
+      }
+    }
     setLegendVersion(v => v + 1);
     // Keep emphasis in sync if a colour-group radio hide/show just ran.
     syncLegendEmphasis();
@@ -353,7 +428,23 @@ export const MixedChart: React.FC<MixedChartProps> = ({
 
   // Reads the values from the live chart, not from this render: the uPlot
   // hooks that call it outlive many data updates.
+  const syncHoverCursorDots = (u: uPlot) => {
+    syncMarkedHoverCursorPoints(u, {
+      seriesUiCount: series.length,
+      addressAt: i => series[i]?.address ?? '',
+      keysAt: i => series[i]?.keys,
+      timestampsMs: timestamps,
+      markedKeys: markedKeySetRef.current,
+      markTimesByAddr: markTimesByAddrRef.current,
+      markedDots: markedDotsRef.current,
+    });
+  };
+  const syncHoverCursorDotsRef = useRef(syncHoverCursorDots);
+  // eslint-disable-next-line react-hooks/refs
+  syncHoverCursorDotsRef.current = syncHoverCursorDots;
+
   const writeLegend = (u: uPlot) => {
+    syncHoverCursorDotsRef.current(u);
     const hovering = !isRightSideHoverActive() && (u.cursor.left ?? -1) >= 0;
     const overThisCard = pointerOverRef.current;
     // Time pill only on the card under the mouse (not synced peers).
@@ -408,11 +499,23 @@ export const MixedChart: React.FC<MixedChartProps> = ({
   };
 
   // A click on a telegram dot. Without dots there is nothing to hit.
+  const timestampsMsRef = useRef(timestamps);
+  const seriesRef = useRef(series);
+  // eslint-disable-next-line react-hooks/refs
+  timestampsMsRef.current = timestamps;
+  // eslint-disable-next-line react-hooks/refs
+  seriesRef.current = series;
+
   const pickDot = (u: uPlot, x: number, y: number) => {
     if (!showDots) return null;
+    const xs = u.data[0] as number[];
     return pickDotTime(u, x, y, (sIdx, idx) => {
-      const s = series[sIdx];
+      const s = seriesRef.current[sIdx];
       if (!s || isSeriesHidden(s.address) || !s.real[idx]) return null;
+      if (columnHidesNormalDot(
+        s.address, idx, xs, timestampsMsRef.current, s.keys[idx],
+        markedKeySetRef.current, markTimesByAddrRef.current, markedDotsRef.current,
+      )) return null;
       const val = (u.data[sIdx + 1] as (number | null)[])[idx];
       return val == null ? null : u.valToPos(val, 'y');
     });
@@ -424,14 +527,14 @@ export const MixedChart: React.FC<MixedChartProps> = ({
   // not the absolute latest telegram in the buffer when the window sits earlier.
   const edgeIdx = maxTime != null ? floorDataIdx(timestamps, maxTime) : timestamps.length - 1;
 
-  const latestRef = useRef({ onTimeClick, onZoomRangeChange, showCurrentValueBand, writeLegend, pickDot, maxTime });
+  const latestRef = useRef({ onTimeClick, onMarkedDotClick, onZoomRangeChange, showCurrentValueBand, writeLegend, pickDot, maxTime });
   // eslint-disable-next-line react-hooks/refs
-  latestRef.current = { onTimeClick, onZoomRangeChange, showCurrentValueBand, writeLegend, pickDot, maxTime };
+  latestRef.current = { onTimeClick, onMarkedDotClick, onZoomRangeChange, showCurrentValueBand, writeLegend, pickDot, maxTime };
 
   // Y-scale range / tick labels read live brush + facet without rebuilding options.
-  const yScaleRef = useRef({ minTime, timestamps, series, unit, legendFacet });
+  const yScaleRef = useRef({ minTime, maxTime, timestamps, series, unit, legendFacet });
   // eslint-disable-next-line react-hooks/refs -- the stable y-range callback reads the latest data
-  yScaleRef.current = { minTime, timestamps, series, unit, legendFacet };
+  yScaleRef.current = { minTime, maxTime, timestamps, series, unit, legendFacet };
 
   // While the pointer is in any chart's current-value band, the legend shows
   // the current values; redraw it when that changes.
@@ -440,6 +543,9 @@ export const MixedChart: React.FC<MixedChartProps> = ({
   });
 
   const syncYFacetOverlay = (u: uPlot) => {
+    // Brush-drag setScale already redraws the canvas. Rebuilding the HTML
+    // tick overlay each frame re-renders the whole card.
+    if (isChartScaleLive()) return;
     if (isBinary || !u.axes?.[1] || !u.over) {
       setYFacetOverlay(null);
       return;
@@ -455,12 +561,30 @@ export const MixedChart: React.FC<MixedChartProps> = ({
       const value = u.posToVal(topCss, 'y');
       if (Number.isFinite(value)) guide = { value, topCss };
     }
-    setYFacetOverlay({
+    const next = {
       ticks,
       guide,
       overLeft: u.over.offsetLeft,
       overTop: u.over.offsetTop,
       overWidth: u.over.offsetWidth,
+    };
+    // Bail when nothing moved — brush-drag setScale storms must not re-render the chart card.
+    setYFacetOverlay(prev => {
+      if (
+        prev
+        && prev.overLeft === next.overLeft
+        && prev.overTop === next.overTop
+        && prev.overWidth === next.overWidth
+        && prev.ticks.length === next.ticks.length
+        && prev.ticks.every((t, i) => t.value === next.ticks[i]?.value && t.topCss === next.ticks[i]?.topCss)
+        && ((prev.guide == null && next.guide == null)
+          || (prev.guide != null && next.guide != null
+            && prev.guide.value === next.guide.value
+            && prev.guide.topCss === next.guide.topCss))
+      ) {
+        return prev;
+      }
+      return next;
     });
   };
   const syncYFacetOverlayRef = useRef(syncYFacetOverlay);
@@ -472,31 +596,51 @@ export const MixedChart: React.FC<MixedChartProps> = ({
     const gridStroke = style.getPropertyValue('--border-subtle').trim();
     const axisStroke = style.getPropertyValue('--text-dim').trim();
 
-    // Metrics: auto y-range must include the held value before the left brush
-    // edge — uPlot only sees in-window samples, so a prior hold would clip.
+    // Metrics: y always fits the visible TimeBrush window (max zoom into that
+    // value span), including the held step into the left edge.
     let scaleConfig: uPlot.Scale = {};
     if (!isBinary) {
-      const fromZero = unit === '%' || unit === 'Hz' || unit === 'W';
       scaleConfig = {
         auto: true,
         range: (_u, dataMin, dataMax) => {
-          const { minTime: left, timestamps: ts, series: ss } = yScaleRef.current;
-          const [lo, hi] = extendYRangeWithPriorHold(dataMin, dataMax, {
+          const { minTime: left, maxTime: right, timestamps: ts, series: ss } = yScaleRef.current;
+          const windowed = metricYRangeForVisibleWindow({
             minTimeMs: left,
+            maxTimeMs: right,
             timestampsMs: ts,
             seriesValues: ss.map(s => s.data),
             includeSeries: sIdx => !isSeriesHidden(ss[sIdx]?.address ?? ''),
           });
-          if (fromZero) {
-            const hardMin = 0;
-            return [hardMin, Number.isFinite(hi) && hi > hardMin ? hi * 1.1 : 100];
-          }
+          const lo = windowed?.[0] ?? dataMin;
+          const hi = windowed?.[1] ?? dataMax;
           return padMetricYRange(lo, hi);
         },
       };
     } else if (isBinary) {
       scaleConfig = { auto: false, range: [-0.1, 1.1] };
     }
+
+    // Metrics: hold the last in-scale sample out to the plot's physical right
+    // edge — same robustness as TimelineChart bars (scale follows now; data
+    // does not gain a synthetic tick every second).
+    const holdToRightEdge: uPlot.Plugin = {
+      hooks: {
+        draw: [(u) => {
+          if (isBinary) return;
+          paintHoldToPlotRightEdge(
+            u,
+            series.map((s, sIdx) => {
+              const up = u.series[sIdx + 1];
+              return {
+                stroke: colorOf(s.address),
+                widthCss: (typeof up?.width === 'number' ? up.width : CHART_SERIES_WIDTH_CSS),
+                show: up?.show !== false && !isSeriesHidden(s.address),
+              };
+            }),
+          );
+        }],
+      },
+    };
 
     // Marks each series' value at the right edge (TB handle / live) in the band
     // right of the plot, at the height of its line. Also extends the cursor's
@@ -515,7 +659,7 @@ export const MixedChart: React.FC<MixedChartProps> = ({
           const edgeMs = latestRef.current.maxTime;
           const atEdge = edgeMs != null ? floorDataIdx(xs, edgeMs / 1000) : xs.length - 1;
           ctx.save();
-          ctx.lineWidth = 2 * px;
+          ctx.lineWidth = CHART_SERIES_WIDTH_EMPHASIS_CSS * px;
           series.forEach((s, sIdx) => {
             if (isSeriesHidden(s.address)) return;
             const ys = u.data[sIdx + 1] as (number | null)[] | undefined;
@@ -602,7 +746,7 @@ export const MixedChart: React.FC<MixedChartProps> = ({
             if (!s?.show || !s._paths?.stroke) continue;
             const addr = series[sIdx]?.address;
             ctx.strokeStyle = s._stroke ?? (addr ? colorOf(addr) : '#fff');
-            ctx.lineWidth = (s.width ?? 2) * px;
+            ctx.lineWidth = (s.width ?? CHART_SERIES_WIDTH_CSS) * px;
             ctx.stroke(s._paths.stroke);
           }
           ctx.restore();
@@ -623,7 +767,20 @@ export const MixedChart: React.FC<MixedChartProps> = ({
         y: true,
         drag: { x: true, y: false, setScale: false }
       },
-      plugins: [eventVlines, currentValueMarkers, emphasizeOnTop],
+      plugins: [holdToRightEdge, eventVlines, currentValueMarkers, emphasizeOnTop, {
+        hooks: {
+          draw: [(u) => {
+            const addrs = series.map(s => s.address);
+            drawMarkedDotsFromSpecs(
+              u,
+              markedDotsRef.current,
+              addressToSeriesIdxRef.current,
+              markColorIndicesRef.current,
+              { skipSeries: sIdx => isSeriesHidden(addrs[sIdx] ?? '') },
+            );
+          }],
+        },
+      }],
       hooks: {
         // Record legend show/hide toggles so they survive chart recreation (#192).
         // Use the requested value from `opts.show` rather than reading it back
@@ -687,12 +844,26 @@ export const MixedChart: React.FC<MixedChartProps> = ({
           label: s.name,
           show: !isSeriesHidden(s.address),
           stroke: colorOf(s.address),
-          width: 2,
+          width: CHART_SERIES_WIDTH_CSS,
           spanGaps: true,
           paths: (isBinary || stepped) ? uPlot.paths.stepped?.({ align: 1 }) : undefined,
           fill: isBinary ? colorOf(s.address) + '33' : undefined,
           points: showDots
-            ? { show: true, size: 5, space: 0, filter: () => realIndicesRef.current[sIdx] ?? null }
+            ? {
+              show: true,
+              size: 5,
+              space: 0,
+              filter: (u, seriesIdx) => {
+                const si = seriesIdx - 1;
+                const s = seriesRef.current[si];
+                if (!s) return null;
+                const xs = u.data[0] as number[];
+                return unmarkedRealIndices(
+                  s.address, s.real, s.keys, timestampsMsRef.current,
+                  markedKeySetRef.current, markTimesByAddrRef.current, markedDotsRef.current, xs,
+                );
+              },
+            }
             : { show: false },
           value: (_u: uPlot, v: number | null) => {
             if (v === null) return '-';
@@ -715,6 +886,11 @@ export const MixedChart: React.FC<MixedChartProps> = ({
     plotRef.current = u;
     detachPointerRef.current = attachChartPointer(u, {
       pickDot: (x, y) => latestRef.current.pickDot(u, x, y),
+      pickMarkedDot: (x, y) => pickMarkedDot(
+        u, x, y, markedDotsRef.current, addressToSeriesIdxRef.current,
+        { skipSeries: sIdx => isSeriesHidden(series[sIdx]?.address ?? '') },
+      ),
+      onMarkedDotClick: dot => latestRef.current.onMarkedDotClick?.(dot),
       onTimeClick: ms => latestRef.current.onTimeClick?.(ms),
       onResetZoom: () => latestRef.current.onZoomRangeChange?.(null),
       onRightBandHover: setRightBandHovering,
@@ -728,21 +904,39 @@ export const MixedChart: React.FC<MixedChartProps> = ({
     setYFacetOverlay(null);
   };
 
-  // Apply the caller's x-range after uPlot has the latest data. Layout effect
-  // so FF-to-now lands before paint; `data` in the deps covers setData resets.
-  // Re-apply GA line emphasis: setData restores the default stroke widths.
+  // Apply the caller's x-range after uPlot has the latest data. A live brush
+  // gesture owns the scale until it commits — props can lag a frame behind.
   useLayoutEffect(() => {
-    if (minTime == null || maxTime == null) return;
-    plotRef.current?.setScale('x', { min: minTime / 1000, max: maxTime / 1000 });
-    paintSeriesEmphasisRef.current(mergeEmphasisIdxs());
-    if (plotRef.current) syncYFacetOverlayRef.current(plotRef.current);
-  }, [minTime, maxTime, data, series]);
+    const live = getChartLive();
+    const minMs = live?.[0] ?? minTime;
+    const maxMs = live?.[1] ?? maxTime;
+    if (minMs == null || maxMs == null) return;
+    yScaleRef.current.minTime = minMs;
+    yScaleRef.current.maxTime = maxMs;
+    plotRef.current?.setScale('x', { min: minMs / 1000, max: maxMs / 1000 });
+    if (plotRef.current && !live) syncYFacetOverlayRef.current(plotRef.current);
+  }, [minTime, maxTime, data]);
 
-  // The markers are drawn on the canvas, so showing or hiding them needs a repaint.
+  useLayoutEffect(() => subscribeChartScale((minMs, maxMs) => {
+    yScaleRef.current.minTime = minMs;
+    yScaleRef.current.maxTime = maxMs;
+    plotRef.current?.setScale('x', { min: minMs / 1000, max: maxMs / 1000 });
+  }), []);
+
+  // setData restores default stroke widths — re-apply GA line emphasis then.
+  useLayoutEffect(() => {
+    paintSeriesEmphasisRef.current(mergeEmphasisIdxs());
+  }, [data, series]);
+
+  // Markers / facet paint — not on every brush-edge move (setScale already redraws).
   useEffect(() => {
-    plotRef.current?.redraw(false);
-    if (plotRef.current) syncYFacetOverlayRef.current(plotRef.current);
-  }, [showCurrentValueBand, legendFacet, data, minTime, maxTime]);
+    const u = plotRef.current;
+    if (!u) return;
+    for (let si = 1; si < u.series.length; si++) u.series[si].points._paths = null;
+    u.redraw(false);
+    syncHoverCursorDotsRef.current(u);
+    syncYFacetOverlayRef.current(u);
+  }, [showCurrentValueBand, legendFacet, data, markedKeys, markedDots, markColorIndices]);
 
   return (
     <div
@@ -826,7 +1020,7 @@ export const MixedChart: React.FC<MixedChartProps> = ({
               )}
               onToggle={(e) => toggleSeries(sIdx, e)}
               onHoverChange={(hovering) => setLegendRowHover(sIdx, hovering)}
-              onSelectToggle={!isBinary ? () => toggleLegendPin(sIdx) : undefined}
+              onSelectToggle={() => toggleLegendPin(sIdx)}
               hidden={isSeriesHidden(s.address)}
               toggleTitle={
                 (colorGroupSizes.get(s.address) ?? 1) > 1

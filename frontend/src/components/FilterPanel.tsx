@@ -307,6 +307,8 @@ interface FilterPanelProps {
 /** Imperative master on/off (same as Power / count badge) for a parent-drawn badge. */
 export type FilterPanelHandle = {
   toggleMaster: (e: React.MouseEvent) => void;
+  /** Select and expand a filter set (e.g. Telegram List after a TT row filter click). */
+  revealFilterSet: (id: string) => void;
 };
 
 /** Filter-set / category expand-chevron column — shared left edge for set + category headers. */
@@ -1380,6 +1382,13 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
     }
     setOpenFilterSetId(cur => (cur === id ? null : cur));
   };
+  /** Select + expand a set even when it was already active but collapsed. */
+  const revealFilterSet = useCallback((id: string) => {
+    if (!filterSets?.some(s => s.id === id)) return;
+    if (id !== openFilterSetId) collapseAllCategories();
+    if (id !== resolvedActiveFilterSetId) onActiveFilterSetIdChange?.(id);
+    setOpenFilterSetId(id);
+  }, [filterSets, openFilterSetId, resolvedActiveFilterSetId, onActiveFilterSetIdChange]);
   // All sets may be collapsed. A newly added set is selected + opened; if the
   // open set was removed, clear the open id.
   useEffect(() => {
@@ -1998,7 +2007,10 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
     onFiltersEnabledChange(!filtersEnabled);
   }, [filtersEnabled, onFiltersEnabledChange]);
 
-  useImperativeHandle(ref, () => ({ toggleMaster: handleMasterToggle }), [handleMasterToggle]);
+  useImperativeHandle(ref, () => ({
+    toggleMaster: handleMasterToggle,
+    revealFilterSet,
+  }), [handleMasterToggle, revealFilterSet]);
 
   const masterToggleTitle = filtersEnabled
     ? 'Disable all filters (keeps filter sets)'

@@ -504,6 +504,30 @@ test('clicking a row pauses live-following (#266)', () => {
   expect(screen.queryByText(/new telegram/)).not.toBeInTheDocument();
 });
 
+test('mousedown anywhere in the TT auto-pauses live-following', () => {
+  const onListFollowChange = vi.fn();
+  const { container } = render(
+    <TelegramTable
+      telegrams={makeList(6, 5)}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={DEFAULT_FILTERS}
+      onQuickFilter={vi.fn()}
+      onQuickVisualize={vi.fn()}
+      listFollow
+      onListFollowChange={onListFollowChange}
+    />,
+  );
+  const root = container.querySelector('[data-telegram-table]') as HTMLElement;
+  fireEvent.mouseDown(root, { button: 0 });
+  expect(onListFollowChange).toHaveBeenCalledWith(false);
+
+  onListFollowChange.mockClear();
+  fireEvent.mouseDown(root, { button: 0 });
+  expect(onListFollowChange).not.toHaveBeenCalled();
+});
+
 test('after unfollow, scroll while still at the live edge does not re-enable follow', () => {
   const onListFollowChange = vi.fn();
   const { container, rerender } = render(
@@ -1839,6 +1863,43 @@ test('open Quick Filter with context-power off hides side-panel context controls
   expect(screen.queryByLabelText(/Time-Delta-Context before:/)).toBeNull();
 });
 
+test('context rows (#343): orphan context is hidden when Focus filters out every anchor', () => {
+  const anchor = makeTelegram({
+    timestamp: '2024-01-01T10:00:01.000Z',
+    target_address: '1/2/1',
+    raw_hex: '0xanchor',
+  });
+  const ctxBefore = makeTelegram({
+    timestamp: '2024-01-01T10:00:00.000Z',
+    target_address: '1/2/0',
+    raw_hex: '0xbefore',
+  });
+  const ctxAfter = makeTelegram({
+    timestamp: '2024-01-01T10:00:02.000Z',
+    target_address: '1/2/2',
+    raw_hex: '0xafter',
+  });
+  const rows = [ctxBefore, anchor, ctxAfter];
+  const contextKeys = new Set([anchorKey(ctxBefore), anchorKey(ctxAfter)]);
+
+  const { container } = render(
+    <TelegramTable
+      telegrams={rows}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={{ ...DEFAULT_FILTERS, types: ['Write'], deltaContextEnabled: true, deltaBeforeMs: 500, deltaAfterMs: 500 }}
+      onQuickFilter={vi.fn()}
+      onQuickVisualize={vi.fn()}
+      contextKeys={contextKeys}
+      targetFocusOn
+      focusTargetAddresses={['9/9/9']}
+    />,
+  );
+
+  expect(container.querySelectorAll('.log-row')).toHaveLength(0);
+});
+
 test('context rows (#343): marked with a distinct class/tooltip and counted in the info bar', () => {
   const rows = makeList(3, 2);
   const contextKeys = new Set([anchorKey(rows[1])]); // the middle row is context-only
@@ -1946,6 +2007,183 @@ test('dragging a column header onto another reorders header and rows, and is rem
   expect(Array.from(again.container.querySelectorAll('.header-col')).map(labelOf))
     .toEqual(['Δt', 'Target', 'Source', 'Type', 'DPT', 'Value', 'Time']);
   localStorage.removeItem('spectrum-knx.columnOrder');
+});
+
+test('repeat blanking keeps the value on the top or bottom visible row, following that column sort direction', async () => {
+  localStorage.removeItem('spectrum-knx.telegramTable.repeatBlank');
+  localStorage.removeItem('spectrum-knx.columnOrder');
+  const rows = [0, 1, 2, 3].map(i => makeTelegram({
+    timestamp: new Date(Date.parse('2024-01-01T10:00:00.000Z') + i * 1000).toISOString(),
+    source_address: i === 3 ? '9.9.9' : '1.1.1',
+    source_name: `N${i}`,
+    target_address: `1/2/${i}`,
+    target_name: `T${i}`,
+  }));
+  const sourceCol = (container: HTMLElement) =>
+    [...container.querySelectorAll('.header-col')].findIndex(h =>
+      h.querySelector('.sort-header')?.textContent?.startsWith('Source'));
+  const shown = (container: HTMLElement) => {
+    const col = sourceCol(container);
+    return [...container.querySelectorAll('[data-row-cells] > div')].map(grid => {
+      const cell = grid.children[col] as HTMLElement;
+      return cell.hasAttribute('data-repeat-blank') ? '' : cell.textContent;
+    });
+  };
+  const sourceCells = (container: HTMLElement) => {
+    const col = sourceCol(container);
+    return [...container.querySelectorAll('.log-row')].map(row => {
+      const cell = row.querySelector('[data-row-cells] > div')!.children[col] as HTMLElement;
+      return {
+        idx: Number(row.getAttribute('data-index')),
+        blank: cell.hasAttribute('data-repeat-blank'),
+        text: cell.textContent ?? '',
+      };
+    }).sort((a, b) => a.idx - b.idx);
+  };
+  const enable = (container: HTMLElement) => {
+    const header = [...container.querySelectorAll<HTMLButtonElement>('.sort-header')]
+      .find(b => b.textContent?.startsWith('Source'))!;
+    fireEvent.click(header, { altKey: true });
+  };
+  const mount = (sortConfig: SortConfig, telegrams = rows) => {
+    const onSort = vi.fn();
+    const view = render(
+      <TelegramTable
+        telegrams={telegrams}
+        visibleColumns={visibleColumns}
+        sortConfig={sortConfig}
+        onSort={onSort}
+        activeFilters={DEFAULT_FILTERS}
+        onQuickFilter={vi.fn()}
+        onQuickVisualize={vi.fn()}
+      />,
+    );
+    return { ...view, onSort };
+  };
+
+  // Source descending keeps the top of the run, even while time sorts the other way.
+  const desc = mount([
+    { key: 'source_address', direction: 'desc' },
+    { key: 'timestamp', direction: 'asc' },
+  ]);
+  enable(desc.container);
+  expect(desc.onSort).not.toHaveBeenCalled();
+  expect(shown(desc.container)[0]).toContain('1.1.1');
+  expect(shown(desc.container)[1]).toBe('');
+  expect(shown(desc.container)[2]).toBe('');
+  expect(shown(desc.container)[3]).toContain('9.9.9');
+  desc.unmount();
+
+  // Source ascending keeps the bottom of the run, even while time is descending.
+  localStorage.removeItem('spectrum-knx.telegramTable.repeatBlank');
+  const asc = mount([
+    { key: 'source_address', direction: 'asc' },
+    { key: 'timestamp', direction: 'desc' },
+  ]);
+  enable(asc.container);
+  expect(shown(asc.container)[0]).toBe('');
+  expect(shown(asc.container)[1]).toBe('');
+  expect(shown(asc.container)[2]).toContain('1.1.1');
+  expect(shown(asc.container)[2]).toContain('N2');
+  expect(shown(asc.container)[3]).toContain('9.9.9');
+  asc.unmount();
+
+  // Time ascending does not move the value when Source itself is not the sort.
+  localStorage.removeItem('spectrum-knx.telegramTable.repeatBlank');
+  const timeOnly = mount([{ key: 'timestamp', direction: 'asc' }]);
+  enable(timeOnly.container);
+  expect(shown(timeOnly.container)[0]).toContain('1.1.1');
+  expect(shown(timeOnly.container)[1]).toBe('');
+  expect(shown(timeOnly.container)[2]).toBe('');
+  timeOnly.unmount();
+
+  // Mid-viewport: the topmost / bottommost fully visible row keeps the value
+  // when the absolute end of the run has scrolled off.
+  localStorage.removeItem('spectrum-knx.telegramTable.repeatBlank');
+  const ROW = 85;
+  const previous = scrollBlockSize;
+  // Three rows tall: with scrollTop mid-row, one edge is clipped and two are full.
+  scrollBlockSize = ROW * 3;
+  try {
+    const long = Array.from({ length: 20 }, (_, i) => makeTelegram({
+      timestamp: new Date(Date.parse('2024-01-01T10:00:00.000Z') + i * 1000).toISOString(),
+      source_address: '1.1.1',
+      source_name: `N${i}`,
+      target_address: `1/2/${i}`,
+    }));
+
+    const midDesc = mount([{ key: 'source_address', direction: 'desc' }], long);
+    enable(midDesc.container);
+    const portDesc = midDesc.container.querySelector('.custom-scrollbar') as HTMLElement;
+    // Clip the first half of index 5; fully visible → 6 and 7 (fill rubber above).
+    portDesc.scrollTop = LIVE_EDGE_TOP + ROW * 5 + ROW / 2;
+    fireEvent.scroll(portDesc);
+    await frames();
+    const descCells = sourceCells(midDesc.container).filter(c => c.idx >= 5 && c.idx <= 8);
+    const topFull = descCells.find(c => c.idx === 6);
+    expect(topFull?.blank).toBe(false);
+    expect(topFull?.text).toContain('1.1.1');
+    expect(descCells.find(c => c.idx === 7)?.blank).toBe(true);
+    midDesc.unmount();
+
+    localStorage.removeItem('spectrum-knx.telegramTable.repeatBlank');
+    const midAsc = mount([{ key: 'source_address', direction: 'asc' }], long);
+    enable(midAsc.container);
+    const portAsc = midAsc.container.querySelector('.custom-scrollbar') as HTMLElement;
+    // Live edge is bottom when primary sort is asc: scroll into the middle.
+    portAsc.scrollTop = ROW * 5 + ROW / 2;
+    fireEvent.scroll(portAsc);
+    await frames();
+    const ascCells = sourceCells(midAsc.container);
+    const bottomFull = [...ascCells].reverse().find(c => !c.blank && c.text.includes('1.1.1'));
+    expect(bottomFull).toBeTruthy();
+    // The fully visible neighbour above that edge stays blanked.
+    const above = ascCells.find(c => c.idx === (bottomFull!.idx - 1));
+    if (above) expect(above.blank).toBe(true);
+    midAsc.unmount();
+  } finally {
+    scrollBlockSize = previous;
+    localStorage.removeItem('spectrum-knx.telegramTable.repeatBlank');
+  }
+});
+
+test('hovering a column header reveals the divider nearest the pointer', () => {
+  const props = {
+    telegrams: [makeTelegram({ source_address: '1.1.7', target_address: '4/5/6' })],
+    visibleColumns, sortConfig, onSort: vi.fn(), activeFilters: DEFAULT_FILTERS, onQuickFilter: vi.fn(), onQuickVisualize: vi.fn(),
+  };
+  const { container } = render(<TelegramTable {...props} />);
+  const grid = container.querySelector('.header-col')!.parentElement!;
+  const handles = () => [...grid.querySelectorAll<HTMLElement>('.col-resize-handle')];
+  // One grip per boundary; the last column has no trailing divider.
+  expect(handles().map(h => h.dataset.resizeCol)).toEqual(['time', 'delta', 'source', 'target', 'type', 'dpt']);
+
+  const orig = Element.prototype.getBoundingClientRect;
+  // Handle centers sit on the column boundaries: 200, 400, 600, 800, 1000, 1200.
+  Element.prototype.getBoundingClientRect = function (this: Element) {
+    if (this.classList.contains('col-resize-handle')) {
+      const i = handles().indexOf(this as HTMLElement);
+      const left = i * 200 + 196;
+      return {
+        width: 8, height: 40, top: 0, bottom: 40, left, right: left + 8, x: left, y: 0, toJSON() {},
+      } as DOMRect;
+    }
+    return orig.call(this);
+  };
+  try {
+    // 250 is inside the Δt column (200–400) but closer to Time's right edge.
+    fireEvent.mouseMove(grid, { clientX: 250 });
+    expect(handles().filter(h => h.classList.contains('near')).map(h => h.dataset.resizeCol)).toEqual(['time']);
+
+    // 1150 is closer to the DPT/Value boundary than to Type/DPT.
+    fireEvent.mouseMove(grid, { clientX: 1150 });
+    expect(handles().filter(h => h.classList.contains('near')).map(h => h.dataset.resizeCol)).toEqual(['dpt']);
+
+    fireEvent.mouseLeave(grid);
+    expect(grid.querySelector('.col-resize-handle.near')).toBeNull();
+  } finally {
+    Element.prototype.getBoundingClientRect = orig;
+  }
 });
 
 test('short list N>1 gets spacer travel so the live edge can be left', () => {
@@ -4093,6 +4331,45 @@ test('marked rows keep quick icons visible without hover', () => {
   expect(plainBtn).toBeTruthy();
   expect(getComputedStyle(markedBtn!).opacity).toBe('0.6');
   expect(getComputedStyle(plainBtn!).opacity).toBe('0');
+});
+
+test('row action buttons do not change mouse selection', () => {
+  const a = makeTelegram({ target_address: '1/2/3', source_address: '1.1.1', raw_hex: 'aa' });
+  const b = makeTelegram({
+    target_address: '4/5/6',
+    source_address: '1.1.2',
+    raw_hex: 'bb',
+    timestamp: '2024-01-01T10:00:01.000Z',
+  });
+  const rows = [a, b];
+  const onQuickFilter = vi.fn();
+  const onQuickVisualize = vi.fn();
+  const { container } = render(withReadPhase(
+    <TelegramTable
+      telegrams={rows}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={DEFAULT_FILTERS}
+      onQuickFilter={onQuickFilter}
+      onQuickVisualize={onQuickVisualize}
+    />,
+    rows,
+  ));
+  const logRows = [...container.querySelectorAll('.log-row')];
+  fireEvent.click(logRows[0]);
+  expect(logRows[0].classList.contains('marked')).toBe(true);
+  expect(logRows[1].classList.contains('marked')).toBe(false);
+
+  fireEvent.click(logRows[1].querySelector('.quick-visualize-btn')!);
+  expect(onQuickVisualize).toHaveBeenCalled();
+  expect(logRows[0].classList.contains('marked')).toBe(true);
+  expect(logRows[1].classList.contains('marked')).toBe(false);
+
+  fireEvent.click(logRows[1].querySelector('.quick-filter-btn')!);
+  expect(onQuickFilter).toHaveBeenCalled();
+  expect(logRows[0].classList.contains('marked')).toBe(true);
+  expect(logRows[1].classList.contains('marked')).toBe(false);
 });
 
 test('activeSendJobAddresses marks matching send icons with data-send-job-active', () => {

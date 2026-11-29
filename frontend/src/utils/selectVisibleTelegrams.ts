@@ -228,6 +228,25 @@ export function hasExpandedContextKeys(
 }
 
 /**
+ * Drops Time-Delta-Context rows when no anchor (match / pin) row remains in
+ * `rows`. Pinned keys (marks, table selection) still count as anchors so
+ * force-included overlays are not stripped.
+ */
+export function dropOrphanStructuralContextRows(
+  rows: readonly Telegram[],
+  contextKeys: ReadonlySet<string> | undefined,
+  pinnedRowKeys?: ReadonlySet<string>,
+): Telegram[] {
+  if (!contextKeys?.size || rows.length === 0) return rows as Telegram[];
+  const isStructuralContext = (t: Telegram) => {
+    const k = anchorKey(t);
+    return contextKeys.has(k) && !pinnedRowKeys?.has(k);
+  };
+  if (rows.some(t => !isStructuralContext(t))) return rows as Telegram[];
+  return rows.filter(t => !isStructuralContext(t));
+}
+
+/**
  * Main-filter + QF-anchor + Time-Delta-Context expand + force-include of
  * non-hidden marks. `sorted` must already be in display sort order.
  */

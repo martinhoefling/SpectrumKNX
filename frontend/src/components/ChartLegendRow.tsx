@@ -23,9 +23,9 @@ interface ChartLegendRowProps {
    * rows do not shift when a colour is assigned or cleared.
    */
   focusColored?: boolean;
-  /** Chart cursor / legend hover is on this series — soft wash behind the row. */
+  /** Chart cursor / legend hover is on this series — full hover wash behind the row. */
   highlighted?: boolean;
-  /** Permanently selected (click-pinned) for line emphasis. */
+  /** Permanently selected (click-pinned) — dimmer wash than hover, same accent. */
   selected?: boolean;
   /** Hovering this row should emphasize the matching series in the chart. */
   onHoverChange?: (hovering: boolean) => void;
@@ -49,7 +49,9 @@ const NAME_LINE = 15;
  */
 const VALUE_LINE = 19;
 
-const HIGHLIGHT_BG = 'color-mix(in srgb, var(--accent-primary) 28%, transparent)';
+/** Same accent wash for every GA — hover is stronger, selection a dimmer echo. */
+export const LEGEND_HOVER_BG = 'color-mix(in srgb, var(--accent-primary) 28%, transparent)';
+export const LEGEND_SELECTED_BG = 'color-mix(in srgb, var(--accent-primary) 14%, transparent)';
 
 /**
  * One GA in the legend left of a visualization chart: colour dot, name and,
@@ -63,6 +65,7 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
 }) => {
   const size = focusColored ? LEGEND_DOT_FOCUS : LEGEND_DOT_PLAIN;
   const borderW = focusColored ? 1.5 : 1;
+  const wash = highlighted ? LEGEND_HOVER_BG : selected ? LEGEND_SELECTED_BG : 'transparent';
   const dotStyle: React.CSSProperties = {
     width: size,
     height: size,
@@ -87,7 +90,7 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
         onSelectToggle();
       } : undefined}
       title={onSelectToggle
-        ? (selected ? 'Deselect line emphasis' : 'Select to emphasize this line')
+        ? (selected ? 'Deselect highlight' : 'Select to highlight this GA')
         : undefined}
       style={{
         display: 'grid',
@@ -102,7 +105,7 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
         // Flex parents default min-height:auto; lock to content slots / caller height.
         minHeight: 0,
         overflow: 'hidden',
-        background: highlighted || selected ? HIGHLIGHT_BG : 'transparent',
+        background: wash,
         cursor: onSelectToggle ? 'pointer' : undefined,
         // Whole row receives hover so the chart can emphasize this series; the
         // parent legend may still be pointer-events:none for pass-through.

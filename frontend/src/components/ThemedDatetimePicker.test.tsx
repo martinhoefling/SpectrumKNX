@@ -515,4 +515,8 @@ test('recents render below the picker content', () => {
   expect(opt.querySelector('.tt-time-inline')).toBeTruthy();
   expect(opt.textContent).not.toContain('T');
   expect(within(dialog).getByRole('grid', { name: 'Calendar' })).toBeInTheDocument();
+  // Hover must not scale the remove control, or the list grows a scrollbar.
+  for (const remove of within(recents).getAllByRole('button', { name: 'Remove from recents' })) {
+    expect(remove.style.transform).toBe('none');
+  }
 });

@@ -4,6 +4,7 @@ import { decodeRawDpt, rawDptUnit } from '../utils/rawDpt';
 import { formatBusValueForDpt, type BusValueView } from '../utils/dptValues';
 import { formatDpt } from '../utils/knxSend';
 import { telegramTimeMs } from '../utils/telegramTime';
+import { anchorKey } from '../utils/anchorKey';
 
 /** Bus fields needed to render click-cycle legend values. */
 export type ChartValueView = BusValueView & { raw_data?: string | null };
@@ -31,6 +32,11 @@ export interface ChartSeries {
    * forward-filled hold). Drives the telegram dots (#195), so cyclic repeats of
    * the same value are visible instead of hidden inside a flat segment. */
   real: boolean[];
+  /**
+   * `anchorKey` of the telegram at this column when `real[i]` (else null).
+   * Charts use this to paint marked-event dots independent of the Dots toggle.
+   */
+  keys: (string | null)[];
   /** Effective DPT for BusValueText in the legend / value band. */
   dpt?: string;
   /**
@@ -277,10 +283,12 @@ export function useChartData(
         let lastVal: number | null = null;
         let lastView: ChartValueView | null = null;
         const real: boolean[] = [];
+        const keys: (string | null)[] = [];
         const views: (ChartValueView | null)[] = [];
         // The telegram for this exact target at each exact timestamp, if any
         const data = telegramsAt(timestamps, own).map(match => {
           real.push(!!match);
+          keys.push(match ? anchorKey(match) : null);
           if (match) {
             let val = match.value_numeric;
             if (val === null && typeof match.value_json === 'boolean') {
@@ -298,7 +306,7 @@ export function useChartData(
           return lastVal;
         });
 
-        return { address: addr, name, data, real, dpt, views };
+        return { address: addr, name, data, real, keys, dpt, views };
       });
 
       buckets.push({
@@ -323,16 +331,18 @@ export function useChartData(
         const name = own[0]?.t.target_name || addr;
         const dpt = own[0] ? seriesDpt(addr, own[0].t, dptOverrides) : dptOverrides[addr];
         const real: boolean[] = [];
+        const keys: (string | null)[] = [];
         const data: (number | null)[] = [];
         const labels: (string | null)[] = [];
         const views: (ChartValueView | null)[] = [];
         for (const match of telegramsAt(timestamps, own)) {
           real.push(!!match);
+          keys.push(match ? anchorKey(match) : null);
           data.push(match ? 1 : null);
           labels.push(match ? eventLabel(match, dptOverrides[addr]) : null);
           views.push(match ? telegramView(match) : null);
         }
-        return { address: addr, name, data, real, dpt, views, labels };
+        return { address: addr, name, data, real, keys, dpt, views, labels };
       });
 
       buckets.push({ unit: 'events', isBinary: false, isEvents: true, timestamps, series });

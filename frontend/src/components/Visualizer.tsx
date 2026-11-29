@@ -9,18 +9,32 @@ import { TimeBrush } from './TimeBrush';
 import { Link2, Check } from 'lucide-react';
 import { getPref, setPref } from '../utils/prefs';
 import { expandDegenerateRange, telegramTimeSpan } from '../utils/timeRange';
+import {
+  clearLiveScales,
+  getChartLive,
+  publishChartScale,
+  publishLiveWindow,
+} from '../utils/chartLiveScale';
 import { splitLockedBuckets } from '../utils/chartLock';
 import { sharedLeftGutter } from '../utils/chartGutter';
 import { CLICK_SLOP, RIGHT_VALUE_BAND } from '../utils/chartPointer';
 import { useHeaderActionsSlot } from './HeaderActionsSlot';
 import { ExportIcon } from './ExportIcon';
 import { DateTimeInline } from './TelegramWhenJump';
+import { markedDotsFromTelegrams, type MarkedDotSpec } from '../utils/chartMarkedDots';
+import { anchorKey } from '../utils/anchorKey';
 import type { MarkColorIndexMap } from '../utils/markColors';
 
 /** From a chart card's outer edge to its plot: border only (cards have no padding). */
 const CHART_CARD_INSET = 1;
 /** Room the header's title and target count take left of the pan & zoom timeline. */
 const HEADER_TITLE_WIDTH = 150;
+/**
+ * Trailing room between the left date/time and the TimeBrush / plot y-axis —
+ * at least one icon-button footprint so the left gap is never tighter than the
+ * right (share-link) side.
+ */
+const LEFT_EDGE_ICON_SLOT = 28;
 /** A click in a chart waits this long before it pauses, so a double-click can cancel it. */
 const PAUSE_CLICK_DELAY_MS = 220;
 /** Floor for the plot area when SP/Focus squeeze the mid column — scroll instead of crush. */
@@ -40,6 +54,8 @@ interface VisualizerProps {
    * list around that timestamp (#308). `chartTargets` are the group addresses
    * plotted in the chart that was clicked. */
   onTimeClick?: (ms: number, chartTargets?: string[]) => void;
+  /** Click on a mark dot: open the telegram list on that telegram. */
+  onGotoTelegram?: (telegram: Telegram) => void;
   /** Whether the view follows live data: the charts' right edge moves on with
    * the clock and each series' current value shows right of the plot. */
   following?: boolean;
@@ -56,13 +72,16 @@ interface VisualizerProps {
   contextDimmed?: boolean;
   /** Manual pause: FF mixes backlog and stays paused. Auto: FF goes live. */
   isManualPause?: boolean;
-  /** Mix pause-buffer telegrams into the charts (manual) or resume live (auto). */
-  onCatchUp?: () => void;
+  /**
+   * Mix pause-buffer telegrams into the charts (manual) or resume live (auto).
+   * `goLive` forces resume on Ctrl-click during manual pause.
+   */
+  onCatchUp?: (opts?: { goLive?: boolean }) => void;
 }
 
 export const Visualizer: React.FC<VisualizerProps> = ({
   telegrams, selectedTargets, getShareLink, embed = false,
-  zoomRange, onZoomRangeChange, onTimeClick, onShowGaTelegrams,
+  zoomRange, onZoomRangeChange, onTimeClick, onGotoTelegram, onShowGaTelegrams,
   following = false, onPauseFollow,
   markedKeys, markColorIndices, selectedKeys, lastSelectedKey, contextKeys, contextDimmed,
   isManualPause = false, onCatchUp,
@@ -84,6 +103,23 @@ export const Visualizer: React.FC<VisualizerProps> = ({
 
   const { buckets, minTime, maxTime, addressToUnit } = useChartData(telegrams, selectedTargets, dptOverrides);
 
+  // Mark overlays from the telegram list (not only series.keys), so colourless
+  // rail marks still show when that telegram was omitted from the numeric matrix.
+  const markedDots = useMemo(
+    () => markedDotsFromTelegrams(telegrams, markedKeys),
+    [telegrams, markedKeys],
+  );
+  const telegramByKey = useMemo(() => {
+    const m = new Map<string, Telegram>();
+    for (const t of telegrams) m.set(anchorKey(t), t);
+    return m;
+  }, [telegrams]);
+  const handleMarkedDotClick = useCallback((dot: MarkedDotSpec) => {
+    const telegram = telegramByKey.get(dot.key)
+      ?? telegrams.find(t => anchorKey(t) === dot.key);
+    if (telegram) onGotoTelegram?.(telegram);
+  }, [telegramByKey, telegrams, onGotoTelegram]);
+
   const [stepped, setStepped] = useState(() => getPref('chartStepped') !== 'false');
   const [showDots, setShowDots] = useState(() => getPref('chartDots') !== 'false');
   /** Full-height event guides across binary/timeline charts (off → bar-local only). */
@@ -101,11 +137,13 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   );
   // One left gutter for every chart on screen, so all time axes start at the
   // same column and an instant lines up down the page.
-  // The header shows its title over this gutter, with the pan & zoom timeline
-  // starting where the gutter ends, so the gutter is at least as wide as the title.
+  // The header date/time sits over this gutter; the TimeBrush / plot start where
+  // it ends. Floor at the title width, plus a trailing icon slot so the gap
+  // before the brush is at least as generous as on the right.
   const leftGutter = useMemo(() => {
     const needed = sharedLeftGutter(displayBuckets.map(g => g.bucket));
-    return embed ? needed : Math.max(needed, HEADER_TITLE_WIDTH - CHART_CARD_INSET);
+    const base = embed ? needed : Math.max(needed, HEADER_TITLE_WIDTH - CHART_CARD_INSET);
+    return base + LEFT_EDGE_ICON_SLOT;
   }, [displayBuckets, embed]);
   // `openGroupSize` is the currently-open chart's own GA count (for that
   // unit), read fresh from `displayBuckets` at the call site. If the most
@@ -158,11 +196,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   // Right edge pin (#341): handle at the domain edge keeps tracking it.
   // Left edge is a separate toggle (fixed absolute time vs follow-now width).
   const [edgePinned, setEdgePinned] = useState<{ left: boolean; right: boolean }>({ left: false, right: false });
-  /**
-   * Left handle follows the right/live edge at constant window width (play).
-   * When false, left is fixed in absolute time (pause) — charts compress as
-   * live extends. Ephemeral; not part of the shareable zoomRange URL.
-   */
+  /** Left edge follows now with a constant window width (vs fixed absolute time). */
   const [leftFollow, setLeftFollow] = useState(false);
   /** Locked window width (ms) while leftFollow is on. */
   const [leftWindowMs, setLeftWindowMs] = useState(0);
@@ -172,12 +206,18 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   /** In-flight FF pan animation (charts slide left toward now). */
   const ffAnimRef = useRef<number | null>(null);
   const [ffAnimating, setFfAnimating] = useState(false);
+  /**
+   * FF started with the right handle already on the brush's right edge: keep that
+   * handle glued to the track's outer right while charts animate (pause-buffer mix).
+   */
+  const [ffStickRight, setFfStickRight] = useState(false);
   const cancelFfAnim = useCallback(() => {
     if (ffAnimRef.current != null) {
       cancelAnimationFrame(ffAnimRef.current);
       ffAnimRef.current = null;
     }
     setFfAnimating(false);
+    setFfStickRight(false);
   }, []);
   useEffect(() => () => {
     if (ffAnimRef.current != null) cancelAnimationFrame(ffAnimRef.current);
@@ -209,17 +249,20 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   const setZoomRange = (val: [number, number] | null | ((prev: [number, number] | null) => [number, number] | null)) => {
     cancelFfAnim();
     const next = typeof val === 'function' ? val(currentZoomRange) : val;
-    setInternalZoomRange(next);
+    // When the parent owns zoomRange, skip the redundant local write (one less setState per drag frame).
+    if (zoomRange === undefined) setInternalZoomRange(next);
     onZoomRangeChange?.(next);
-    // Left follow mode toggles only via click on the left handle — pan/zoom
-    // must not flip it. While following, adopt the dragged window width.
+    // Left follow mode toggles only via the mode icon — pan/zoom must not flip
+    // it. While following, adopt the dragged window width.
     if (next && leftFollow) {
       setLeftWindowMs(Math.max(1000, next[1] - next[0]));
     }
     if (next && dataMin !== null && domainMax !== null) {
       const eps = Math.max(1000, (domainMax - dataMin) * 0.005);
       const rightAtEdge = next[1] >= domainMax - eps;
-      setEdgePinned({ left: false, right: rightAtEdge });
+      setEdgePinned(prev => (
+        prev.left === false && prev.right === rightAtEdge ? prev : { left: false, right: rightAtEdge }
+      ));
       if (!rightAtEdge) {
         setHoldNowEdge(false);
         // Leaving the live edge on the TimeBrush = auto-pause the buffer
@@ -227,7 +270,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
         if (following) onPauseFollow?.();
       }
     } else {
-      setEdgePinned({ left: false, right: false });
+      setEdgePinned(prev => (prev.left === false && prev.right === false ? prev : { left: false, right: false }));
       if (next == null) setHoldNowEdge(false);
     }
   };
@@ -237,9 +280,10 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     // Null zoom (first display / reset) → full buffer.
     const base = currentZoomRange ?? defaultRange;
     const rightBound = domainMax ?? dataMax;
-    // During FF animation, honour the sliding zoom range (constant width pan).
-    // Once settled, a pinned/hold-now right edge tracks the live domain max.
-    const right = (holdNowEdge || edgePinned.right) && !ffAnimating
+    // Pinned/hold-now right tracks the live domain max — including during an FF
+    // that started already on the right edge (`ffStickRight`), so the handle
+    // stays glued while charts catch up. Other FF anims slide the zoom range.
+    const right = (holdNowEdge || edgePinned.right) && (!ffAnimating || ffStickRight)
       ? rightBound
       : Math.max(dataMin + 1000, Math.min(rightBound, base[1]));
     // Follow-now: constant window width → left wanders with right/live; the
@@ -250,7 +294,17 @@ export const Visualizer: React.FC<VisualizerProps> = ({
       ? Math.max(dataMin, right - Math.max(1000, leftWindowMs))
       : Math.max(dataMin, Math.min(right - 1000, base[0]));
     return [left, Math.max(left + 1000, right)];
-  }, [currentZoomRange, dataMin, dataMax, domainMax, defaultRange, edgePinned.right, holdNowEdge, ffAnimating, leftFollow, leftWindowMs]);
+  }, [currentZoomRange, dataMin, dataMax, domainMax, defaultRange, edgePinned.right, holdNowEdge, ffAnimating, ffStickRight, leftFollow, leftWindowMs]);
+
+  // Live scale stays until the committed zoom matches it, so a parent setState
+  // does not snap the plots back to the pre-gesture window for a frame.
+  useEffect(() => {
+    const live = getChartLive();
+    if (!live || !currentZoomRange) return;
+    if (Math.abs(live[0] - currentZoomRange[0]) < 1 && Math.abs(live[1] - currentZoomRange[1]) < 1) {
+      clearLiveScales();
+    }
+  }, [currentZoomRange]);
 
   const toggleLeftFollow = useCallback(() => {
     if (dataMin === null || dataMax === null) return;
@@ -271,64 +325,131 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   // Charts: while following with the right handle on the data edge, run on to
   // wall-clock now (gap after the last telegram). During/after FF the animated
   // activeRange carries both edges (constant window → charts slide left).
+  // Stick-right FF: brush handle stays on domain max; charts use the sliding zoom.
   const atLiveEdge = following && dataMax !== null && (currentZoomRange === null || edgePinned.right);
-  const chartMaxTime = holdNowEdge
-    ? activeRange[1]
-    : dataMax !== null && atLiveEdge
-      ? Math.max(dataMax, liveNowMs)
-      : activeRange[1];
+  const chartMaxTime = ffAnimating && ffStickRight && currentZoomRange
+    ? currentZoomRange[1]
+    : holdNowEdge
+      ? activeRange[1]
+      : dataMax !== null && atLiveEdge
+        ? Math.max(dataMax, liveNowMs)
+        : activeRange[1];
+  const chartMinTime = ffAnimating && ffStickRight && currentZoomRange
+    ? currentZoomRange[0]
+    : activeRange[0];
 
-  const jumpToNow = useCallback(() => {
-    const now = Date.now();
-    setLiveNowMs(now);
-    // Manual: mix pause buffer + stay paused. Auto: go live. Play: no-op.
-    if (!following) onCatchUp?.();
-    setHoldNowEdge(true);
-    setEdgePinned(prev => ({ ...prev, right: true }));
-
+  /**
+   * Ease the zoom window from the current view to `to`. Bypass `setZoomRange`
+   * during the rAF loop so each frame does not cancel the anim. Handle
+   * double-clicks and FF share this path so the charts slide with the brush.
+   */
+  const animateZoomTo = useCallback((
+    to: [number, number],
+    opts?: { stickRight?: boolean; skipSettle?: boolean },
+  ) => {
     const [fromL, fromR] = activeRange;
-    const width = Math.max(1000, fromR - fromL);
-    const toR = Math.max(fromR, now);
-    const toL = dataMin === null
-      ? toR - width
-      : Math.max(dataMin, toR - width);
-    // Keep follow-mode window width in sync with the slid range.
-    setLeftWindowMs(width);
+    const [toL, toR] = to;
+    const travel = Math.max(Math.abs(toL - fromL), Math.abs(toR - fromR));
 
-    const applyRange = (next: [number, number]) => {
-      setInternalZoomRange(next);
+    const applyFrame = (next: [number, number]) => {
+      // Parent-owned zoom stays frozen until the anim ends — otherwise every
+      // frame re-renders the whole app. Plots (and, unless stick-right, the
+      // handles) follow this window directly.
+      if (opts?.stickRight) publishChartScale(next[0], next[1]);
+      else publishLiveWindow(next[0], next[1]);
+      if (zoomRange === undefined) setInternalZoomRange(next);
+    };
+
+    const commitRange = (next: [number, number]) => {
+      applyFrame(next);
       onZoomRangeChange?.(next);
     };
 
+    const settlePins = (next: [number, number]) => {
+      if (leftFollow) {
+        setLeftWindowMs(Math.max(1000, next[1] - next[0]));
+      }
+      if (dataMin !== null && domainMax !== null) {
+        const eps = Math.max(1000, (domainMax - dataMin) * 0.005);
+        const rightAtEdge = next[1] >= domainMax - eps;
+        setEdgePinned(prev => (
+          prev.left === false && prev.right === rightAtEdge ? prev : { left: false, right: rightAtEdge }
+        ));
+        if (!rightAtEdge) {
+          setHoldNowEdge(false);
+          if (following) onPauseFollow?.();
+        }
+      }
+    };
+
     cancelFfAnim();
-    // Already at now — snap without a pointless remount/anim.
-    if (toR - fromR < 40) {
-      applyRange([toL, toR]);
+    // Tiny move — snap without a pointless remount/anim.
+    if (travel < 40) {
+      commitRange(to);
+      if (!opts?.skipSettle) settlePins(to);
       return;
     }
 
-    // Slide a constant-width window to [now − width, now] so the plots pan left.
+    setFfStickRight(!!opts?.stickRight);
     setFfAnimating(true);
-    const durationMs = Math.min(900, Math.max(400, (toR - fromR) / 12));
+    const durationMs = Math.min(900, Math.max(400, travel / 12));
     const t0 = performance.now();
     const easeOutCubic = (t: number) => 1 - (1 - t) ** 3;
 
     const step = (t: number) => {
       const p = Math.min(1, (t - t0) / durationMs);
       const e = easeOutCubic(p);
-      applyRange([
+      const next: [number, number] = [
         fromL + (toL - fromL) * e,
         fromR + (toR - fromR) * e,
-      ]);
+      ];
       if (p < 1) {
+        applyFrame(next);
         ffAnimRef.current = requestAnimationFrame(step);
-      } else {
-        ffAnimRef.current = null;
-        setFfAnimating(false);
+        return;
       }
+      ffAnimRef.current = null;
+      commitRange(to);
+      setFfAnimating(false);
+      setFfStickRight(false);
+      if (!opts?.skipSettle) settlePins(to);
     };
     ffAnimRef.current = requestAnimationFrame(step);
-  }, [following, onCatchUp, dataMin, activeRange, onZoomRangeChange, cancelFfAnim]);
+  }, [
+    activeRange, onZoomRangeChange, cancelFfAnim, leftFollow,
+    dataMin, domainMax, following, onPauseFollow, zoomRange,
+  ]);
+
+  const jumpToNow = useCallback((opts?: { goLive?: boolean }) => {
+    const now = Date.now();
+    setLiveNowMs(now);
+    // Manual: mix pause buffer + stay paused (Ctrl → also go live). Auto: go live.
+    if (!following) onCatchUp?.(opts?.goLive ? { goLive: true } : undefined);
+
+    const [fromL, fromR] = activeRange;
+    const edgeBound = domainMax ?? dataMax;
+    const eps = edgeBound !== null && dataMin !== null
+      ? Math.max(1000, (edgeBound - dataMin) * 0.005)
+      : 1000;
+    // Already on the brush's outer right → keep the handle glued there while
+    // charts animate the catch-up / pause-buffer mix.
+    const alreadyAtRightEdge = edgeBound !== null && fromR >= edgeBound - eps;
+
+    setHoldNowEdge(true);
+    setEdgePinned(prev => ({ ...prev, right: true }));
+
+    const toR = Math.max(fromR, now);
+    // Respect left-edge mode: follow-now keeps the same duration (left wanders);
+    // fixed keeps the absolute left and the window grows toward now.
+    const width = Math.max(1000, fromR - fromL);
+    const toL = leftFollow
+      ? (dataMin === null ? toR - width : Math.max(dataMin, toR - width))
+      : fromL;
+    if (leftFollow) setLeftWindowMs(Math.max(1000, toR - toL));
+
+    // Pins already applied above — skip settle so we don't clear holdNowEdge.
+    animateZoomTo([toL, toR], { stickRight: alreadyAtRightEdge, skipSettle: true });
+  }, [following, onCatchUp, dataMin, dataMax, domainMax, activeRange, leftFollow, animateZoomTo]);
 
   // A click in a chart pauses following, like a click on a row of the telegram
   // list does. Delayed, so a double-click (which resets the zoom) cancels it.
@@ -387,12 +508,15 @@ export const Visualizer: React.FC<VisualizerProps> = ({
       maxTime={domainMax ?? rulerDomain[1]}
       value={activeRange}
       onChange={setZoomRange}
+      onAnimatedChange={animateZoomTo}
+      onGestureStart={cancelFfAnim}
+      onLeaveLiveEdge={onPauseFollow}
       telegrams={telegrams}
       leftFollow={leftFollow}
       onToggleLeftFollow={toggleLeftFollow}
+      following={following}
       rightPinned={edgePinned.right}
       onJumpToNow={jumpToNow}
-      showFf={!following}
       isManualPause={isManualPause}
       compact
       disabled={rulerDisabled}
@@ -459,12 +583,12 @@ export const Visualizer: React.FC<VisualizerProps> = ({
         // A time click is answered from the series of the chart it happened in.
         const handleTimeClick = (ms: number) => onTimeClick?.(ms, g.bucket.series.map(s => s.address));
         return g.bucket.isBinary ? (
-          <TimelineChart key={g.key} bucket={g.bucket} minTime={activeRange[0]} maxTime={chartMaxTime} showDots={showDots} showVlines={showVlines} autoFollow={autoFollow} onZoomRangeChange={setZoomRange} onTimeClick={handleTimeClick} leftGutter={leftGutter} onGaClick={onShowGaTelegrams} showCurrentValueBand />
+          <TimelineChart key={g.key} bucket={g.bucket} minTime={chartMinTime} maxTime={chartMaxTime} showDots={showDots} showVlines={showVlines} autoFollow={autoFollow} onZoomRangeChange={setZoomRange} onTimeClick={handleTimeClick} onMarkedDotClick={handleMarkedDotClick} leftGutter={leftGutter} onGaClick={onShowGaTelegrams} showCurrentValueBand markedKeys={markedKeys} markedDots={markedDots} markColorIndices={markColorIndices} />
         ) : g.bucket.isEvents ? (
-          <EventDotsChart key={g.key} bucket={g.bucket} minTime={activeRange[0]} maxTime={chartMaxTime} showVlines={showVlines} autoFollow={autoFollow} onZoomRangeChange={setZoomRange} onTimeClick={handleTimeClick} leftGutter={leftGutter} onGaClick={onShowGaTelegrams} showCurrentValueBand />
+          <EventDotsChart key={g.key} bucket={g.bucket} minTime={chartMinTime} maxTime={chartMaxTime} showVlines={showVlines} autoFollow={autoFollow} onZoomRangeChange={setZoomRange} onTimeClick={handleTimeClick} onMarkedDotClick={handleMarkedDotClick} leftGutter={leftGutter} onGaClick={onShowGaTelegrams} showCurrentValueBand markedKeys={markedKeys} markedDots={markedDots} markColorIndices={markColorIndices} />
         ) : (
           <MixedChart
-            key={g.key} bucket={g.bucket} minTime={activeRange[0]} maxTime={chartMaxTime}
+            key={g.key} bucket={g.bucket} minTime={chartMinTime} maxTime={chartMaxTime}
             leftGutter={leftGutter} heightKey={g.key}
             stepped={stepped} showDots={showDots} showVlines={showVlines} autoFollow={autoFollow} onZoomRangeChange={setZoomRange}
             groupLabel={g.groupCount > 1 ? `${g.groupIndex}/${g.groupCount}` : undefined}
@@ -472,7 +596,11 @@ export const Visualizer: React.FC<VisualizerProps> = ({
             locked={g.isLatest ? (lockThresholds[g.bucket.unit]?.at(-1) === g.bucket.series.length) : undefined}
             onToggleLock={g.isLatest ? () => toggleLock(g.bucket.unit, g.bucket.series.length) : undefined}
             onTimeClick={handleTimeClick}
+            onMarkedDotClick={handleMarkedDotClick}
             showCurrentValueBand
+            markedKeys={markedKeys}
+            markedDots={markedDots}
+            markColorIndices={markColorIndices}
           />
         );
       })}
@@ -588,11 +716,17 @@ export const Visualizer: React.FC<VisualizerProps> = ({
             <div style={{ padding: `1rem ${chartsPad}px`, display: 'flex', alignItems: 'center', borderBottom: '1px solid var(--border-color)', flexShrink: 0 }}>
               <div
                 style={{
+                  // Date/time hugs the TimeBrush left edge (flex-end). Trailing
+                  // LEFT_EDGE_ICON_SLOT leaves room for the Pause icon glued to
+                  // the left of the handle (TimeBrush: right: 100%).
                   width: rulerLeftInset - chartsPad, flexShrink: 0, boxSizing: 'border-box',
-                  paddingRight: '0.75rem', display: 'flex', alignItems: 'center', justifyContent: 'flex-end',
+                  paddingLeft: '0.75rem', paddingRight: LEFT_EDGE_ICON_SLOT,
+                  display: 'flex', alignItems: 'center', justifyContent: 'flex-end',
+                  gap: '0.35rem',
+                  minWidth: 0,
                 }}
               >
-                <span title="Left TimeBrush handle">
+                <span title="Left TimeBrush handle" style={{ minWidth: 0, maxWidth: '100%', textAlign: 'right' }}>
                   <DateTimeInline
                     timestamp={activeRange[0]}
                     style={{ fontSize: '0.72rem' }}
@@ -609,6 +743,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
                 paddingLeft: '0.75rem',
                 paddingRight: '0.75rem',
                 display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '0.35rem',
+                minWidth: 0,
               }}>
                 {getShareLink && buckets.length > 0 && (
                   <button

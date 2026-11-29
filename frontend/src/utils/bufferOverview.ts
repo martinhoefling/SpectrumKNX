@@ -1,17 +1,17 @@
 /**
- * Git-diff style overview of the telegram buffer: three vertical stripes
+ * Git-diff style overview of the telegram buffer: four vertical stripes
  * under the list scrollbar. One pixel row stands for a slice of the buffer.
- * Stripes use the same washes as the row: row colour, device colour, row wash.
- * A rail-marked telegram is a full-width tick so it stays obvious in the bar.
+ * Stripes (left→right): mark, row colour, device (PA) wash, GA / row wash.
+ * Table cells keep PA/GA on their address cells; the overview still shows both.
  * Zebra is not a wash and never appears here.
  */
 
 export interface OverviewInput {
   /** Explicit row colour, already resolved to a CSS colour. */
   markColor: string | null;
-  /** Device colour for the source cell. */
+  /** Device colour for the source / PA cell. */
   sourceColor: string | null;
-  /** Group-address colour. A row colour is passed separately as `markColor`. */
+  /** Group-address colour for the target / GA cell. */
   targetColor: string | null;
   marked: boolean;
   selected: boolean;
@@ -30,16 +30,19 @@ export interface OverviewTheme {
 }
 
 export interface OverviewSample {
-  /** Rail mark: solid colour, painted full-width. Empty when the row is unmarked. */
+  /** Mark stripe: solid palette / dim colour (undimmed). Empty when unmarked. */
   mark: string | null;
-  /** Device wash, or the row wash when the device has none. */
+  /** Row-colour stripe: same wash strength as PA / GA cell stripes. */
+  rowColor: string | null;
+  /** PA / device wash, or the row wash when the device has none. */
   source: string | null;
-  /** Row wash: selection, context, or the row/address colour wash. Never zebra. */
+  /** Row wash: selection, context, row colour, or GA. Never zebra. */
   wash: string | null;
 }
 
 export interface OverviewColumns {
   mark: (string | null)[];
+  rowColor: (string | null)[];
   source: (string | null)[];
   wash: (string | null)[];
 }
@@ -50,26 +53,36 @@ export interface OverviewPainter {
   fillRect(x: number, y: number, w: number, h: number): void;
 }
 
-const EMPTY_SAMPLE = (): OverviewSample => ({ mark: null, source: null, wash: null });
+const STRIPE_COUNT = 4;
+
+const EMPTY_SAMPLE = (): OverviewSample => ({
+  mark: null, rowColor: null, source: null, wash: null,
+});
 
 /**
  * Stronger mixes than the telegram row. The bar is only a few pixels wide, so
- * the row's 9 % wash would vanish. Still a wash: a rail mark is the solid tick.
+ * the row's 9 % wash would vanish. Row colour, PA and GA share this strength.
  */
 const colorWash = (color: string) => `color-mix(in srgb, ${color} 55%, transparent)`;
 const selectionWash = (accent: string, latest: boolean) =>
   `color-mix(in srgb, ${accent} ${latest ? 80 : 55}%, transparent)`;
 const contextWashOf = (warning: string, dimmed: boolean) =>
   `color-mix(in srgb, ${warning} ${dimmed ? 35 : 60}%, transparent)`;
-
 /**
- * One buffer row → the three stripe colours.
- * Rail mark: solid colour (or the theme dim colour), painted full-width later.
+ * One buffer row → the four stripe colours.
+ * Mark: undimmed palette colour (else dim grey) — same strength as the rail swatch.
+ * Row colour / PA / GA: the same overview wash strength.
  * Device: its wash, or the row wash when the device has none.
- * Row wash: selection, context, or the row/address colour wash.
+ * Row wash: selection, context, or (row colour ?? GA) — never zebra.
  */
 export function overviewSample(row: OverviewInput, theme: OverviewTheme, out: OverviewSample): void {
-  out.mark = row.marked ? (row.markColor ?? theme.dim) : null;
+  if (row.marked) {
+    out.mark = row.markColor ?? theme.dim;
+  } else {
+    out.mark = null;
+  }
+  out.rowColor = row.markColor ? colorWash(row.markColor) : null;
+  // Same tint strength as PA / GA cell stripes: row colour wins over GA.
   const tint = row.markColor || row.targetColor;
   out.wash = row.selected
     ? selectionWash(theme.accent, !!row.latest)
@@ -77,6 +90,22 @@ export function overviewSample(row: OverviewInput, theme: OverviewTheme, out: Ov
       ? contextWashOf(theme.warning, !!row.contextDimmed)
       : (tint ? colorWash(tint) : null);
   out.source = row.sourceColor ? colorWash(row.sourceColor) : out.wash;
+}
+
+function emptyColumns(n: number): OverviewColumns {
+  return {
+    mark: new Array<string | null>(n).fill(null),
+    rowColor: new Array<string | null>(n).fill(null),
+    source: new Array<string | null>(n).fill(null),
+    wash: new Array<string | null>(n).fill(null),
+  };
+}
+
+function writeSample(columns: OverviewColumns, i: number, scratch: OverviewSample): void {
+  if (scratch.mark && columns.mark[i] == null) columns.mark[i] = scratch.mark;
+  if (scratch.rowColor && columns.rowColor[i] == null) columns.rowColor[i] = scratch.rowColor;
+  if (scratch.source && columns.source[i] == null) columns.source[i] = scratch.source;
+  if (scratch.wash && columns.wash[i] == null) columns.wash[i] = scratch.wash;
 }
 
 /**
@@ -89,27 +118,32 @@ export function bucketOverview(
   height: number,
   sampleAt: (index: number, out: OverviewSample) => void,
 ): OverviewColumns {
-  const mark = new Array<string | null>(height).fill(null);
-  const source = new Array<string | null>(height).fill(null);
-  const wash = new Array<string | null>(height).fill(null);
-  if (count <= 0 || height <= 0) return { mark, source, wash };
+  const columns = emptyColumns(height);
+  if (count <= 0 || height <= 0) return columns;
   const scratch = EMPTY_SAMPLE();
   for (let i = 0; i < count; i++) {
     sampleAt(i, scratch);
     const y0 = Math.floor((i * height) / count);
     const y1 = Math.min(height, Math.max(y0 + 1, Math.floor(((i + 1) * height) / count)));
-    for (let y = y0; y < y1; y++) {
-      if (scratch.mark && mark[y] == null) mark[y] = scratch.mark;
-      if (scratch.source && source[y] == null) source[y] = scratch.source;
-      if (scratch.wash && wash[y] == null) wash[y] = scratch.wash;
-    }
+    for (let y = y0; y < y1; y++) writeSample(columns, y, scratch);
   }
-  return { mark, source, wash };
+  return columns;
+}
+
+/** Split `size` into `STRIPE_COUNT` stripe sizes (extras go to the first stripes). */
+function stripeSizes(size: number): number[] {
+  const base = Math.floor(size / STRIPE_COUNT);
+  let extra = size - base * STRIPE_COUNT;
+  const out = new Array<number>(STRIPE_COUNT);
+  for (let s = 0; s < STRIPE_COUNT; s++) {
+    out[s] = base + (extra > 0 ? 1 : 0);
+    if (extra > 0) extra -= 1;
+  }
+  return out;
 }
 
 /**
- * Paint the overview. A rail mark is a full-width tick so it stays obvious;
- * everything else is the three stripes left to right: mark, source, row wash.
+ * Paint the overview as four stripes left→right: mark, row colour, device, row wash.
  */
 export function paintOverviewColumns(
   ctx: OverviewPainter,
@@ -119,40 +153,35 @@ export function paintOverviewColumns(
 ): void {
   ctx.clearRect(0, 0, width, height);
   if (width <= 0 || height <= 0) return;
-  const stripes = [columns.mark, columns.source, columns.wash];
-  const base = Math.floor(width / 3);
-  let extra = width - base * 3;
-  const xs = [0, 0, 0];
-  const ws = [0, 0, 0];
+  const stripes = [columns.mark, columns.rowColor, columns.source, columns.wash];
+  const ws = stripeSizes(width);
+  const xs = new Array<number>(STRIPE_COUNT);
   let x = 0;
-  for (let s = 0; s < 3; s++) {
-    const w = base + (extra > 0 ? 1 : 0);
-    if (extra > 0) extra -= 1;
+  for (let s = 0; s < STRIPE_COUNT; s++) {
     xs[s] = x;
-    ws[s] = w;
-    x += w;
+    x += ws[s]!;
   }
-  const n = Math.min(height, columns.mark.length, columns.source.length, columns.wash.length);
+  const n = Math.min(
+    height,
+    columns.mark.length,
+    columns.rowColor.length,
+    columns.source.length,
+    columns.wash.length,
+  );
   for (let y = 0; y < n; y++) {
-    const mark = columns.mark[y];
-    if (mark) {
-      ctx.fillStyle = mark;
-      ctx.fillRect(0, y, width, 1);
-      continue;
-    }
-    for (let s = 1; s < 3; s++) {
-      const color = stripes[s][y];
-      if (!color) continue;
+    for (let s = 0; s < STRIPE_COUNT; s++) {
+      const color = stripes[s]![y];
+      if (!color || ws[s]! <= 0) continue;
       ctx.fillStyle = color;
-      ctx.fillRect(xs[s], y, ws[s], 1);
+      ctx.fillRect(xs[s]!, y, ws[s]!, 1);
     }
   }
 }
 
 /**
  * Same stripe semantics as `paintOverviewColumns`, rotated for a time axis:
- * columns.length maps left→right (time), the three stripes stack top→bottom
- * (mark / source / wash). A rail mark is a full-height tick.
+ * columns.length maps left→right (time), the four stripes stack top→bottom
+ * (mark / row colour / device / row wash).
  */
 export function paintOverviewHorizontal(
   ctx: OverviewPainter,
@@ -162,32 +191,27 @@ export function paintOverviewHorizontal(
 ): void {
   ctx.clearRect(0, 0, width, height);
   if (width <= 0 || height <= 0) return;
-  const stripes = [columns.mark, columns.source, columns.wash];
-  const base = Math.floor(height / 3);
-  let extra = height - base * 3;
-  const ys = [0, 0, 0];
-  const hs = [0, 0, 0];
+  const stripes = [columns.mark, columns.rowColor, columns.source, columns.wash];
+  const hs = stripeSizes(height);
+  const ys = new Array<number>(STRIPE_COUNT);
   let y = 0;
-  for (let s = 0; s < 3; s++) {
-    const h = base + (extra > 0 ? 1 : 0);
-    if (extra > 0) extra -= 1;
+  for (let s = 0; s < STRIPE_COUNT; s++) {
     ys[s] = y;
-    hs[s] = h;
-    y += h;
+    y += hs[s]!;
   }
-  const n = Math.min(width, columns.mark.length, columns.source.length, columns.wash.length);
+  const n = Math.min(
+    width,
+    columns.mark.length,
+    columns.rowColor.length,
+    columns.source.length,
+    columns.wash.length,
+  );
   for (let x = 0; x < n; x++) {
-    const mark = columns.mark[x];
-    if (mark) {
-      ctx.fillStyle = mark;
-      ctx.fillRect(x, 0, 1, height);
-      continue;
-    }
-    for (let s = 1; s < 3; s++) {
-      const color = stripes[s][x];
-      if (!color) continue;
+    for (let s = 0; s < STRIPE_COUNT; s++) {
+      const color = stripes[s]![x];
+      if (!color || hs[s]! <= 0) continue;
       ctx.fillStyle = color;
-      ctx.fillRect(x, ys[s], 1, hs[s]);
+      ctx.fillRect(x, ys[s]!, 1, hs[s]!);
     }
   }
 }
@@ -204,10 +228,8 @@ export function bucketOverviewByTime(
   timeAt: (index: number) => number,
   sampleAt: (index: number, out: OverviewSample) => void,
 ): OverviewColumns {
-  const mark = new Array<string | null>(width).fill(null);
-  const source = new Array<string | null>(width).fill(null);
-  const wash = new Array<string | null>(width).fill(null);
-  if (count <= 0 || width <= 0) return { mark, source, wash };
+  const columns = emptyColumns(width);
+  if (count <= 0 || width <= 0) return columns;
   const range = maxTime - minTime;
   if (range <= 0) {
     // Single instant: stretch every sample across the bar (like bucketOverview).
@@ -218,9 +240,7 @@ export function bucketOverviewByTime(
     sampleAt(i, scratch);
     const t = timeAt(i);
     const x = Math.min(width - 1, Math.max(0, Math.floor(((t - minTime) / range) * width)));
-    if (scratch.mark && mark[x] == null) mark[x] = scratch.mark;
-    if (scratch.source && source[x] == null) source[x] = scratch.source;
-    if (scratch.wash && wash[x] == null) wash[x] = scratch.wash;
+    writeSample(columns, x, scratch);
   }
-  return { mark, source, wash };
+  return columns;
 }

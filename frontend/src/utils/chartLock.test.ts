@@ -3,7 +3,7 @@ import { splitLockedBuckets } from './chartLock';
 import type { ChartBucket, ChartSeries } from '../hooks/useChartData';
 
 const series = (address: string): ChartSeries => ({
-  address, name: address, data: [1], real: [true], views: [{ value_numeric: 1 }],
+  address, name: address, data: [1], real: [true], keys: ['k'], views: [{ value_numeric: 1 }],
 });
 
 const bucket = (unit: string, addresses: string[]): ChartBucket => ({

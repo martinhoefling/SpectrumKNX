@@ -541,8 +541,8 @@ export function SendToGaPopover({
         onMouseLeave={() => setHovered(false)}
         onMouseDown={suppressTriggerFocus ? (e => { e.preventDefault(); }) : undefined}
         onClick={e => {
-          // Do not stopPropagation: in the telegram table a trigger click also
-          // selects the row. Outside the table there is usually no row handler.
+          // Keep the send trigger independent of row selection in the telegram table.
+          e.stopPropagation();
           if (e.altKey) {
             onAltSend?.();
             return;
