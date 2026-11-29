@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.0-beta.17
+
+### Fixed
+
+- **Binary States Timeline: lowest bar cut off**: the chart was 30 px shorter than its rows, so
+  the bottom bar was clipped. On HiDPI screens the bars are now also drawn at full height and
+  line up with the names next to them (#536).
+
 ## 2.0.0-beta.16
 
 ### Added
