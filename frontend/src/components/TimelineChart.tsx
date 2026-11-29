@@ -30,6 +30,19 @@ interface TimelineChartProps {
 
 const syncCursor = uPlot.sync('knx-time-axis');
 
+const TIMELINE_ROW_HEIGHT = 40;
+const TIMELINE_ROW_GAP = 4;
+const PAD_TOP = 10;
+const PAD_BOTTOM = 30;
+const X_AXIS_SIZE = 50;
+
+/** Full chart height for `rows` bars. uPlot subtracts the padding and the x
+ * axis from this, so the plot area is exactly the rows plus a trailing gap and
+ * the lowest bar is never clipped (#536). */
+function timelineChartHeight(rows: number): number {
+  return PAD_TOP + rows * (TIMELINE_ROW_HEIGHT + TIMELINE_ROW_GAP) + TIMELINE_ROW_GAP + PAD_BOTTOM + X_AXIS_SIZE;
+}
+
 export const TimelineChart: React.FC<TimelineChartProps> = ({ bucket, minTime, maxTime, showDots, autoFollow = false, onZoomRangeChange, onTimeClick, leftGutter, onGaClick }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(800);
@@ -69,9 +82,9 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({ bucket, minTime, m
   // Shared with the other charts on screen so all time axes line up.
   const LEFT_GUTTER = leftGutter ?? labelGutterWidth(bucket.series);
 
-  const rowHeight = 40;
-  const rowGap = 4;
-  const chartHeight = series.length * (rowHeight + rowGap) + 60;
+  const rowHeight = TIMELINE_ROW_HEIGHT;
+  const rowGap = TIMELINE_ROW_GAP;
+  const chartHeight = timelineChartHeight(series.length);
 
   // Rebuild `options` only on structural changes (size, theme, series identity),
   // never on data — so a new telegram updates the chart via setData rather than
@@ -91,6 +104,11 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({ bucket, minTime, m
         draw: [(u: uPlot) => {
           const { ctx } = u;
           const { left, top, width, height } = u.bbox;
+          // bbox is in canvas pixels; the row layout (and the HTML legend next
+          // to it) is in CSS pixels, so scale it on HiDPI screens (#536).
+          const pr = uPlot.pxRatio;
+          const rowH = rowHeight * pr;
+          const pitch = (rowHeight + rowGap) * pr;
 
           ctx.save();
           ctx.beginPath();
@@ -104,7 +122,7 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({ bucket, minTime, m
 
           for (let sIdx = 0; sIdx < seriesCount; sIdx++) {
             const yData = u.data[sIdx + 1];
-            const yTop = top + sIdx * (rowHeight + rowGap) + rowGap;
+            const yTop = top + sIdx * pitch + rowGap * pr;
 
             for (let i = 0; i < xs.length; i++) {
               const val = yData[i];
@@ -122,18 +140,18 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({ bucket, minTime, m
 
               const isOn = val === 1;
               ctx.fillStyle = isOn ? '#22c55e' : '#ef4444';
-              ctx.fillRect(xStart, yTop, xEnd - xStart, rowHeight);
+              ctx.fillRect(xStart, yTop, xEnd - xStart, rowH);
 
               // Centre the label on the visible part of the bar, so a bar that
               // starts before or ends after the plot isn't labelled off-screen (#521).
               const visStart = Math.max(xStart, left);
               const visEnd = Math.min(xEnd, left + width);
-              if (visEnd - visStart > 40) {
+              if (visEnd - visStart > 40 * pr) {
                 ctx.fillStyle = 'white';
-                ctx.font = 'bold 11px sans-serif';
+                ctx.font = `bold ${11 * pr}px sans-serif`;
                 ctx.textAlign = 'center';
                 ctx.textBaseline = 'middle';
-                ctx.fillText(isOn ? 'On' : 'Off', visStart + (visEnd - visStart) / 2, yTop + rowHeight / 2);
+                ctx.fillText(isOn ? 'On' : 'Off', visStart + (visEnd - visStart) / 2, yTop + rowH / 2);
               }
             }
 
@@ -143,15 +161,15 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({ bucket, minTime, m
             // so it tracks live data while `options` stay stable (#207).
             if (showDots) {
               const real = realRef.current[sIdx];
-              const yMid = yTop + rowHeight / 2;
+              const yMid = yTop + rowH / 2;
               for (let i = 0; i < xs.length; i++) {
                 if (!real?.[i] || yData[i] === null) continue;
                 const x = u.valToPos(xs[i], 'x', true);
                 ctx.beginPath();
-                ctx.arc(x, yMid, 2.5, 0, Math.PI * 2);
+                ctx.arc(x, yMid, 2.5 * pr, 0, Math.PI * 2);
                 ctx.fillStyle = 'rgba(255,255,255,0.9)';
                 ctx.fill();
-                ctx.lineWidth = 1;
+                ctx.lineWidth = pr;
                 ctx.strokeStyle = 'rgba(0,0,0,0.55)';
                 ctx.stroke();
               }
@@ -166,7 +184,7 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({ bucket, minTime, m
     return {
       width,
       height: chartHeight,
-      padding: [10, 16, 30, 0],
+      padding: [PAD_TOP, 16, PAD_BOTTOM, 0],
       cursor: {
         sync: { key: syncCursor.key },
         drag: { x: true, y: false, setScale: false }
@@ -232,6 +250,7 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({ bucket, minTime, m
           // Wider tick spacing for the longer "MM-DD HH:mm" labels so the ruler
           // stays readable instead of overlapping when zoomed out (#314).
           space: multiDay ? 95 : 55,
+          size: X_AXIS_SIZE,
           stroke: axisStroke,
           grid: { stroke: gridStroke },
           values: (_u, splits) => splits.map(v => formatAxisTime(v * 1000, multiDay))
@@ -257,7 +276,7 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({ bucket, minTime, m
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [structureKey]);
 
-  const plotTop = 10;
+  const plotTop = PAD_TOP;
   return (
     <div style={{ marginBottom: '2rem', background: 'var(--bg-inset)', padding: '1rem', borderRadius: '8px', border: '1px solid var(--border-color)', overflow: 'visible' }}>
       <h4 style={{ margin: '0 0 1rem', fontSize: '0.9rem', color: 'var(--text-main)' }}>
@@ -270,7 +289,7 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({ bucket, minTime, m
           left: '8px',
           top: `${plotTop + rowGap}px`,
           width: `${LEFT_GUTTER - 16}px`,
-          height: `${chartHeight - plotTop - 30}px`,
+          height: `${series.length * (rowHeight + rowGap)}px`,
           display: 'flex',
           flexDirection: 'column',
           pointerEvents: 'none',
