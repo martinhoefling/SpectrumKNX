@@ -1161,7 +1161,10 @@ export const BuildingOverlay: React.FC<BuildingOverlayProps> = ({
       .filter(d => !hideOthers || selected.has(d.address));
   }, [data, query, hideOthers, selected]);
 
-  const isEmpty = data && data.tree.length === 0 && data.unassigned_devices.length === 0;
+  const isEmpty = data
+    && data.tree.length === 0
+    && data.unassigned_devices.length === 0
+    && !(data.trades?.length);
 
   // Locations or trades (#420); the switch only shows when the project has trades.
   const [view, setView] = useState<'locations' | 'trades'>('locations');

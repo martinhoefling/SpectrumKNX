@@ -85,6 +85,7 @@ import {
   buildGaToDevicesMap,
   buildGaToDevicesMapFromTelegrams,
   buildLocationTree,
+  buildTradeTree,
   filterNestedTreeByAddresses,
   liftLeavesToAssociationBranches,
   mergeAssociationLeafMaps,
@@ -1503,6 +1504,10 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
     () => (building ? buildLocationTree(building) : []),
     [building],
   );
+  const tradeTree = useMemo(
+    () => (building ? buildTradeTree(building, options.sources) : []),
+    [building, options.sources],
+  );
   const functionTree = useMemo(
     () => (building ? buildFunctionTree(building, options.targets) : []),
     [building, options.targets],
@@ -1678,6 +1683,14 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
       'assoc-dev',
     );
   }, [locationTree, targetAssocAllowedPas, resolveDeviceGas]);
+  const targetAssocTradesTree = useMemo(() => {
+    if (targetAssocAllowedPas.size === 0) return [];
+    return liftLeavesToAssociationBranches(
+      filterNestedTreeByAddresses(tradeTree, targetAssocAllowedPas),
+      resolveDeviceGas,
+      'assoc-dev',
+    );
+  }, [tradeTree, targetAssocAllowedPas, resolveDeviceGas]);
 
   // Type has no list chrome — always show every type / direction option.
   const filteredTypes = options.types;
@@ -2314,12 +2327,16 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
   ) : sourceViewShown === 'trades' && projectLoaded ? (
     <FilterNestedTree
       treeId="source-trades"
-      nodes={[]}
+      nodes={tradeTree}
       selected={editingFilters.sources}
       onToggle={addresses => update({ sources: addresses })}
       counts={facetCounts?.sources}
       searchQuery={sourceQ}
       keepLeaf={keepSourceLeaf}
+      onLastSeen={legacyLastSeen ? addr => legacyLastSeen(addr, 'pa') : undefined}
+      leafExtras={sourceLeafExtras}
+      branchExtras={sourceBranchExtras}
+      hideGroupSublabel
       emptyLabel="No trades in project"
     />
   ) : (
@@ -2425,13 +2442,22 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
     ) : targetDestinationOfSubViewShown === 'trades' ? (
       <FilterNestedTree
         treeId="target-destination-of-trades"
-        nodes={[]}
+        nodes={targetAssocTradesTree}
         selected={editingFilters.targets}
         onToggle={addresses => update({ targets: addresses })}
         counts={facetCounts?.targets}
         searchQuery={targetQ}
         keepLeaf={keepAssocTargetLeaf}
-        emptyLabel="No trades in project"
+        isGA
+        onLastSeen={legacyLastSeen ? addr => legacyLastSeen(addr, 'ga') : undefined}
+        leafExtras={targetLeafExtras}
+        branchExtras={targetBranchExtras}
+        writeEnabled={writeEnabled}
+        onGotoTelegram={onGotoTelegram}
+        sendPanelAddresses={sendPanelAddresses}
+        activeSendJobAddresses={activeSendJobAddresses}
+        hideGroupSublabel
+        emptyLabel="No device–GA associations in trades"
       />
     ) : (
       <FilterNestedTree
@@ -2549,7 +2575,9 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
     if (sourceViewShown === 'location' && projectLoaded) {
       return nestedSearchHidesLeaves(locationTree, sourceQ, keepSourceLeaf);
     }
-    if (sourceViewShown === 'trades') return false;
+    if (sourceViewShown === 'trades' && projectLoaded) {
+      return nestedSearchHidesLeaves(tradeTree, sourceQ, keepSourceLeaf);
+    }
     return addressQueryHides(filteredSources, sourceQ, keepSourceLeaf);
   })();
   const targetSearchNarrows = (() => {
@@ -2560,7 +2588,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
         : targetDestinationOfSubViewShown === 'location'
           ? targetAssocLocationsTree
           : targetDestinationOfSubViewShown === 'trades'
-            ? []
+            ? targetAssocTradesTree
             : targetAssocLinesTree;
       return nestedSearchHidesLeaves(nodes, targetQ, keepAssocTargetLeaf);
     }

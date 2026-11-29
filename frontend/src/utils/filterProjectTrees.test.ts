@@ -10,6 +10,7 @@ import {
   buildGaToDevicesMap,
   buildGaToDevicesMapFromTelegrams,
   buildLocationTree,
+  buildTradeTree,
   filterNestedTreeByAddresses,
   liftLeavesToAssociationBranches,
   collectLeafAddresses,
@@ -139,6 +140,49 @@ test('buildLocationTree nests spaces and adds Unassigned', () => {
   expect(tree[1].id).toBe('loc:unassigned');
   expect(tree[1].leaves?.map(l => l.address)).toEqual(['1.2.3', '1.2.4']);
   expect(collectLeafAddresses(tree[0])).toEqual(['1.1.1', '1.1.2']);
+});
+
+test('buildTradeTree nests trades, resolves names, and adds Without trade (#420)', () => {
+  const withTrades: BuildingData = {
+    ...BUILDING,
+    trades: [
+      {
+        kind: 'trade',
+        id: 'T-1',
+        name: 'Lighting',
+        number: '1',
+        devices: [],
+        trades: [
+          {
+            kind: 'trade',
+            id: 'T-2',
+            name: 'DALI',
+            number: '',
+            devices: ['1.1.1'],
+            trades: [],
+          },
+        ],
+      },
+    ],
+  };
+  const tree = buildTradeTree(withTrades, [{ address: '1.1.1', name: 'From sources' }]);
+  expect(tree).toHaveLength(2);
+  expect(tree[0].id).toBe('trade:0');
+  expect(tree[0].label).toBe('Lighting');
+  expect(tree[0].sublabel).toBe('1');
+  expect(tree[0].children?.[0].label).toBe('DALI');
+  // Name from the locations tree wins over options.sources.
+  expect(tree[0].children?.[0].leaves).toEqual([{ address: '1.1.1', name: 'Aktor' }]);
+  expect(collectLeafAddresses(tree[0])).toEqual(['1.1.1']);
+
+  expect(tree[1].id).toBe('trade:without');
+  expect(tree[1].label).toBe('Without trade');
+  expect(tree[1].leaves?.map(l => l.address)).toEqual(['1.1.2', '1.2.3', '1.2.4']);
+});
+
+test('buildTradeTree is empty when the project has no trades', () => {
+  // Devices exist, but without any trade the panel shows the empty placeholder.
+  expect(buildTradeTree({ ...BUILDING, trades: [] })).toEqual([]);
 });
 
 test('buildFunctionTree nests location → function → GAs and joins target metadata', () => {

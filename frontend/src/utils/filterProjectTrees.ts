@@ -5,7 +5,7 @@
  * source↔target pairs into Association maps.
  * Frontend-only; no API changes.
  */
-import type { BuildingData, DeviceNode, FunctionNode, SpaceNode } from '../components/BuildingOverlay';
+import type { BuildingData, DeviceNode, FunctionNode, SpaceNode, TradeNode } from '../components/BuildingOverlay';
 import type { FilterOption } from '../types/filters';
 import { compareKnxAddress } from './knxAddress';
 import { createListMemo } from './listMemo';
@@ -72,6 +72,80 @@ export function buildLocationTree(data: BuildingData): NestedFilterNode[] {
         .sort((a, b) => compareKnxAddress(a.address ?? '', b.address ?? '')),
     });
   }
+  return roots.filter(n => (n.children?.length ?? 0) > 0 || (n.leaves?.length ?? 0) > 0);
+}
+
+/** Every device of the project by address, from the locations tree and unassigned list. */
+function buildingDevicesByAddress(data: BuildingData): Map<string, DeviceNode> {
+  const m = new Map<string, DeviceNode>();
+  const walk = (s: SpaceNode) => {
+    s.devices.forEach(d => { if (!m.has(d.address)) m.set(d.address, d); });
+    s.spaces.forEach(walk);
+  };
+  data.tree.forEach(walk);
+  data.unassigned_devices.forEach(d => { if (!m.has(d.address)) m.set(d.address, d); });
+  return m;
+}
+
+/** Addresses of the trade and its sub-trades. */
+function tradeDeviceAddresses(t: TradeNode): string[] {
+  return [...new Set([...t.devices, ...t.trades.flatMap(tradeDeviceAddresses)])];
+}
+
+function tradeToNode(
+  trade: TradeNode,
+  path: string,
+  nameByAddr: Map<string, string>,
+): NestedFilterNode {
+  const children = trade.trades.map((sub, i) => tradeToNode(sub, `${path}/${i}`, nameByAddr));
+  const leaves = [...trade.devices]
+    .map(addr => deviceLeaf(addr, nameByAddr.get(addr) ?? ''))
+    .sort((a, b) => compareKnxAddress(a.address ?? '', b.address ?? ''));
+  return {
+    id: `trade:${path}`,
+    label: trade.name || 'Trade',
+    sublabel: trade.number || undefined,
+    ...(children.length > 0 ? { children } : {}),
+    ...(leaves.length > 0 ? { leaves } : {}),
+  };
+}
+
+/**
+ * ETS trades → nested PA tree, plus a Without-trade bucket when needed (#420).
+ * Device names come from the locations tree / unassigned list; optional
+ * `sources` fills gaps for addresses not placed in any space.
+ */
+export function buildTradeTree(
+  data: BuildingData,
+  sources?: FilterOption[],
+): NestedFilterNode[] {
+  const byDevice = buildingDevicesByAddress(data);
+  const nameByAddr = new Map<string, string>();
+  for (const [addr, d] of byDevice) nameByAddr.set(addr, d.name);
+  for (const s of sources ?? []) {
+    if (s.address && !nameByAddr.has(s.address)) nameByAddr.set(s.address, s.name ?? '');
+  }
+
+  const trades = data.trades ?? [];
+  // No trades in the project → empty tree (FilterPanel shows "No trades in project").
+  // The Without-trade bucket only appears when the project uses trades, like BuildingOverlay.
+  if (trades.length === 0) return [];
+
+  const roots = trades.map((trade, i) => tradeToNode(trade, String(i), nameByAddr));
+
+  const inTrade = new Set(trades.flatMap(tradeDeviceAddresses));
+  const without = [...byDevice.values()]
+    .filter(d => !inTrade.has(d.address))
+    .map(d => deviceLeaf(d.address, d.name || nameByAddr.get(d.address) || ''))
+    .sort((a, b) => compareKnxAddress(a.address ?? '', b.address ?? ''));
+  if (without.length > 0) {
+    roots.push({
+      id: 'trade:without',
+      label: 'Without trade',
+      leaves: without,
+    });
+  }
+
   return roots.filter(n => (n.children?.length ?? 0) > 0 || (n.leaves?.length ?? 0) > 0);
 }
 

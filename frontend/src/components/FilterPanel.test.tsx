@@ -3196,6 +3196,16 @@ const DUAL_BUILDING = {
       ],
     },
   ],
+  trades: [
+    {
+      kind: 'trade',
+      id: 'T-1',
+      name: 'Lighting',
+      number: '1',
+      devices: ['1.2.3'],
+      trades: [],
+    },
+  ],
 };
 
 test('shows Source Devices/Lines/… and Target Groups/Hierarchy/… switchers with a project', async () => {
@@ -3493,14 +3503,58 @@ test('Target Association devices = set sources ∪ buffer devices of selected se
   expect(categorySection('target').getByText('9.9.9')).toBeInTheDocument();
 });
 
-test('Source Trades view shows an empty placeholder', async () => {
+test('Source Trades view nests trades and toggles device PAs (#420)', async () => {
   vi.stubGlobal('fetch', mockFetch({ '/api/building': DUAL_BUILDING }));
+  const onFiltersChange = vi.fn();
+  render(
+    <FilterPanel options={GA_OPTIONS} activeFilters={DEFAULT_FILTERS} onFiltersChange={onFiltersChange} projectLoaded />,
+  );
+
+  openCategory('Source');
+  fireEvent.click(await categorySection('source').findByRole('tab', { name: 'Trades' }));
+  expect(await categorySection('source').findByText('Lighting')).toBeInTheDocument();
+  expect(categorySection('source').getByText('1.2.3')).toBeInTheDocument();
+  fireEvent.click(categorySection('source').getByText('1.2.3'));
+  expect(onFiltersChange).toHaveBeenCalledWith({
+    ...DEFAULT_FILTERS,
+    sources: ['1.2.3'],
+    disabledCategories: ['targets', 'types', 'dpts'],
+    deltaContextEnabled: false,
+  });
+});
+
+test('Source Trades shows empty placeholder when the project has no trades', async () => {
+  vi.stubGlobal('fetch', mockFetch({ '/api/building': { ...DUAL_BUILDING, trades: [] } }));
   render(
     <FilterPanel options={GA_OPTIONS} activeFilters={DEFAULT_FILTERS} onFiltersChange={() => {}} projectLoaded />,
   );
 
-  fireEvent.click(await screen.findByRole('tab', { name: 'Trades' }));
-  expect(screen.getByText('No trades in project')).toBeInTheDocument();
+  openCategory('Source');
+  fireEvent.click(await categorySection('source').findByRole('tab', { name: 'Trades' }));
+  expect(await categorySection('source').findByText('No trades in project')).toBeInTheDocument();
+});
+
+test('Target Association Trades shows GA leaves under trade devices (#420)', async () => {
+  vi.stubGlobal('fetch', mockFetch({ '/api/building': DUAL_BUILDING }));
+  const onChange = vi.fn();
+  render(
+    <FilterPanel
+      options={GA_OPTIONS}
+      activeFilters={{ ...DEFAULT_FILTERS, sources: ['1.2.3'] }}
+      onFiltersChange={onChange}
+      projectLoaded
+    />,
+  );
+
+  openCategory('Target');
+  fireEvent.click(await categorySection('target').findByRole('tab', { name: 'Association' }));
+  fireEvent.click(categorySection('target').getByRole('tab', { name: 'Trades' }));
+  expect(await categorySection('target').findByText('Lighting')).toBeInTheDocument();
+  // Trade root is open; the device association branch starts collapsed.
+  fireEvent.click(await categorySection('target').findByText('1.2.3'));
+  expect(await categorySection('target').findByText('0/1/2')).toBeInTheDocument();
+  fireEvent.click(categorySection('target').getByText('0/1/2'));
+  expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ targets: ['0/1/2'] }));
 });
 
 test('Source Devices and Target Groups are the default leftmost views', async () => {
