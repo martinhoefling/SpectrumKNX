@@ -1773,6 +1773,7 @@ function App() {
             aria-hidden={!isSendOpen}
           >
             <WriteToBusPanel
+              embedded
               targets={filterOptions.targets}
               dptCatalog={filterOptions.dpts}
               onGotoTelegram={handleGotoTelegram}

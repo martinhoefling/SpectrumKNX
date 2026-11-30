@@ -194,6 +194,15 @@ test('the height resize handle resets a remembered panel height', () => {
   expect(host).toBeTruthy();
 });
 
+test('embedded mode fills the host and hides the height resize handle', () => {
+  const { container } = render(<WriteToBusPanel targets={[]} embedded />);
+  expect(screen.queryByTitle(HEIGHT_HANDLE)).toBeNull();
+  const host = container.querySelector('.wtb-panel-host') as HTMLElement;
+  expect(host.classList.contains('wtb-embedded')).toBe(true);
+  expect(host.style.height).toBe('100%');
+  expect(host.style.flex).toBe('1 1 0%');
+});
+
 test('resolvePanelHeight fits all when unset, otherwise honors a remembered height down to min', () => {
   const bounds = { min: 40, max: 280 };
   expect(resolvePanelHeight(null, bounds)).toBe(280);
