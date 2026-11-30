@@ -96,6 +96,9 @@ export const DEFAULT_UI_STATE: UiSessionState = {
 };
 
 export const UI_STORAGE_KEY = 'spectrum-knx-ui';
+/** v2: quick-filter text cells use the `regex:`-prefix syntax (#579). v1 cells
+ * are migrated once on load; v2 cells are stored as typed and never rewritten. */
+const UI_STATE_VERSION = 2;
 
 interface StoredUiState extends UiSessionState {
   v: number;
@@ -103,7 +106,7 @@ interface StoredUiState extends UiSessionState {
 
 export function saveUiState(state: UiSessionState): void {
   try {
-    const stored: StoredUiState = { v: 1, ...state };
+    const stored: StoredUiState = { v: UI_STATE_VERSION, ...state };
     localStorage.setItem(UI_STORAGE_KEY, JSON.stringify(stored));
   } catch {
     // Storage unavailable - fallback to in-memory state in App.tsx
@@ -115,14 +118,14 @@ export function loadUiState(): UiSessionState | null {
     const raw = localStorage.getItem(UI_STORAGE_KEY);
     if (!raw) return null;
     const p = JSON.parse(raw) as Partial<StoredUiState>;
-    if (p.v !== 1) return null;
-    return sanitize(p);
+    if (p.v !== 1 && p.v !== UI_STATE_VERSION) return null;
+    return sanitize(p, p.v === 1);
   } catch {
     return null;
   }
 }
 
-function sanitize(p: Partial<StoredUiState>): UiSessionState {
+function sanitize(p: Partial<StoredUiState>, legacyQuickText: boolean): UiSessionState {
   const q = (p.quickFilter ?? {}) as Partial<UiSessionState['quickFilter']>;
   const isCell = (v: unknown): v is { top: string; bottom: string } =>
     !!v && typeof v === 'object' && typeof (v as { top?: unknown }).top === 'string' && typeof (v as { bottom?: unknown }).bottom === 'string';
@@ -154,7 +157,7 @@ function sanitize(p: Partial<StoredUiState>): UiSessionState {
     quickFilter: {
       open: typeof q.open === 'boolean' ? q.open : false,
       enabled: typeof q.enabled === 'boolean' ? q.enabled : false,
-      patterns: migrateLegacyQuickPatterns(patterns),
+      patterns: legacyQuickText ? migrateLegacyQuickPatterns(patterns) : patterns,
       columnEnabled,
     },
     listFollow: typeof p.listFollow === 'boolean' ? p.listFollow : true,
