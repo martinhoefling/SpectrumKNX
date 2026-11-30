@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { X, RefreshCw, Database, Trash2, HardDrive, AlertTriangle } from 'lucide-react';
 import { apiUrl } from '../utils/basePath';
+import { ClearableFieldFrame, FIELD_CLEAR_PAD_RIGHT } from './FieldClearButton';
 
 interface DatabaseInfo {
   backend: string;
@@ -230,13 +231,15 @@ export const DatabaseOverlay: React.FC<DatabaseOverlayProps> = ({ onClose }) => 
                       </button>
                     ))}
                     <span style={{ color: 'var(--text-dim)', fontSize: '0.8rem' }}>or before</span>
-                    <input
-                      type="date"
-                      value={cutoffDate}
-                      onChange={e => setCutoffDate(e.target.value)}
-                      className="glass-input"
-                      style={{ padding: '0.35rem 0.6rem', fontSize: '0.8rem', borderRadius: 6 }}
-                    />
+                    <ClearableFieldFrame value={cutoffDate} onClear={() => setCutoffDate('')}>
+                      <input
+                        type="date"
+                        value={cutoffDate}
+                        onChange={e => setCutoffDate(e.target.value)}
+                        className="glass-input"
+                        style={{ padding: '0.35rem 0.6rem', paddingRight: FIELD_CLEAR_PAD_RIGHT, fontSize: '0.8rem', borderRadius: 6 }}
+                      />
+                    </ClearableFieldFrame>
                     <button
                       className="glass-button"
                       disabled={busy || !cutoffDate}

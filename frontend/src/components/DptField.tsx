@@ -1,14 +1,23 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { createPortal } from 'react-dom';
+import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { ChevronDown, RotateCcw } from 'lucide-react';
 
+import { useValuehelpField } from '../hooks/useValuehelpField';
 import { COMMON_DPTS, dptDesignation, type DptChoice } from '../utils/dpt';
 import { selectAllMouseDown, selectInputText } from '../utils/selectInputText';
+import { SuggestionList, type SuggestionRow } from './SuggestionList';
 
 export { COMMON_DPTS, type DptChoice };
 
-/** Above the send popover (z-index 1000) so the suggestion list stays visible. */
-const PORTAL_MENU_Z = 1100;
+/** Index of the draft / closest match in a suggestion list (for open jump). */
+function indexForDraft(list: DptChoice[], draftText: string) {
+  const q = draftText.trim().toLowerCase();
+  if (!q || list.length === 0) return 0;
+  const exact = list.findIndex(o => o.key.toLowerCase() === q);
+  if (exact >= 0) return exact;
+  const prefix = list.findIndex(o => o.key.toLowerCase().startsWith(q));
+  if (prefix >= 0) return prefix;
+  return 0;
+}
 
 /**
  * Draft that may replace the row DPT. A bare main ("5") is enough. A subtype
@@ -31,21 +40,10 @@ function resolveDptDraft(raw: string, options: DptChoice[]): string | null {
   return null;
 }
 
-/** Index of the draft / closest match in a suggestion list (for open jump). */
-function indexForDraft(list: DptChoice[], draftText: string) {
-  const q = draftText.trim().toLowerCase();
-  if (!q || list.length === 0) return 0;
-  const exact = list.findIndex(o => o.key.toLowerCase() === q);
-  if (exact >= 0) return exact;
-  const prefix = list.findIndex(o => o.key.toLowerCase().startsWith(q));
-  if (prefix >= 0) return prefix;
-  return 0;
-}
-
 /**
  * DPT entry for one row. Editable only once that row has a group address.
- * The suggestion list is portaled and pinned under this field. Reset and the
- * chevron live inside the field so showing the reset does not shift the row.
+ * Suggestion list is portaled; arrows only move the highlight — commit on
+ * Enter / pick / blur-adopt.
  */
 export function DptField({
   value, options, disabled, overridden, title, onChange, onReset, resetValue, resetTitle,
@@ -61,11 +59,6 @@ export function DptField({
   resetValue: string;
   resetTitle: string;
 }) {
-  const [open, setOpen] = useState(false);
-  const [highlight, setHighlight] = useState(0);
-  const [box, setBox] = useState<{ top: number; left: number; width: number } | null>(null);
-  /** Filter only after the user types while the list is open. */
-  const [typedWhileOpen, setTypedWhileOpen] = useState(false);
   // The field shows a draft. The row DPT (and the write widget) changes only
   // when a valid draft is committed: blur, Enter, or a list pick.
   const [draft, setDraft] = useState(value);
@@ -78,34 +71,17 @@ export function DptField({
     // eslint-disable-next-line react-hooks/refs -- mirror the committed DPT into the draft ref
     draftRef.current = value;
   }
-  // Close the menu when the field becomes disabled (no valid GA) without an
-  // effect, so re-enabling it does not pop the suggestions back open.
-  const [prevDisabled, setPrevDisabled] = useState(disabled);
-  if (disabled !== prevDisabled) {
-    setPrevDisabled(disabled);
-    if (disabled) {
-      setOpen(false);
-      setTypedWhileOpen(false);
-    }
-  }
+
   const shellRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const chevronRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  // A list pick commits through onChange. The blur that follows must not
-  // also commit or revert the text from before the pick.
-  const pickedRef = useRef(false);
-  // After a pick that keeps DPT focus, select() may call focus() and must not reopen.
-  const skipOpenOnFocusRef = useRef(false);
+  /** Filter only after the user types while the list is open. */
+  const [typedWhileOpen, setTypedWhileOpen] = useState(false);
 
   const setDraftValue = (next: string) => {
     draftRef.current = next;
     setDraft(next);
-  };
-
-  const closeList = () => {
-    setOpen(false);
-    setTypedWhileOpen(false);
   };
 
   const matches = useMemo(() => {
@@ -115,7 +91,6 @@ export function DptField({
     return options.filter(o => o.key.toLowerCase().includes(q) || o.name.toLowerCase().includes(q));
   }, [draft, options, typedWhileOpen]);
 
-  // Designation beside the key (catalog/common name); not part of the editable value.
   const designation = useMemo(() => {
     const key = draft.trim();
     if (!key) return '';
@@ -123,89 +98,61 @@ export function DptField({
     return fromOptions || dptDesignation(key);
   }, [draft, options]);
 
-  const active = matches.length === 0 ? 0 : Math.min(highlight, matches.length - 1);
+  const {
+    open, setOpen, activeIndex, box, keyboardNav: keyboardNavRef, skipOpenOnFocusRef,
+    openList, closeList, onFocusOpen, handleEscape, handleBlurAdopt,
+    markPicked, setHighlight, pickedRef,
+  } = useValuehelpField({
+    disabled,
+    itemCount: matches.length,
+    anchorRef: shellRef,
+    menuRef,
+    inputRef,
+    minWidth: 240,
+  });
 
-  const place = () => {
-    const el = shellRef.current;
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    const width = Math.max(r.width, 240);
-    let left = r.left;
-    if (left + width > window.innerWidth - 8) left = Math.max(8, window.innerWidth - width - 8);
-    const top = r.bottom + 4;
-    const menu = menuRef.current;
-    // Avoid setState after mount — re-renders clear select-on-focus.
-    if (menu) {
-      menu.style.top = `${top}px`;
-      menu.style.left = `${left}px`;
-      menu.style.width = `${width}px`;
-      return;
-    }
-    setBox({ top, left, width });
+  const closeDptList = () => {
+    setTypedWhileOpen(false);
+    closeList();
   };
 
-  useLayoutEffect(() => {
-    if (!open) return;
-    place();
-    window.addEventListener('scroll', place, true);
-    window.addEventListener('resize', place);
-    return () => {
-      window.removeEventListener('scroll', place, true);
-      window.removeEventListener('resize', place);
-    };
-  }, [open, matches.length]);
+  const multiMainOptions = useMemo(() => {
+    const mains = new Set(options.map(o => o.key.split('.')[0]));
+    return mains.size > 1;
+  }, [options]);
 
-  // Opening the list jumps highlight + scroll to the currently entered value.
   const wasOpen = useRef(false);
+  const justOpenedRef = useRef(false);
   useLayoutEffect(() => {
-    if (open && !wasOpen.current) {
-      const idx = indexForDraft(matches, draftRef.current);
-      setHighlight(idx);
-    }
+    if (open && !wasOpen.current) justOpenedRef.current = true;
     wasOpen.current = open;
-  }, [open, matches]);
+  }, [open]);
 
-  // Scroll only inside the menu — scrollIntoView on the page clears input selection.
   useLayoutEffect(() => {
     if (!open || !menuRef.current) return;
     const menu = menuRef.current;
     const selected = menu.querySelector<HTMLElement>('[role="option"][aria-selected="true"]');
     if (!selected) return;
+    if (justOpenedRef.current && multiMainOptions) {
+      justOpenedRef.current = false;
+      const pad = 8;
+      menu.scrollTop = Math.max(0, selected.offsetTop - (menu.clientHeight - selected.offsetHeight - pad));
+      return;
+    }
+    justOpenedRef.current = false;
     const m = menu.getBoundingClientRect();
     const o = selected.getBoundingClientRect();
     if (o.bottom > m.bottom) menu.scrollTop += o.bottom - m.bottom;
     else if (o.top < m.top) menu.scrollTop -= m.top - o.top;
-  }, [open, active, matches]);
+  }, [open, activeIndex, matches, multiMainOptions]);
 
-  // Re-assert select-on-focus after the Werthilfe mounts / repositions.
-  useLayoutEffect(() => {
-    if (!open) return;
-    const el = inputRef.current;
-    if (el && document.activeElement === el) el.select();
-  }, [open, box]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDoc = (e: MouseEvent) => {
-      const t = e.target as Node;
-      if (shellRef.current?.contains(t) || menuRef.current?.contains(t)) return;
-      closeList();
-    };
-    document.addEventListener('mousedown', onDoc);
-    return () => document.removeEventListener('mousedown', onDoc);
-  }, [open]);
-
-  const selectInput = (opts?: { keepClosed?: boolean }) => {
-    const el = inputRef.current;
-    if (!el) return;
-    if (opts?.keepClosed) skipOpenOnFocusRef.current = true;
-    el.focus();
-    selectInputText(el);
-  };
-
-  /** After a Werthilfe pick, land on the chevron (list stays closed). */
   const focusAfterCommit = () => {
-    queueMicrotask(() => chevronRef.current?.focus());
+    // Chevron is not focusable — keep the input focused without reopening the list.
+    skipOpenOnFocusRef.current = true;
+    queueMicrotask(() => {
+      inputRef.current?.focus();
+      selectInputText(inputRef.current);
+    });
   };
 
   const commitDraft = () => {
@@ -218,113 +165,71 @@ export function DptField({
     if (next !== value) onChange(next);
   };
 
-  const applyChoice = (choice: DptChoice, opts?: { keepListOpen?: boolean }) => {
-    pickedRef.current = true;
+  const pick = (choice: DptChoice) => {
+    markPicked();
+    setTypedWhileOpen(false);
     setDraftValue(choice.key);
     if (choice.key !== value) onChange(choice.key);
-    if (opts?.keepListOpen) {
-      pickedRef.current = false;
-      return;
-    }
-    closeList();
     focusAfterCommit();
   };
 
-  const pick = (choice: DptChoice) => applyChoice(choice);
-
-  /**
-   * Restore the project DPT like a committed field Eingabe / Werthilfe pick:
-   * apply the key, close any open list, ignore a following blur revert, land on the chevron.
-   */
   const applyReset = () => {
     if (!overridden || !resetValue) return;
     pickedRef.current = true;
     setDraftValue(resetValue);
-    closeList();
+    closeDptList();
     onReset();
     focusAfterCommit();
   };
 
-  /**
-   * Step to the adjacent DPT and commit it.
-   * - Input: current (possibly filtered) list, clamped ends, focus stays in the input.
-   * - Chevron: full unfiltered options, wraps, focus stays on the chevron.
-   */
-  const stepDpt = (
-    dir: 1 | -1,
-    opts: { list: DptChoice[]; wrap: boolean; focus: 'input' | 'chevron' },
-  ) => {
-    const { list, wrap, focus } = opts;
-    if (list.length === 0) return;
-    const currentKey = (draftRef.current || value).trim();
-    let idx = list.findIndex(o => o.key === currentKey);
-    if (idx < 0) idx = indexForDraft(list, currentKey);
-    const next = wrap
-      ? (idx + dir + list.length) % list.length
-      : Math.max(0, Math.min(list.length - 1, idx + dir));
-    const choice = list[next];
-    if (!choice) return;
-    if (focus === 'chevron') setTypedWhileOpen(false);
-    setOpen(true);
-    setHighlight(next);
-    applyChoice(choice, { keepListOpen: true });
-    if (focus === 'chevron') {
-      queueMicrotask(() => chevronRef.current?.focus());
-    } else {
-      selectInput();
-    }
-  };
-
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
-      // Consume Escape while the Werthilfe is open so a parent (send popover)
-      // does not dismiss on the same keypress.
-      if (open) {
-        e.preventDefault();
-        e.stopPropagation();
-        closeList();
-      }
+      handleEscape(e, snapshot => {
+        setDraftValue(snapshot);
+        setTypedWhileOpen(false);
+      });
       return;
     }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      stepDpt(e.key === 'ArrowDown' ? 1 : -1, {
-        list: matches,
-        wrap: false,
-        focus: 'input',
-      });
+      e.stopPropagation();
+      const dir = e.key === 'ArrowDown' ? 1 : -1;
+      const list = matches;
+      if (list.length === 0) return;
+      const cur = activeIndex >= 0 ? activeIndex : indexForDraft(list, draftRef.current);
+      const next = Math.max(0, Math.min(list.length - 1, cur + dir));
+      keyboardNavRef.current = true;
+      if (!open) openList({ highlight: next });
+      else setHighlight(next);
+      // Keep focus on the input (option buttons are tabIndex=-1; still re-assert).
+      inputRef.current?.focus({ preventScroll: true });
       return;
     }
     if (e.key === 'Enter') {
       e.preventDefault();
-      if (open && matches[active]) {
-        pick(matches[active]);
+      if (open && activeIndex >= 0 && matches[activeIndex]) {
+        pick(matches[activeIndex]);
         return;
       }
       commitDraft();
-      closeList();
+      closeDptList();
       focusAfterCommit();
     }
   };
 
-  const onChevronKeyDown = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      if (open) {
-        e.preventDefault();
-        e.stopPropagation();
-        closeList();
-      }
-      return;
-    }
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault();
-      stepDpt(e.key === 'ArrowDown' ? 1 : -1, {
-        list: options,
-        wrap: true,
-        focus: 'chevron',
-      });
-    }
-  };
+  const suggestionItems: SuggestionRow[] = matches.map((o, i) => ({
+    key: o.key,
+    dataValue: o.key,
+    active: i === activeIndex,
+    onMouseDown: e => { e.preventDefault(); pick(o); },
+    onMouseEnter: () => { if (!keyboardNavRef.current) setHighlight(i); },
+    children: (
+      <span style={{ display: 'flex', alignItems: 'baseline', gap: '0.55rem', width: '100%' }}>
+        <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '0.75rem', color: 'var(--text-main)' }}>{o.key}</span>
+        {o.name && <span style={{ fontSize: '0.72rem', color: 'var(--text-dim)' }}>{o.name}</span>}
+      </span>
+    ),
+  }));
 
   return (
     <>
@@ -334,15 +239,16 @@ export function DptField({
         data-dpt-field
         onMouseDown={e => {
           if (disabled) return;
-          const target = e.target as HTMLElement;
-          if (target.closest('[data-dpt-reset], [data-dpt-chevron]')) return;
+          if ((e.target as HTMLElement).closest('[data-dpt-reset], [data-dpt-chevron]')) return;
           if (e.defaultPrevented) return;
-          const input = inputRef.current;
-          if (e.target === input && document.activeElement === input) return;
           e.preventDefault();
+          if (open) {
+            closeDptList();
+            return;
+          }
           setTypedWhileOpen(false);
-          setOpen(true);
-          input?.focus();
+          openList({ highlight: indexForDraft(options, draftRef.current) });
+          if (document.activeElement !== inputRef.current) inputRef.current?.focus();
         }}
         style={{
           position: 'relative',
@@ -364,31 +270,46 @@ export function DptField({
           disabled={disabled}
           placeholder="—"
           title={title}
-          onMouseDown={selectAllMouseDown}
+          onMouseDown={e => {
+            if (document.activeElement === e.currentTarget) return;
+            selectAllMouseDown(e);
+          }}
           onChange={e => {
             if (disabled) return;
             setDraftValue(e.target.value);
             setTypedWhileOpen(true);
-            setOpen(true);
-            setHighlight(0);
+            setHighlight(-1);
+            if (options.length > 0) setOpen(true);
           }}
           onFocus={e => {
             if (disabled) return;
-            const el = e.currentTarget;
-            if (skipOpenOnFocusRef.current) {
-              skipOpenOnFocusRef.current = false;
-              selectInputText(el);
-              return;
-            }
             setTypedWhileOpen(false);
-            setOpen(true);
-            selectInputText(el);
+            // Opening jumps to the current draft; ignore re-focus while already open
+            // so arrow navigation is not reset.
+            if (!open) {
+              onFocusOpen(draftRef.current, {
+                highlight: indexForDraft(options, draftRef.current),
+              });
+            }
+            selectInputText(e.currentTarget);
           }}
           onBlur={() => {
-            if (disabled) { closeList(); return; }
-            if (pickedRef.current) { pickedRef.current = false; closeList(); return; }
-            commitDraft();
-            closeList();
+            handleBlurAdopt({
+              adoptHighlighted: () => {
+                const chosen = activeIndex >= 0 ? matches[activeIndex] : undefined;
+                // Adopt only when the highlight differs from the draft (arrows /
+                // hover). Typing clears highlight (−1) so resolveDptDraft runs.
+                if (chosen && chosen.key !== draftRef.current.trim()) {
+                  pick(chosen);
+                  return true;
+                }
+                return false;
+              },
+              commitText: () => {
+                commitDraft();
+                setTypedWhileOpen(false);
+              },
+            });
           }}
           onKeyDown={onKeyDown}
           style={{
@@ -451,14 +372,13 @@ export function DptField({
           className="icon-button"
           data-dpt-chevron
           aria-label="Toggle datapoint type list"
+          tabIndex={-1}
           disabled={disabled}
-          tabIndex={disabled ? -1 : 0}
           onMouseDown={e => { e.preventDefault(); e.stopPropagation(); }}
-          onKeyDown={onChevronKeyDown}
           onClick={() => {
             if (disabled) return;
             if (open) {
-              closeList();
+              closeDptList();
               inputRef.current?.blur();
             } else {
               inputRef.current?.focus();
@@ -474,40 +394,15 @@ export function DptField({
           <ChevronDown size={13} />
         </button>
       </div>
-      {open && !disabled && matches.length > 0 && box && createPortal(
-        <div
-          ref={menuRef}
-          data-portaled-menu
-          role="listbox"
-          aria-label="Datapoint types"
-          style={{
-            position: 'fixed', top: box.top, left: box.left, width: box.width, zIndex: PORTAL_MENU_Z,
-            maxHeight: 240, overflowY: 'auto',
-            background: 'var(--bg-panel)', border: '1px solid var(--border-color)',
-            borderRadius: 8, boxShadow: 'var(--shadow-lg)', padding: '0.25rem',
-          }}
-        >
-          {matches.map((o, i) => (
-            <button
-              type="button"
-              key={o.key}
-              role="option"
-              aria-selected={i === active}
-              onMouseDown={e => { e.preventDefault(); pick(o); }}
-              onMouseEnter={() => setHighlight(i)}
-              style={{
-                display: 'flex', alignItems: 'baseline', gap: '0.55rem',
-                width: '100%', textAlign: 'left', border: 'none', borderRadius: 6, cursor: 'pointer',
-                padding: '0.3rem 0.45rem',
-                background: i === active ? 'rgba(99,102,241,0.18)' : 'transparent',
-              }}
-            >
-              <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '0.75rem', color: 'var(--text-main)' }}>{o.key}</span>
-              {o.name && <span style={{ fontSize: '0.72rem', color: 'var(--text-dim)' }}>{o.name}</span>}
-            </button>
-          ))}
-        </div>,
-        document.body,
+      {open && !disabled && matches.length > 0 && box && (
+        <SuggestionList
+          box={box}
+          menuRef={menuRef}
+          ariaLabel="Datapoint types"
+          maxHeight={320}
+          keyboardNav={keyboardNavRef}
+          items={suggestionItems}
+        />
       )}
     </>
   );

@@ -4,11 +4,20 @@ import { MIN_PANE_WIDTH, clampPaneWidth } from '../utils/paneWidth';
 
 const DEFAULT_WIDTH = 'clamp(260px, 18vw, 340px)';
 /**
- * The drag handle gets its own gutter at the right edge instead of lying on
+ * A drag handle at the right edge gets its own gutter instead of lying on
  * top of the content: overlaid, it covered most of the content's scrollbar,
  * so grabbing the scrollbar resized the pane instead (#533).
  */
 const HANDLE_WIDTH = 6;
+
+/** Shared with Filter/Focus/telegram-list headers so the seam starts under that row. */
+export const PANE_HEADER_H = 35;
+
+/**
+ * QI / QF / column-header bars and the FilterPanel search-options row.
+ * Locked to the Quick-Info bar's natural height so those rows stay aligned.
+ */
+export const TABLE_BAR_H = 62;
 
 const readWidth = (prefKey: string): number | null => {
   const n = Number(getPref(prefKey));
@@ -19,18 +28,41 @@ interface ResizablePaneProps {
   open: boolean;
   /** Pref name the width is remembered under; panes sharing it share a width. */
   prefKey: string;
+  /**
+   * Which side hosts the drag handle and vertical seam.
+   * `end` = right edge (filter pane); `start` = left edge (focus pane).
+   */
+  edge?: 'end' | 'start';
+  /**
+   * Vertical seam start (px from pane top). Defaults to under the shared
+   * header row. Filter pane: under the header, under the QF orange/gray
+   * rule when that bar owns it, or under the column header when a Focus
+   * filter owns the status rule (structural cap fills the chrome above).
+   */
+  seamTop?: number;
+  /** Seam color (CSS color / token). Defaults to structural `--border-color`. */
+  seamColor?: string;
+  /** Vertical edge line under the shared header, between the pane and the table. */
+  showSeam?: boolean;
   children: React.ReactNode;
 }
 
 /**
- * Slide-in side pane whose width can be dragged at its right edge (#447), like
+ * Slide-in side pane whose width can be dragged at one edge (#447), like
  * the telegram list's columns: drag to resize, double-click to reset. Until it
  * is resized it keeps the responsive default width.
  */
-export const ResizablePane: React.FC<ResizablePaneProps> = ({ open, prefKey, children }) => {
+export const ResizablePane: React.FC<ResizablePaneProps> = ({
+  open, prefKey, edge = 'end',
+  seamTop = PANE_HEADER_H,
+  seamColor = 'var(--border-color)',
+  showSeam = true,
+  children,
+}) => {
   const [width, setWidth] = useState<number | null>(() => readWidth(prefKey));
   const [dragging, setDragging] = useState(false);
   const outerRef = useRef<HTMLDivElement>(null);
+  const atStart = edge === 'start';
 
   const cssWidth = width != null ? `${width}px` : DEFAULT_WIDTH;
 
@@ -40,7 +72,8 @@ export const ResizablePane: React.FC<ResizablePaneProps> = ({ open, prefKey, chi
     const startWidth = outerRef.current?.getBoundingClientRect().width ?? width ?? MIN_PANE_WIDTH;
     let latest = startWidth;
     const onMove = (ev: MouseEvent) => {
-      latest = clampPaneWidth(startWidth + (ev.clientX - startX), window.innerWidth);
+      const delta = atStart ? (startX - ev.clientX) : (ev.clientX - startX);
+      latest = clampPaneWidth(startWidth + delta, window.innerWidth);
       setWidth(latest);
     };
     const onUp = () => {
@@ -56,43 +89,88 @@ export const ResizablePane: React.FC<ResizablePaneProps> = ({ open, prefKey, chi
     setDragging(true);
     document.addEventListener('mousemove', onMove);
     document.addEventListener('mouseup', onUp);
-  }, [prefKey, width]);
+  }, [prefKey, width, atStart]);
 
   const handleReset = useCallback(() => {
     setWidth(null);
     setPref(prefKey, '');
   }, [prefKey]);
 
+  const edgePos = atStart ? { left: 0 } : { right: 0 };
+
   return (
-    <div ref={outerRef} style={{
-      width: open ? cssWidth : '0px',
-      overflow: 'hidden',
-      // No easing while dragging — the pane has to follow the pointer.
-      transition: dragging ? 'none' : 'width 0.25s cubic-bezier(0.4,0,0.2,1)',
-      flexShrink: 0,
-      position: 'relative',
-      borderRight: open ? '1px solid var(--border-color)' : 'none',
-      display: 'flex',
-      flexDirection: 'column',
-    }}>
-      <div style={{ width: `calc(${cssWidth} - ${HANDLE_WIDTH}px)`, flex: 1, overflow: 'hidden' }}>
+    <div
+      ref={outerRef}
+      aria-hidden={open ? undefined : true}
+      style={{
+        width: open ? cssWidth : '0px',
+        overflow: 'hidden',
+        // No easing while dragging — the pane has to follow the pointer.
+        transition: dragging ? 'none' : 'width 0.25s cubic-bezier(0.4,0,0.2,1)',
+        flexShrink: 0,
+        position: 'relative',
+        display: 'flex',
+        flexDirection: 'column',
+      }}
+    >
+      {/* A handle on the left edge is clear of the scrollbar, so only the right one needs the gutter. */}
+      <div style={{ width: atStart ? cssWidth : `calc(${cssWidth} - ${HANDLE_WIDTH}px)`, flex: 1, overflow: 'hidden' }}>
         {children}
       </div>
       {open && (
-        <div
-          className={`pane-resize-handle${dragging ? ' dragging' : ''}`}
-          onMouseDown={handleResizeStart}
-          onDoubleClick={handleReset}
-          title="Drag to resize · double-click to reset"
-        />
+        <>
+          {showSeam && (
+            <>
+              {/* Structural cap: Search-options ↔ QI / SP ↔ QF (and col header).
+                  Status seam continues below seamTop with filter-status color. */}
+              {seamTop > PANE_HEADER_H && (
+                <div
+                  aria-hidden
+                  data-pane-seam-cap=""
+                  style={{
+                    position: 'absolute',
+                    top: PANE_HEADER_H,
+                    ...edgePos,
+                    height: seamTop - PANE_HEADER_H,
+                    width: 1,
+                    background: 'var(--border-color)',
+                    transition: 'height 0.15s',
+                    pointerEvents: 'none',
+                  }}
+                />
+              )}
+              <div
+                aria-hidden
+                data-pane-seam=""
+                style={{
+                  position: 'absolute',
+                  top: seamTop,
+                  ...edgePos,
+                  bottom: 0,
+                  width: 1,
+                  background: seamColor,
+                  transition: 'top 0.15s, background-color 0.15s',
+                  pointerEvents: 'none',
+                }}
+              />
+            </>
+          )}
+          <div
+            className={`pane-resize-handle${dragging ? ' dragging' : ''}${atStart ? ' pane-resize-handle--start' : ''}`}
+            onMouseDown={handleResizeStart}
+            onDoubleClick={handleReset}
+            title="Drag to resize · double-click to reset"
+            style={{ top: PANE_HEADER_H, ...edgePos }}
+          />
+        </>
       )}
       <style>{`
         .pane-resize-handle {
           position: absolute;
           top: 0;
-          right: 0;
           width: ${HANDLE_WIDTH}px;
-          height: 100%;
+          bottom: 0;
+          height: auto;
           cursor: col-resize;
           z-index: 5;
           user-select: none;
@@ -101,12 +179,17 @@ export const ResizablePane: React.FC<ResizablePaneProps> = ({ open, prefKey, chi
           content: '';
           position: absolute;
           top: 0;
-          right: 0;
           width: 2px;
           height: 100%;
           background: var(--accent-primary);
           opacity: 0;
           transition: opacity 0.15s;
+        }
+        .pane-resize-handle:not(.pane-resize-handle--start)::after {
+          right: 0;
+        }
+        .pane-resize-handle--start::after {
+          left: 0;
         }
         .pane-resize-handle:hover::after,
         .pane-resize-handle.dragging::after {

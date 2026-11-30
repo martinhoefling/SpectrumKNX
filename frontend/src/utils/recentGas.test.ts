@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from 'vitest';
-import { loadRecentGas, pushRecentGa } from './recentGas';
+import { loadRecentGas, pushRecentGa, removeRecentGa } from './recentGas';
 
 describe('recentGas', () => {
   beforeEach(() => localStorage.clear());
@@ -28,5 +28,13 @@ describe('recentGas', () => {
   test('tolerates corrupt storage', () => {
     localStorage.setItem('spectrumknx-recent-send-gas', 'not json');
     expect(loadRecentGas()).toEqual([]);
+  });
+
+  test('removeRecentGa drops one address and keeps the rest', () => {
+    pushRecentGa('1/2/3');
+    pushRecentGa('4/5/6');
+    pushRecentGa('7/8/9');
+    expect(removeRecentGa('4/5/6')).toEqual(['7/8/9', '1/2/3']);
+    expect(loadRecentGas()).toEqual(['7/8/9', '1/2/3']);
   });
 });

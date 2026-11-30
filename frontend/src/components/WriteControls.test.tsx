@@ -200,6 +200,18 @@ test('value choice select commits the next choice with arrow keys (wrapping)', a
   expect(options[options.length - 1]).toHaveAttribute('aria-selected', 'true');
 });
 
+test('hover swaps the unit for Clear when there is no recents chevron (B-pattern)', () => {
+  const onValueChange = vi.fn();
+  const { container } = render(
+    <WriteControls dptMain={9} dptKey="9.001" value="21.5" unit="°C" onValueChange={onValueChange} onWrite={() => {}} />,
+  );
+  const shell = container.querySelector('[data-value-field]')!;
+  expect(shell.textContent).toContain('°C');
+  fireEvent.mouseEnter(shell);
+  fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+  expect(onValueChange).toHaveBeenCalledWith('');
+});
+
 test('numeric free values are right-aligned against the unit sibling', () => {
   const { container } = render(
     <WriteControls dptMain={9} dptKey="9.001" value="21.5" unit="°C" onValueChange={() => {}} onWrite={() => {}} />,
@@ -208,7 +220,7 @@ test('numeric free values are right-aligned against the unit sibling', () => {
   const input = screen.getByLabelText('Value');
   expect(shell).toHaveStyle({ width: '100%' });
   expect(input).toHaveStyle({ textAlign: 'right' });
-  expect(input.nextElementSibling).toHaveTextContent('°C');
+  expect(shell.textContent).toContain('°C');
 });
 
 test('empty free-value placeholder stays left-aligned', () => {
@@ -298,21 +310,36 @@ test('a bare DPT main renders a value field and one Write button', () => {
   expect(screen.queryByRole('button', { name: 'Toggle recent values' })).not.toBeInTheDocument();
 });
 
-test('focusing the value field selects its contents and keeps the selection after recents open', async () => {
+test('focusing the value field selects its contents; recents open does not re-select', async () => {
   localStorage.setItem('recent_val_ga_1/2/3', JSON.stringify(['40', '10']));
   render(
-    <WriteControls dptMain={5} dptKey="5.001" address="1/2/3" value="42" onValueChange={() => {}} onWrite={() => {}} />,
+    <WriteControls dptMain={5} dptKey="5.001" address="1/2/3" value="40" onValueChange={() => {}} onWrite={() => {}} />,
   );
   const input = screen.getByLabelText('Value') as HTMLInputElement;
   input.focus();
+  expect(input.selectionStart).toBe(0);
+  expect(input.selectionEnd).toBe(2);
   expect(await screen.findByRole('listbox', { name: 'Recent values' })).toBeInTheDocument();
-  // Menu mount / mouseup collapses the selection; the focus lock must restore it.
+  // After focus, collapsing the caret must stick — Werthilfe must not re-select.
   input.setSelectionRange(2, 2);
   document.dispatchEvent(new Event('selectionchange'));
-  await waitFor(() => {
-    expect(input.selectionStart).toBe(0);
-    expect(input.selectionEnd).toBe(2);
-  });
+  expect(input.selectionStart).toBe(2);
+  expect(input.selectionEnd).toBe(2);
+});
+
+test('X on a recent value removes it from storage without picking', () => {
+  localStorage.setItem('recent_val_ga_1/2/3', JSON.stringify(['40', '10']));
+  const onValueChange = vi.fn();
+  render(
+    <WriteControls dptMain={5} dptKey="5.001" address="1/2/3" value="" onValueChange={onValueChange} onWrite={() => {}} />,
+  );
+  fireEvent.focus(screen.getByLabelText('Value'));
+  const removeBtns = screen.getAllByRole('button', { name: 'Remove from recents' });
+  fireEvent.mouseDown(removeBtns[0]);
+  expect(JSON.parse(localStorage.getItem('recent_val_ga_1/2/3')!)).toEqual(['10']);
+  expect(onValueChange).not.toHaveBeenCalled();
+  expect(screen.queryByText('40')).not.toBeInTheDocument();
+  expect(screen.getByText('10')).toBeInTheDocument();
 });
 
 test('recent values show a chevron and open from the field', () => {
@@ -345,38 +372,8 @@ test('arrow keys move the recent-values highlight; Enter picks it', async () => 
   fireEvent.keyDown(input, { key: 'Enter' });
   expect(onValueChange).toHaveBeenCalledWith('10');
   expect(screen.queryByRole('listbox', { name: 'Recent values' })).not.toBeInTheDocument();
-  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Toggle recent values' })).toHaveFocus());
-});
-
-test('chevron arrow keys commit the next recent value from the unfiltered list, wrapping', async () => {
-  localStorage.setItem('recent_val_ga_1/2/3', JSON.stringify(['40', '10', '21']));
-  function Controlled() {
-    const [value, setValue] = useState('40');
-    return (
-      <WriteControls
-        dptMain={5}
-        dptKey="5.001"
-        address="1/2/3"
-        value={value}
-        onValueChange={setValue}
-        onWrite={() => {}}
-      />
-    );
-  }
-  render(<Controlled />);
-  const chevron = screen.getByRole('button', { name: 'Toggle recent values' });
-  chevron.focus();
-  fireEvent.keyDown(chevron, { key: 'ArrowDown' });
-  expect(screen.getByLabelText('Value')).toHaveValue('10');
-  expect(screen.getByRole('option', { name: '10' })).toHaveAttribute('aria-selected', 'true');
-  expect(screen.getByRole('option', { name: '21' })).toBeInTheDocument();
-  await vi.waitFor(() => expect(chevron).toHaveFocus());
-  fireEvent.keyDown(chevron, { key: 'ArrowDown' });
-  expect(screen.getByLabelText('Value')).toHaveValue('21');
-  fireEvent.keyDown(chevron, { key: 'ArrowDown' });
-  expect(screen.getByLabelText('Value')).toHaveValue('40');
-  fireEvent.keyDown(chevron, { key: 'ArrowUp' });
-  expect(screen.getByLabelText('Value')).toHaveValue('21');
+  await vi.waitFor(() => expect(input).toHaveFocus());
+  expect(screen.getByRole('button', { name: 'Toggle recent values' }).tabIndex).toBe(-1);
 });
 
 test('arrow keys scroll the highlighted recent value inside the menu only', () => {
@@ -420,7 +417,7 @@ test('Enter with an open recent-values list picks the highlight without writing'
   expect(onValueChange).toHaveBeenCalledWith('40');
   expect(onWrite).not.toHaveBeenCalled();
   expect(screen.queryByRole('listbox', { name: 'Recent values' })).not.toBeInTheDocument();
-  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Toggle recent values' })).toHaveFocus());
+  await vi.waitFor(() => expect(input).toHaveFocus());
 });
 
 test('typing clears the recent-values highlight', () => {
@@ -753,7 +750,8 @@ test('DPT 19 renders a themed datetime picker and handles write', () => {
 
   const input = screen.getByLabelText('Value');
   expect(input).toHaveAttribute('type', 'text');
-  expect(input).toHaveValue('2026-07-18T12:30:00');
+  expect(input).toHaveValue('2026-07-18 12:30:00');
+  expect(input.parentElement?.querySelector('[data-telegram-when]')).toBeTruthy();
 
   fireEvent.click(screen.getByRole('button', { name: /Write/ }));
   expect(onWrite).toHaveBeenCalledWith('2026-07-18T12:30:00');

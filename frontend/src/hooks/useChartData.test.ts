@@ -226,3 +226,117 @@ describe('useChartData — extend last segment to newest telegram (#208)', () =>
     expect(result.current.buckets[0].timestamps).toHaveLength(2);
   });
 });
+
+describe('useChartData — rows per group address', () => {
+  test('a buffer given newest first is plotted oldest first', () => {
+    const telegrams = [
+      at(5, { target_address: '1/1/1', dpt_main: 9, dpt_sub: 1, unit: '°C', value_numeric: 23 }),
+      at(3, { target_address: '1/1/2', dpt_main: 9, dpt_sub: 1, unit: '°C', value_numeric: 30 }),
+      at(1, { target_address: '1/1/1', dpt_main: 9, dpt_sub: 1, unit: '°C', value_numeric: 21 }),
+    ];
+    const { result } = renderHook(() => useChartData(telegrams, ['1/1/1', '1/1/2']));
+    const bucket = result.current.buckets[0];
+    expect(bucket.timestamps).toEqual([1, 3, 5].map(s => Date.parse(at(s, {}).timestamp)));
+    // Series in order of their first telegram in time.
+    expect(bucket.series.map(s => s.address)).toEqual(['1/1/1', '1/1/2']);
+    expect(bucket.series[0].data).toEqual([21, 21, 23]);
+    expect(bucket.series[0].real).toEqual([true, false, true]);
+    expect(bucket.series[1].data).toEqual([null, 30, 30]);
+    expect(bucket.series[1].real).toEqual([false, true, false]);
+  });
+
+  test('two telegrams of one GA at the same instant: one column, the first in the buffer counts', () => {
+    const telegrams = [
+      at(1, { target_address: '1/1/1', dpt_main: 9, dpt_sub: 1, unit: '°C', value_numeric: 20 }),
+      at(1, { target_address: '1/1/1', dpt_main: 9, dpt_sub: 1, unit: '°C', value_numeric: 25 }),
+      at(2, { target_address: '1/1/1', dpt_main: 9, dpt_sub: 1, unit: '°C', value_numeric: 21 }),
+    ];
+    const { result } = renderHook(() => useChartData(telegrams, ['1/1/1']));
+    const series = result.current.buckets[0].series[0];
+    expect(result.current.buckets[0].timestamps).toHaveLength(2);
+    expect(series.data).toEqual([20, 21]);
+  });
+
+  test('a series is named after its first telegram, or its address', () => {
+    const telegrams = [
+      at(1, { target_address: '1/1/1', target_name: 'Living room', dpt_main: 9, dpt_sub: 1, unit: '°C', value_numeric: 20 }),
+      at(2, { target_address: '1/1/1', target_name: 'Renamed', dpt_main: 9, dpt_sub: 1, unit: '°C', value_numeric: 21 }),
+      at(3, { target_address: '1/1/2', dpt_main: 9, dpt_sub: 1, unit: '°C', value_numeric: 22 }),
+    ];
+    const { result } = renderHook(() => useChartData(telegrams, ['1/1/1', '1/1/2']));
+    expect(result.current.buckets[0].series.map(s => s.name)).toEqual(['Living room', '1/1/2']);
+  });
+
+  test('event lanes follow the order in which their GAs first appear', () => {
+    const text = (s: number, ga: string) => (
+      at(s, { target_address: ga, dpt_main: 16, dpt_sub: 1, value_json: 'A' as unknown as Record<string, unknown>, value_formatted: 'A' })
+    );
+    const telegrams = [text(4, '1/1/1'), text(3, '1/1/3'), text(2, '1/1/2'), text(1, '1/1/3')];
+    const { result } = renderHook(() => useChartData(telegrams, ['1/1/1', '1/1/2', '1/1/3']));
+    const events = result.current.buckets.find(b => b.isEvents)!;
+    expect(events.series.map(s => s.address)).toEqual(['1/1/3', '1/1/2', '1/1/1']);
+    expect(events.series[0].data).toEqual([1, null, 1, null]);
+  });
+
+  test('telegrams of GAs that are not selected are left out', () => {
+    const telegrams = [
+      at(1, { target_address: '1/1/1', dpt_main: 9, dpt_sub: 1, unit: '°C', value_numeric: 20 }),
+      at(2, { target_address: '1/1/2', dpt_main: 9, dpt_sub: 1, unit: '°C', value_numeric: 21 }),
+    ];
+    const { result } = renderHook(() => useChartData(telegrams, ['1/1/2']));
+    expect(result.current.buckets[0].series.map(s => s.address)).toEqual(['1/1/2']);
+    expect(result.current.minTime).toBe(result.current.maxTime);
+  });
+
+  test('several GAs sharing instants in one bucket each keep their own columns', () => {
+    const temp = (s: number, ga: string, v: number) => (
+      at(s, { target_address: ga, dpt_main: 9, dpt_sub: 1, unit: '°C', value_numeric: v })
+    );
+    const telegrams = [
+      temp(1, '1/1/1', 10), temp(1, '1/1/2', 20),
+      temp(2, '1/1/2', 21), temp(2, '1/1/2', 99),
+      temp(4, '1/1/1', 12), temp(4, '1/1/2', 22),
+      temp(6, '1/1/3', 30),
+    ];
+    const { result } = renderHook(() => useChartData(telegrams, ['1/1/1', '1/1/2', '1/1/3']));
+    const bucket = result.current.buckets[0];
+    expect(bucket.timestamps).toEqual([1, 2, 4, 6].map(s => Date.parse(at(s, {}).timestamp)));
+    expect(bucket.series.map(s => [s.address, s.data, s.real])).toEqual([
+      ['1/1/1', [10, 10, 12, 12], [true, false, true, false]],
+      ['1/1/2', [20, 21, 22, 22], [true, true, true, false]],
+      ['1/1/3', [null, null, null, 30], [false, false, false, true]],
+    ]);
+  });
+
+  test('an event label follows the datatype chosen for its GA', () => {
+    // A text datatype shows its fixed width of the text, no datatype all of it.
+    const long = 'ABCDEFGHIJKLMNOPQRST';
+    const telegrams = [at(1, { target_address: '1/1/1', value_json: long as unknown as Record<string, unknown>, value_formatted: long })];
+    const labelsWith = (overrides: Record<string, string>) => (
+      renderHook(() => useChartData(telegrams, ['1/1/1'], overrides)).result.current
+        .buckets.find(b => b.isEvents)?.series[0].labels
+    );
+    const plain = labelsWith({});
+    // The same telegrams again, with and then without a datatype: each label is its own.
+    const typed = labelsWith({ '1/1/1': '16.001' });
+    expect(plain).toEqual([long]);
+    expect(typed).toEqual([long.slice(0, 14)]);
+    expect(labelsWith({})).toEqual(plain);
+    expect(labelsWith({ '1/1/1': '16.001' })).toEqual(typed);
+  });
+
+  test('a telegram whose time does not parse is not plotted', () => {
+    const telegrams = [
+      at(1, { target_address: '1/1/1', dpt_main: 9, dpt_sub: 1, unit: '°C', value_numeric: 20 }),
+      { ...at(2, { target_address: '1/1/1', dpt_main: 9, dpt_sub: 1, unit: '°C', value_numeric: 50 }), timestamp: 'garbage' },
+      { ...at(2, { target_address: '1/1/2', dpt_main: 9, dpt_sub: 1, unit: '°C', value_numeric: 60 }), timestamp: 'garbage' },
+      at(3, { target_address: '1/1/1', dpt_main: 9, dpt_sub: 1, unit: '°C', value_numeric: 21 }),
+    ];
+    const { result } = renderHook(() => useChartData(telegrams, ['1/1/1', '1/1/2']));
+    const bucket = result.current.buckets[0];
+    expect(bucket.timestamps).toEqual([1, 3].map(s => Date.parse(at(s, {}).timestamp)));
+    expect(bucket.series.map(s => [s.address, s.data])).toEqual([['1/1/1', [20, 21]]]);
+    expect(result.current.minTime).toBe(bucket.timestamps[0]);
+    expect(result.current.maxTime).toBe(bucket.timestamps[1]);
+  });
+});

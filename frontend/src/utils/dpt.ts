@@ -161,9 +161,90 @@ export function dptDesignation(key: string, label?: string | null): string {
   return DPT_DESIGNATIONS[key] ?? '';
 }
 
+/** Top DPT cell text in the telegram table (`1.001` / `1.x`). */
+export function dptKeyLabel(dptMain: number | null, dptSub: number | null): string | null {
+  if (dptMain == null) return null;
+  if (dptSub == null) return `${dptMain}.x`;
+  return `${dptMain}.${String(dptSub).padStart(3, '0')}`;
+}
+
+/** Bottom DPT cell text — description only, no leading type code. */
+export function dptDescriptionLabel(
+  dptName: string | null,
+  unit: string | null | undefined,
+): string | null {
+  if (!dptName) return unit ? `(${unit})` : null;
+  const cleaned = dptName.trim();
+  // Stored names often look like "1.001 - Switch"; keep only the description row.
+  const withoutCode = cleaned
+    .replace(/^\d+(?:\.\d+)?\s*[-–:]\s*/u, '')
+    .trim();
+  const text = withoutCode || cleaned;
+  if (unit && !text.includes(`(${unit})`)) return `${text} (${unit})`;
+  return text;
+}
+
 /** Unit in parentheses at the end of a designation, e.g. "Temperature (°C)" → "°C". */
 export function dptUnit(key: string, label?: string | null): string {
   const name = dptDesignation(key, label);
   const match = name.match(/\(([^)]+)\)\s*$/);
-  return match ? match[1] : '';
+  return match ? valueUnit(match[1]) : '';
+}
+
+/**
+ * Unit suffix for a decoded value. Empty when there is none.
+ * A charset or width note in the same slot (Latin-1, ASCII, 2-byte) is the
+ * DPT, not a unit, and is left off.
+ */
+export function valueUnit(unit: string | null | undefined): string {
+  const text = (unit ?? '').trim();
+  if (!text || isDptNote(text)) return '';
+  return text;
+}
+
+function isDptNote(text: string): boolean {
+  if (/^(ascii|latin-?1|utf-?8)$/i.test(text)) return true;
+  if (/\bbyte\b/i.test(text)) return true;
+  return false;
+}
+
+/**
+ * Second line of a DPT cell: designation plus unit in parentheses when present
+ * and not already embedded in the designation.
+ */
+export function formatDptSubtitle(opts: {
+  key: string;
+  label?: string | null;
+  unit?: string | null;
+}): string {
+  const designation = dptDesignation(opts.key, opts.label);
+  const unit = (opts.unit ?? '').trim() || dptUnit(opts.key, opts.label);
+  if (!unit) return designation;
+  if (designation.includes(`(${unit})`)) return designation;
+  return designation ? `${designation} (${unit})` : `(${unit})`;
+}
+
+/** Canonical DPT key string ("5.001" / "5"), same padding as filter/TT keys. */
+export function formatDptKey(main?: number | null, sub?: number | null): string {
+  if (main == null) return '';
+  return sub == null ? String(main) : `${main}.${String(sub).padStart(3, '0')}`;
+}
+
+/**
+ * Shared DPT cell prep for TT and filter leaves: key + subtitle (with unit).
+ * Prefer this over assembling key/subtitle ad hoc at call sites.
+ */
+export function formatDptCell(opts: {
+  main?: number | null;
+  sub?: number | null;
+  /** Precomputed key; wins over main/sub when set. */
+  key?: string | null;
+  label?: string | null;
+  unit?: string | null;
+}): { key: string; subtitle: string } {
+  const key = (opts.key && String(opts.key).trim()) || formatDptKey(opts.main, opts.sub);
+  return {
+    key,
+    subtitle: key ? formatDptSubtitle({ key, label: opts.label, unit: opts.unit }) : '',
+  };
 }

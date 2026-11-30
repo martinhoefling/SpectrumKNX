@@ -137,3 +137,19 @@ test('no trades switch when the project has none', async () => {
   await screen.findByText('Home');
   expect(screen.queryByRole('button', { name: 'Trades' })).not.toBeInTheDocument();
 });
+
+test('trades-only project is not treated as empty (#420)', async () => {
+  vi.stubGlobal('fetch', mockFetch({
+    status: 'ok',
+    tree: [],
+    unassigned_devices: [],
+    trades: [
+      { kind: 'trade', id: 'T-1', name: 'Lighting', number: '1', devices: [], trades: [] },
+    ],
+  }));
+  renderOverlay();
+  expect(await screen.findByRole('button', { name: 'Trades' })).toBeInTheDocument();
+  expect(screen.queryByText(/No building structure available/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Trades' }));
+  expect(screen.getByText('Lighting')).toBeInTheDocument();
+});

@@ -1,0 +1,373 @@
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type uPlot from 'uplot';
+import type { ChartBucket } from '../hooks/useChartData';
+import { MixedChart } from './MixedChart';
+import { setRightSideHoverSource } from '../utils/rightSideHoverSync';
+import { clearSeriesHidden } from '../utils/legendVisibility';
+
+interface CapturedProps {
+  options: uPlot.Options;
+  data: uPlot.AlignedData;
+  onCreate: (chart: uPlot) => void;
+}
+
+const { captured } = vi.hoisted(() => ({ captured: [] as CapturedProps[] }));
+
+vi.mock('uplot-react', () => ({
+  default: (props: CapturedProps) => {
+    captured.push(props);
+    return <div data-testid="uplot" />;
+  },
+}));
+
+vi.mock('uplot', () => ({
+  default: {
+    sync: () => ({ key: 'sync-key' }),
+    paths: { stepped: () => null },
+    pxRatio: 1,
+  },
+}));
+
+// Telegrams at 1 s, 2 s and 3 s; the visible range runs on to 10 s.
+const bucket: ChartBucket = {
+  unit: '°C',
+  isBinary: false,
+  isEvents: false,
+  timestamps: [1000, 2000, 3000],
+  series: [{
+    address: '1/1/1',
+    name: 'Temperature',
+    data: [20, 21, 22],
+    real: [true, true, true],
+    dpt: '9.001',
+    views: [
+      { value_numeric: 20, value_formatted: '20', unit: '°C' },
+      { value_numeric: 21, value_formatted: '21', unit: '°C' },
+      { value_numeric: 22, value_formatted: '22', unit: '°C' },
+    ],
+  }],
+};
+
+const renderChart = (props: Partial<React.ComponentProps<typeof MixedChart>> = {}) =>
+  render(<MixedChart bucket={bucket} minTime={1000} maxTime={10_000} stepped={false} showDots={false} {...props} />);
+
+const latest = () => captured.at(-1)!;
+
+/** A chart with the cursor at `seconds` on the time axis (null: not hovering). */
+const chartWithCursorAt = (seconds: number | null) => ({
+  data: latest().data,
+  cursor: { left: seconds === null ? -10 : 100, top: 0 },
+  posToVal: () => seconds,
+  valToPos: () => 0,
+}) as unknown as uPlot;
+
+const moveCursor = (seconds: number | null) => {
+  const [setCursor] = latest().options.hooks!.setCursor!;
+  act(() => { setCursor!(chartWithCursorAt(seconds)); });
+};
+
+/** BusValueText puts the unit in a nested span — match the leaf's stacked text. */
+const legendShows = (text: string) => {
+  expect(screen.getByText((_, el) => {
+    if (!el || el.textContent !== text) return false;
+    return !Array.from(el.children).some(child => child.textContent === text);
+  })).toBeInTheDocument();
+};
+
+describe('MixedChart', () => {
+  beforeEach(() => {
+    captured.length = 0;
+  });
+
+  describe('legend value', () => {
+    it('is the series\' value at the right edge while not hovering', () => {
+      renderChart();
+      moveCursor(null);
+      legendShows('22 °C');
+    });
+
+    it('is the value at the right TimeBrush handle when that edge sits before the newest telegram', () => {
+      // Window ends at 2.5 s → held value from the 2 s telegram (21 °C), not 22.
+      renderChart({ maxTime: 2500 });
+      moveCursor(null);
+      legendShows('21 °C');
+    });
+
+    it('is the value of the telegram before the hovered time, not of the nearest one', () => {
+      renderChart();
+      // 2.9 s is closer to the telegram at 3 s, which has not happened yet there.
+      moveCursor(2.9);
+      legendShows('21 °C');
+    });
+
+    it('is empty before the first telegram', () => {
+      renderChart();
+      moveCursor(0.5);
+      expect(screen.queryByRole('button', { name: /22|21|20/ })).toBeNull();
+      expect(screen.queryByText('–')).toBeNull();
+      // Invisible placeholder keeps the value line; no decoded glyph.
+      expect(screen.queryByText('22')).toBeNull();
+    });
+
+    it('is the right-edge value while the pointer is in a chart\'s current-value band', () => {
+      renderChart({ maxTime: 2500 });
+      setRightSideHoverSource('another-chart', true);
+      try {
+        moveCursor(1.5);
+        legendShows('21 °C');
+      } finally {
+        setRightSideHoverSource('another-chart', false);
+      }
+    });
+  });
+
+  describe('legend', () => {
+    afterEach(() => clearSeriesHidden(['1/1/1']));
+
+    it('names each GA, outside the chart area that pauses on a click', () => {
+      renderChart();
+      expect(screen.getByText('Temperature')).toHaveAttribute('title', 'Temperature (1/1/1)');
+      expect(screen.getByText('Temperature').closest('[data-chart-root]')).toBeNull();
+    });
+
+    it('hides and shows a series with its dot', () => {
+      renderChart();
+      const chart = {
+        root: document.createElement('div'),
+        series: [{}, { show: true }],
+        setSeries: vi.fn(),
+      };
+      act(() => latest().onCreate(chart as unknown as uPlot));
+
+      fireEvent.click(screen.getByRole('button', { name: 'Hide Temperature' }));
+      expect(chart.setSeries).toHaveBeenCalledWith(1, { show: false });
+
+      // uPlot reports the change back; the legend follows it.
+      const [setSeries] = latest().options.hooks!.setSeries!;
+      act(() => setSeries!(chart as unknown as uPlot, 1, { show: false }));
+      expect(screen.getByRole('button', { name: 'Show Temperature' })).toHaveAttribute('aria-pressed', 'false');
+    });
+
+    it('highlights legend GAs for the nearest plot line and stacked overlaps', () => {
+      const twoSeries: ChartBucket = {
+        ...bucket,
+        series: [
+          bucket.series[0],
+          {
+            address: '1/1/2',
+            name: 'Humidity',
+            data: [20.1, 21.1, 22.1],
+            real: [true, true, true],
+            dpt: '9.007',
+            views: [
+              { value_numeric: 20.1, value_formatted: '20.1', unit: '%' },
+              { value_numeric: 21.1, value_formatted: '21.1', unit: '%' },
+              { value_numeric: 22.1, value_formatted: '22.1', unit: '%' },
+            ],
+          },
+        ],
+      };
+      renderChart({ bucket: twoSeries });
+      const seriesOpts = [
+        {},
+        { show: true, width: 2, stroke: () => '#aaa' },
+        { show: true, width: 2, stroke: () => '#bbb' },
+      ];
+      const chart = {
+        root: document.createElement('div'),
+        over: { offsetLeft: 0, offsetTop: 0, offsetWidth: 400 },
+        axes: [ {}, { _splits: [] } ],
+        series: seriesOpts,
+        data: latest().data,
+        cursor: { left: 100, top: 50 },
+        posToVal: () => 2,
+        // Both series land within OVERLAP_PX of the cursor → both legend rows wash.
+        valToPos: (v: number) => (v < 21 ? 48 : 55),
+        setSeries: vi.fn(),
+        redraw: vi.fn(),
+      };
+      act(() => latest().onCreate(chart as unknown as uPlot));
+      fireEvent.mouseEnter(screen.getByText(/Metrics/).closest('div')!.parentElement!);
+
+      const [setCursor] = latest().options.hooks!.setCursor!;
+      act(() => setCursor!(chart as unknown as uPlot));
+
+      const tempRow = screen.getByText('Temperature').parentElement!.parentElement!;
+      const humidRow = screen.getByText('Humidity').parentElement!.parentElement!;
+      expect(tempRow).toHaveAttribute('data-legend-highlight', '1');
+      expect(humidRow).toHaveAttribute('data-legend-highlight', '1');
+      // Plot scrub must not thicken lines — only legend hover / pin does.
+      expect(seriesOpts[1].width).toBe(2);
+      expect(seriesOpts[2].width).toBe(2);
+    });
+
+    it('emphasizes the matching graph line when hovering a GA in the legend', () => {
+      const twoSeries: ChartBucket = {
+        ...bucket,
+        series: [
+          bucket.series[0],
+          {
+            address: '1/1/2',
+            name: 'Humidity',
+            data: [40, 41, 42],
+            real: [true, true, true],
+            dpt: '9.007',
+            views: [
+              { value_numeric: 40, value_formatted: '40', unit: '%' },
+              { value_numeric: 41, value_formatted: '41', unit: '%' },
+              { value_numeric: 42, value_formatted: '42', unit: '%' },
+            ],
+          },
+        ],
+      };
+      renderChart({ bucket: twoSeries });
+      // Real uPlot.setSeries ignores width/stroke; emphasis mutates series + redraw.
+      const seriesOpts = [
+        {},
+        { show: true, width: 2, stroke: () => '#aaa', _paths: {}, _stroke: '#aaa' },
+        { show: true, width: 2, stroke: () => '#bbb', _paths: {}, _stroke: '#bbb' },
+      ];
+      const chart = {
+        root: document.createElement('div'),
+        series: seriesOpts,
+        setSeries: vi.fn(),
+        redraw: vi.fn(),
+      };
+      act(() => latest().onCreate(chart as unknown as uPlot));
+
+      // Card pointer-over gate must be set before legend hover paints emphasis.
+      fireEvent.mouseEnter(screen.getByText(/Metrics/).closest('div')!.parentElement!);
+      // Name → value column → legend row (owns onMouseEnter → series emphasis).
+      const humidityRow = screen.getByText('Humidity').parentElement!.parentElement!;
+      fireEvent.mouseEnter(humidityRow);
+      expect(seriesOpts[2].width).toBe(3);
+      expect(seriesOpts[1].width).toBe(2);
+      expect(chart.redraw).toHaveBeenCalled();
+
+      fireEvent.mouseLeave(humidityRow);
+      expect(seriesOpts[1].width).toBe(2);
+      expect(seriesOpts[2].width).toBe(2);
+    });
+
+    it('pins line emphasis on legend GA click and clears on second click', () => {
+      const twoSeries: ChartBucket = {
+        ...bucket,
+        series: [
+          bucket.series[0],
+          {
+            address: '1/1/2',
+            name: 'Humidity',
+            data: [40, 41, 42],
+            real: [true, true, true],
+            dpt: '9.007',
+            views: [
+              { value_numeric: 40, value_formatted: '40', unit: '%' },
+              { value_numeric: 41, value_formatted: '41', unit: '%' },
+              { value_numeric: 42, value_formatted: '42', unit: '%' },
+            ],
+          },
+        ],
+      };
+      renderChart({ bucket: twoSeries });
+      const seriesOpts = [
+        {},
+        { show: true, width: 2, stroke: () => '#aaa', _paths: {}, _stroke: '#aaa' },
+        { show: true, width: 2, stroke: () => '#bbb', _paths: {}, _stroke: '#bbb' },
+      ];
+      const chart = {
+        root: document.createElement('div'),
+        series: seriesOpts,
+        setSeries: vi.fn(),
+        redraw: vi.fn(),
+      };
+      act(() => latest().onCreate(chart as unknown as uPlot));
+
+      const humidityRow = screen.getByText('Humidity').parentElement!.parentElement!;
+      fireEvent.click(humidityRow);
+      expect(humidityRow).toHaveAttribute('data-legend-selected', '1');
+      expect(seriesOpts[2].width).toBe(3);
+      expect(seriesOpts[1].width).toBe(2);
+
+      // Pin survives leaving the card.
+      fireEvent.mouseLeave(screen.getByText(/Metrics/).closest('div')!.parentElement!);
+      expect(seriesOpts[2].width).toBe(3);
+
+      fireEvent.click(humidityRow);
+      expect(humidityRow).not.toHaveAttribute('data-legend-selected');
+      expect(seriesOpts[2].width).toBe(2);
+    });
+  });
+
+  it('carries the latest value on to the right edge of the range', () => {
+    renderChart();
+    expect(latest().data).toEqual([[1, 2, 3, 10], [20, 21, 22, 22]]);
+  });
+
+  it('keeps the chart when only the time range moves', () => {
+    const view = renderChart();
+    const before = latest().options.hooks;
+    view.rerender(<MixedChart bucket={bucket} minTime={1000} maxTime={11_000} stepped={false} showDots={false} />);
+    expect(latest().options.hooks).toBe(before);
+  });
+
+  it('reserves the current-value band right of the plot', () => {
+    renderChart();
+    expect(latest().options.padding).toEqual([8, 160, 8, 0]);
+  });
+
+  it('y-scale includes the held value from before the visible window', () => {
+    // Telegrams at 1s=100°C and 6s=20°C; window starts at 5s so only 20 is in-view.
+    const prior: ChartBucket = {
+      ...bucket,
+      timestamps: [1000, 6000],
+      series: [{
+        ...bucket.series[0],
+        data: [100, 20],
+        real: [true, true],
+        views: [
+          { value_numeric: 100, value_formatted: '100', unit: '°C' },
+          { value_numeric: 20, value_formatted: '20', unit: '°C' },
+        ],
+      }],
+    };
+    renderChart({ bucket: prior, minTime: 5000, maxTime: 10_000 });
+    const range = latest().options.scales!.y!.range as (u: uPlot, min: number, max: number) => number[];
+    const [lo, hi] = range({} as uPlot, 20, 20);
+    expect(lo).toBeLessThan(20);
+    expect(hi).toBeGreaterThan(100);
+  });
+
+
+  describe('current-value markers', () => {
+    const draw = () => {
+      const ctx = {
+        canvas: { width: 800 },
+        save: vi.fn(), restore: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn(),
+      };
+      const u = {
+        ctx,
+        bbox: { left: 150, top: 8, width: 490, height: 250 },
+        data: latest().data,
+        valToPos: () => 100,
+      } as unknown as uPlot;
+      // currentValueMarkers sits between vlines and emphasize-on-top.
+      const plugins = latest().options.plugins ?? [];
+      plugins[1].hooks.draw![0]!(u);
+      return ctx;
+    };
+
+    it('are drawn in the band while it is on', () => {
+      renderChart({ showCurrentValueBand: true });
+      const ctx = draw();
+      expect(ctx.moveTo).toHaveBeenCalledWith(654, 100);
+      expect(ctx.lineTo).toHaveBeenCalledWith(792, 100);
+      expect(ctx.stroke).toHaveBeenCalledTimes(1);
+    });
+
+    it('are left out while it is off', () => {
+      renderChart();
+      expect(draw().stroke).not.toHaveBeenCalled();
+    });
+  });
+});

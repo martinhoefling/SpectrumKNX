@@ -1,31 +1,61 @@
-import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { X, Clock, RefreshCw, Search, ToggleLeft, ToggleRight, Send, Filter, LineChart } from 'lucide-react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
+import { Clock, RefreshCw, Filter, LineChart } from 'lucide-react';
 import { format, formatDistanceToNowStrict } from 'date-fns';
 import type { Telegram } from '../hooks/useWebSocket';
 import type { FilterOptions } from '../types/filters';
 import { apiUrl } from '../utils/basePath';
-import { formatDpt, readTelegram, sendTelegram } from '../utils/knxSend';
-import type { BusPayload } from '../utils/dptValues';
+import { formatDpt } from '../utils/knxSend';
 import { BusValueText } from './BusValueText';
-import { compareKnxAddress } from '../utils/knxAddress';
-import { WriteControls } from './WriteControls';
 import { SendToGaPopover } from './SendToGaPopover';
-import { secondaryBtn, rowIconBtnStyle } from '../utils/buttonStyles';
-import { answeredReadIds } from '../utils/groupValueEvents';
+import { TtAddrStack } from './TtCellLabels';
+import { rowIconBtnStyle } from '../utils/buttonStyles';
+import { readHasLaterResponse, readOutcomeForTelegram } from '../utils/groupValueEvents';
 import { EventTypeLabel } from './EventTypeLabel';
-import { GaReadPhaseProvider, useGaReadPhaseFor } from './GaReadPhase';
+import { useHeaderActionsSlot } from './HeaderActionsSlot';
+import {
+  GaReadPhaseProvider,
+  useGaReadResponseIndex,
+} from './GaReadPhase';
 
 const LIMITS = [10, 20, 50, 100] as const;
 
-function ReadButtonLabel({ addresses, inactive = false }: { addresses: string[]; inactive?: boolean }) {
-  const phase = useGaReadPhaseFor(addresses);
+/** Identity for a telegram row — stable across live prepends (no index). */
+function telegramRowBaseKey(t: Telegram): string {
+  return [
+    t.timestamp,
+    t.source_address,
+    t.target_address,
+    t.simplified_type ?? t.telegram_type ?? '',
+    t.raw_hex ?? '',
+  ].join('|');
+}
+
+/** Stable keys + stripe flags; duplicates get a #n suffix without shifting others. */
+function telegramRowKeys(telegrams: Telegram[]): { key: string; stripe: boolean }[] {
+  const seen = new Map<string, number>();
+  return telegrams.map(t => {
+    const base = telegramRowBaseKey(t);
+    const n = seen.get(base) ?? 0;
+    seen.set(base, n + 1);
+    const key = n === 0 ? base : `${base}#${n}`;
+    // Stripe from the identity, not position — prepends must not flip every row.
+    let h = 0;
+    for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) | 0;
+    return { key, stripe: (h & 1) === 0 };
+  });
+}
+
+function TelegramTypeLabel({ telegram }: { telegram: Telegram }) {
+  const index = useGaReadResponseIndex();
+  const answered = telegram.simplified_type === 'Read' && readHasLaterResponse(index, telegram);
+  const outcome = readOutcomeForTelegram(index, telegram);
   return (
     <EventTypeLabel
-      kind="Read"
-      showIcon
-      phase={phase}
-      iconDim={inactive ? 'disabled' : undefined}
-      iconSize={13}
+      kind={telegram.simplified_type || telegram.telegram_type || ''}
+      answered={answered}
+      outcome={outcome}
+      style={{ fontWeight: 600, fontSize: '0.72rem', textTransform: 'uppercase' }}
     />
   );
 }
@@ -35,17 +65,16 @@ interface LastSeenOverlayProps {
   /** One or more addresses to show on open. Multiple are merged (e.g. all GAs of a KO). */
   initialAddresses: string[];
   initialMode: 'ga' | 'pa';
-  /** When true, offer GroupValueRead/Write controls (standalone mode with a live bus). */
+  /** When true, offer send-to-GA popovers on PA-mode target cells. */
   writeEnabled?: boolean;
+  sendPanelAddresses?: ReadonlySet<string>;
+  activeSendJobAddresses?: ReadonlySet<string>;
   latestTelegram?: Telegram | null;
-  onClose: () => void;
 
   limit?: number;
   onLimitChange?: (limit: number) => void;
   autoRefresh?: boolean;
   onAutoRefreshChange?: (refresh: boolean) => void;
-  search?: string;
-  onSearchChange?: (search: string) => void;
   onSelectionChange?: (mode: 'ga' | 'pa', addresses: string[]) => void;
   /** Cross-navigation icons on GA/device rows and the SOURCE/TARGET columns
    * (#341): add-to-filter for both kinds, plus visualize for GAs. */
@@ -77,14 +106,13 @@ export const LastSeenOverlay: React.FC<LastSeenOverlayProps> = ({
   initialAddresses,
   initialMode,
   writeEnabled = false,
+  sendPanelAddresses,
+  activeSendJobAddresses,
   latestTelegram,
-  onClose,
   limit: limitProp,
   onLimitChange,
   autoRefresh: autoRefreshProp,
   onAutoRefreshChange,
-  search: searchProp,
-  onSearchChange,
   onSelectionChange,
   onFilterDevice,
   onFilterGAs,
@@ -100,13 +128,6 @@ export const LastSeenOverlay: React.FC<LastSeenOverlayProps> = ({
     setInternalLimit(next);
     onLimitChange?.(next);
   };
-  const [internalSearch, setInternalSearch] = useState('');
-  const search = searchProp !== undefined ? searchProp : internalSearch;
-  const setSearch = (val: string | ((prev: string) => string)) => {
-    const next = typeof val === 'function' ? val(search) : val;
-    setInternalSearch(next);
-    onSearchChange?.(next);
-  };
   const [telegrams, setTelegrams] = useState<Telegram[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [lastFetchedAt, setLastFetchedAt] = useState<Date | null>(null);
@@ -118,10 +139,11 @@ export const LastSeenOverlay: React.FC<LastSeenOverlayProps> = ({
     onAutoRefreshChange?.(next);
   };
 
-  // Sync props to selection state (loop-safe)
+  // Props → local selection only. Never mirror local state back via an effect:
+  // that fought Filter/Focus updates and re-ran on every unstable parent callback.
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setMode(prev => prev !== initialMode ? initialMode : prev);
+    setMode(prev => (prev !== initialMode ? initialMode : prev));
     setSelectedAddresses(prev => {
       if (prev.length !== initialAddresses.length || prev.some((v, i) => v !== initialAddresses[i])) {
         return initialAddresses;
@@ -130,21 +152,21 @@ export const LastSeenOverlay: React.FC<LastSeenOverlayProps> = ({
     });
   }, [initialMode, initialAddresses]);
 
-  // Sync selection state back to parent
-  useEffect(() => {
-    onSelectionChange?.(mode, selectedAddresses);
-  }, [mode, selectedAddresses, onSelectionChange]);
-  const [writeValue, setWriteValue] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
   // Matching telegrams that arrived while frozen and are not shown yet (#374).
   const [pendingCount, setPendingCount] = useState(0);
 
   const addressList = mode === 'ga' ? filterOptions.targets : filterOptions.sources;
   const multi = selectedAddresses.length > 1;
+  // Stable fetch identity — array reference churn must not refetch / replace the table.
+  const selectionKey = `${mode}|${selectedAddresses.join(',')}|${limit}`;
+  const fetchGenRef = useRef(0);
 
   const fetchData = useCallback(async () => {
-    if (selectedAddresses.length === 0) return;
+    if (selectedAddresses.length === 0) {
+      setTelegrams([]);
+      return;
+    }
+    const gen = ++fetchGenRef.current;
     setIsLoading(true);
     try {
       // The backend treats a comma-separated value as an OR filter, so a KO's
@@ -154,19 +176,22 @@ export const LastSeenOverlay: React.FC<LastSeenOverlayProps> = ({
         apiUrl(`/api/telegrams?${param}=${encodeURIComponent(selectedAddresses.join(','))}&limit=${limit}`)
       );
       const json = await res.json();
+      if (gen !== fetchGenRef.current) return; // stale response — selection moved on
       setTelegrams(json.telegrams ?? []);
       setPendingCount(0);
       setLastFetchedAt(new Date());
     } catch {
       // network errors are non-fatal
     } finally {
-      setIsLoading(false);
+      if (gen === fetchGenRef.current) setIsLoading(false);
     }
-  }, [selectedAddresses, mode, limit]);
+  // selectionKey captures mode + addresses + limit
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectionKey]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    fetchData();
+    void fetchData();
   }, [fetchData]);
 
   // Live or frozen (#374). Live shows every matching telegram the moment it
@@ -175,99 +200,59 @@ export const LastSeenOverlay: React.FC<LastSeenOverlayProps> = ({
   // counts what came in; going live again catches up.
   const wasLiveRef = useRef(autoRefresh);
   useEffect(() => {
-    if (autoRefresh && !wasLiveRef.current) fetchData();
+    if (autoRefresh && !wasLiveRef.current) void fetchData();
     wasLiveRef.current = autoRefresh;
   }, [autoRefresh, fetchData]);
 
+  // Match against refs so a new addresses[] identity does not replay the last
+  // telegram or bump lastFetchedAt (that looked like the table "switching").
+  const selectedRef = useRef(selectedAddresses);
+  const modeRef = useRef(mode);
+  const liveRef = useRef(autoRefresh);
+  const limitRef = useRef(limit);
+  /* eslint-disable react-hooks/refs -- latestTelegram effect reads these without replaying on identity churn */
+  selectedRef.current = selectedAddresses;
+  modeRef.current = mode;
+  liveRef.current = autoRefresh;
+  limitRef.current = limit;
+  /* eslint-enable react-hooks/refs */
+
   useEffect(() => {
     if (!latestTelegram) return;
-    const match = mode === 'ga'
-      ? selectedAddresses.includes(latestTelegram.target_address)
-      : selectedAddresses.includes(latestTelegram.source_address);
-    if (match && !autoRefresh) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+    const selected = selectedRef.current;
+    const m = modeRef.current;
+    const match = m === 'ga'
+      ? selected.includes(latestTelegram.target_address)
+      : selected.includes(latestTelegram.source_address);
+    if (!match) return;
+    if (!liveRef.current) {
       setPendingCount(n => n + 1);
       return;
     }
-    if (match) {
-      setTelegrams(prev => {
-        const exists = prev.some(
-          t => {
-            const tTime = new Date(t.timestamp.endsWith('Z') || t.timestamp.includes('+') ? t.timestamp : t.timestamp + 'Z').getTime();
-            const ltTime = new Date(latestTelegram.timestamp.endsWith('Z') || latestTelegram.timestamp.includes('+') ? latestTelegram.timestamp : latestTelegram.timestamp + 'Z').getTime();
-            return Math.abs(tTime - ltTime) < 1000 &&
-                   t.source_address === latestTelegram.source_address &&
-                   t.target_address === latestTelegram.target_address;
-          }
-        );
-        if (exists) return prev;
-        return [latestTelegram, ...prev].slice(0, limit);
+    let added = false;
+    setTelegrams(prev => {
+      const exists = prev.some(t => {
+        const tTime = new Date(t.timestamp.endsWith('Z') || t.timestamp.includes('+') ? t.timestamp : t.timestamp + 'Z').getTime();
+        const ltTime = new Date(latestTelegram.timestamp.endsWith('Z') || latestTelegram.timestamp.includes('+') ? latestTelegram.timestamp : latestTelegram.timestamp + 'Z').getTime();
+        return Math.abs(tTime - ltTime) < 1000
+          && t.source_address === latestTelegram.source_address
+          && t.target_address === latestTelegram.target_address;
       });
-      setLastFetchedAt(new Date());
-    }
-  // autoRefresh is read, not a trigger: toggling it must not replay the last telegram.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [latestTelegram, selectedAddresses, mode, limit]);
-
-  // After sending, the response/echo lands as a telegram shortly after; refresh
-  // to reflect it. While frozen the list stays put — the echo is counted instead.
-  const refreshSoon = useCallback(() => {
-    if (autoRefresh) setTimeout(fetchData, 700);
-  }, [fetchData, autoRefresh]);
-
-  const handleRead = async () => {
-    setBusy(true);
-    setSendError(null);
-    try {
-      await Promise.all(selectedAddresses.map(a => readTelegram(a)));
-      refreshSoon();
-    } catch (err) {
-      setSendError(err instanceof Error ? err.message : 'Read failed');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleWrite = async (payload: BusPayload, dpt: string) => {
-    setBusy(true);
-    setSendError(null);
-    try {
-      await sendTelegram(selectedAddresses[0], payload, dpt || undefined);
-      refreshSoon();
-    } catch (err) {
-      setSendError(err instanceof Error ? err.message : 'Write failed');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleModeChange = (newMode: 'ga' | 'pa') => {
-    setMode(newMode);
-    const list = newMode === 'ga' ? filterOptions.targets : filterOptions.sources;
-    // Addresses are kind-specific, so switching GA/PA resets the selection.
-    if (!selectedAddresses.every(a => list.find(x => x.address === a))) {
-      setSelectedAddresses(list.length > 0 ? [list[0].address ?? ''] : []);
-    }
-    setSearch('');
-  };
+      if (exists) return prev;
+      added = true;
+      return [latestTelegram, ...prev].slice(0, limitRef.current);
+    });
+    if (added) setLastFetchedAt(new Date());
+  }, [latestTelegram]);
 
   // Cross-navigation from a SOURCE/TARGET table cell of the "other" kind
   // (e.g. a device shown as a GA telegram's source): switch mode and select
-  // it, entirely within this pane's own state (#341).
+  // it (#341). Notify the parent from the gesture — not from a sync effect.
   const gotoAddress = (address: string, kind: 'ga' | 'pa') => {
     setMode(kind);
     setSelectedAddresses([address]);
-    setSearch('');
+    onSelectionChange?.(kind, [address]);
   };
-
-  const filteredAddresses = addressList
-    .filter(a => {
-      const q = search.toLowerCase();
-      return (a.address ?? '').toLowerCase().includes(q) || (a.name ?? '').toLowerCase().includes(q);
-    })
-    // Order by numeric address (main/middle/sub) rather than the backend's
-    // string order, so e.g. 1/1/2 sorts before 1/1/10 (#348).
-    .sort((a, b) => compareKnxAddress(a.address ?? '', b.address ?? ''));
 
   const selectedInfo = !multi
     ? addressList.find(a => a.address === selectedAddresses[0])
@@ -283,301 +268,156 @@ export const LastSeenOverlay: React.FC<LastSeenOverlayProps> = ({
     return `+${(diffMs / 3_600_000).toFixed(1)}h`;
   };
 
-  const answeredReads = useMemo(() => answeredReadIds(telegrams), [telegrams]);
+  const rowMeta = useMemo(() => telegramRowKeys(telegrams), [telegrams]);
+  // Tick so "… ago" advances once a second without remounting rows on every bus event.
+  const [, setAgoTick] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => setAgoTick(n => n + 1), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Limit / Live / refresh sit in the shared tt-header actions ear (before Focus),
+  // same chrome as Visualization (quiet toggles + grouped segment + action with icon).
+  // Fall back inline when the slot is absent (tests).
+  const headerActionsEl = useHeaderActionsSlot();
+  const liveTitle = autoRefresh
+    ? 'Live: telegrams appear as they arrive — click to freeze the list'
+    : pendingCount > 0
+      ? `Frozen: ${pendingCount} newer telegram${pendingCount === 1 ? '' : 's'} not shown — click to go live`
+      : 'Frozen — click to go live';
+  const toolbar = (
+    <>
+      <div
+        className="tt-header-action-group"
+        role="group"
+        aria-label="Last seen row limit"
+        title="How many telegrams to show"
+      >
+        {LIMITS.map(l => (
+          <button
+            key={l}
+            type="button"
+            className="tt-header-action tt-header-action-quiet"
+            aria-pressed={limit === l}
+            onClick={() => setLimit(l)}
+          >
+            {l}
+          </button>
+        ))}
+      </div>
+      <button
+        type="button"
+        className="tt-header-action tt-header-action-quiet"
+        aria-pressed={autoRefresh}
+        onClick={() => setAutoRefresh(r => !r)}
+        title={liveTitle}
+      >
+        {!autoRefresh && pendingCount > 0
+          ? `Live · ${pendingCount > 99 ? '99+' : pendingCount}`
+          : 'Live'}
+      </button>
+      <button
+        type="button"
+        className="tt-header-action"
+        onClick={() => void fetchData()}
+        disabled={isLoading}
+        title="Refresh now"
+      >
+        <RefreshCw size={14} strokeWidth={2.25} style={{ animation: isLoading ? 'spin 1s linear infinite' : 'none' }} />
+        Refresh
+      </button>
+      {lastFetchedAt && (
+        <span
+          className="tt-header-text"
+          title="Last refreshed"
+          style={{ color: 'var(--text-dim)', fontWeight: 500, fontSize: '0.75rem', padding: '0 0.15rem' }}
+        >
+          {format(lastFetchedAt, 'HH:mm:ss')}
+        </span>
+      )}
+    </>
+  );
 
   return (
-    <GaReadPhaseProvider rows={telegrams}>
+    <GaReadPhaseProvider rows={telegrams} mode="merge">
     <div style={{ flex: 1, display: 'flex', overflow: 'hidden' }}>
-
-      {/* ── Sidebar ─────────────────────────────────────────────────── */}
-      <div style={{
-        width: 250, flexShrink: 0,
-        borderRight: '1px solid var(--border-color)',
-        display: 'flex', flexDirection: 'column',
-        background: 'var(--bg-inset)',
-      }}>
-        {/* Mode tabs */}
-        <div style={{ display: 'flex', borderBottom: '1px solid var(--border-color)', flexShrink: 0 }}>
-          {(['ga', 'pa'] as const).map(m => (
-            <button key={m} onClick={() => handleModeChange(m)} style={{
-              flex: 1, padding: '0.55rem 0.25rem', border: 'none', cursor: 'pointer',
-              fontSize: '0.73rem', fontWeight: mode === m ? 600 : 400,
-              background: mode === m ? 'rgba(99,102,241,0.12)' : 'transparent',
-              color: mode === m ? 'var(--accent-primary)' : 'var(--text-dim)',
-              borderBottom: `2px solid ${mode === m ? 'var(--accent-primary)' : 'transparent'}`,
-              transition: 'all 0.15s',
-            }}>
-              {m === 'ga' ? 'Group Addresses' : 'Devices'}
-            </button>
-          ))}
-        </div>
-
-        {/* Search */}
-        <div style={{ padding: '0.55rem', borderBottom: '1px solid var(--border-color)', flexShrink: 0 }}>
-          <div style={{
-            display: 'flex', alignItems: 'center', gap: '0.4rem',
-            background: 'var(--bg-tag)', border: '1px solid var(--border-color)',
-            borderRadius: '6px', padding: '0.3rem 0.55rem',
-          }}>
-            <Search size={12} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
-            <input
-              type="text" placeholder="Filter…" value={search}
-              onChange={e => setSearch(e.target.value)}
-              style={{
-                flex: 1, background: 'transparent', border: 'none', outline: 'none',
-                fontSize: '0.8rem', color: 'var(--text-main)',
-              }}
-            />
-            {search && (
-              <button onClick={() => setSearch('')} style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: 0, color: 'var(--text-dim)' }}>
-                <X size={10} />
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Address list */}
-        <div style={{ flex: 1, overflowY: 'auto' }}>
-          {filteredAddresses.length === 0 ? (
-            <div style={{ padding: '1.5rem 1rem', fontSize: '0.8rem', color: 'var(--text-dim)', textAlign: 'center' }}>
-              {addressList.length === 0 ? 'No addresses seen yet.' : 'No matches.'}
-            </div>
-          ) : filteredAddresses.map(addr => {
-            const isSelected = selectedAddresses.includes(addr.address ?? '');
-            return (
-              <div
-                key={addr.address}
-                className="last-seen-addr-row"
-                style={{
-                  display: 'flex', alignItems: 'center', gap: '0.35rem',
-                  background: isSelected ? 'rgba(99,102,241,0.15)' : 'transparent',
-                  borderLeft: `2px solid ${isSelected ? 'var(--accent-primary)' : 'transparent'}`,
-                  transition: 'background 0.1s',
-                }}
-                onMouseEnter={e => { if (!isSelected) (e.currentTarget as HTMLElement).style.background = 'var(--bg-hover)'; }}
-                onMouseLeave={e => { if (!isSelected) (e.currentTarget as HTMLElement).style.background = 'transparent'; }}
-              >
-                <button
-                  onClick={() => setSelectedAddresses([addr.address ?? ''])}
-                  style={{
-                    flex: 1, minWidth: 0, textAlign: 'left', padding: '0.45rem 0.75rem',
-                    border: 'none', background: 'transparent', cursor: 'pointer',
-                  }}
-                >
-                  <div style={{
-                    fontFamily: "'JetBrains Mono', monospace", fontSize: '0.75rem',
-                    color: isSelected ? 'var(--accent-primary)' : 'var(--text-main)',
-                  }}>
-                    {addr.address}
-                  </div>
-                  {addr.name && (
-                    <div style={{
-                      fontSize: '0.65rem', color: 'var(--text-dim)', marginTop: '0.1rem',
-                      overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                    }}>
-                      {addr.name}
-                    </div>
-                  )}
-                </button>
-                {addr.address && (
-                  <div style={{ paddingRight: '0.5rem', flexShrink: 0, display: 'flex', alignItems: 'center' }}>
-                    {writeEnabled && mode === 'ga' && (
-                      <SendToGaPopover
-                        address={addr.address}
-                        name={addr.name}
-                        dptMain={addr.main}
-                        dptSub={addr.sub}
-                        buttonClassName="quick-send-btn"
-                        buttonStyle={rowIconBtnStyle}
-                        onGotoTelegram={onGotoTelegram}
-                        latestTelegram={latestTelegram}
-                      />
-                    )}
-                    {mode === 'ga' && onVisualizeGAs && (
-                      <button
-                        style={rowIconBtnStyle}
-                        title="Visualize this group address"
-                        onClick={() => onVisualizeGAs([addr.address!])}
-                        onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
-                        onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
-                      >
-                        <LineChart size={11} />
-                      </button>
-                    )}
-                    {mode === 'ga' && onFilterGAs && (
-                      <button
-                        style={rowIconBtnStyle}
-                        title="Filter by this group address"
-                        onClick={() => onFilterGAs([addr.address!])}
-                        onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
-                        onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
-                      >
-                        <Filter size={11} />
-                      </button>
-                    )}
-                    {mode === 'pa' && onFilterDevice && (
-                      <button
-                        style={rowIconBtnStyle}
-                        title="Filter by this device"
-                        onClick={() => onFilterDevice(addr.address!)}
-                        onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
-                        onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
-                      >
-                        <Filter size={11} />
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </div>
 
       {/* ── Main content ─────────────────────────────────────────────── */}
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
 
-        {/* Header */}
+        {headerActionsEl && createPortal(toolbar, headerActionsEl)}
+
+        {/* Title / selection — same --bg-tag surface as the active tab ear / viz sheet.
+            Toolbar lives in tt-header when the slot is mounted. */}
         <div style={{
           padding: '0.65rem 1rem', borderBottom: '1px solid var(--border-color)',
           display: 'flex', alignItems: 'center', justifyContent: 'space-between',
           flexShrink: 0, gap: '1rem',
+          background: 'var(--bg-tag)',
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', minWidth: 0 }}>
             <Clock size={15} style={{ color: 'var(--accent-primary)', flexShrink: 0 }} />
-            <div style={{ minWidth: 0 }}>
+            <div style={{ minWidth: 0, flex: 1 }}>
               <div style={{ fontWeight: 600, fontSize: '0.875rem' }}>Last Seen Values</div>
-              {multi ? (
-                <div style={{ fontSize: '0.73rem', color: 'var(--text-dim)', marginTop: '0.1rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  <span style={{ fontFamily: "'JetBrains Mono', monospace" }}>{selectedAddresses.join(', ')}</span>
-                  {' '}— {selectedAddresses.length} {mode === 'ga' ? 'group addresses' : 'devices'}
-                </div>
-              ) : selectedInfo && (
-                <div style={{ fontSize: '0.73rem', color: 'var(--text-dim)', marginTop: '0.1rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  <span style={{ fontFamily: "'JetBrains Mono', monospace" }}>{selectedInfo.address}</span>
-                  {selectedInfo.name && <> — {selectedInfo.name}</>}
+              {selectedAddresses.length > 0 && (
+                <div style={{
+                  display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.25rem 0.5rem',
+                  marginTop: '0.15rem', minWidth: 0,
+                }}>
+                  {selectedAddresses.map(addr => {
+                    const info = addressList.find(a => a.address === addr);
+                    const showSend = writeEnabled && mode === 'ga';
+                    return (
+                      <span
+                        key={addr}
+                        data-ga-row={showSend ? '' : undefined}
+                        style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}
+                      >
+                        <TtAddrStack
+                          role={mode === 'ga' ? 'target' : 'source'}
+                          address={addr}
+                          name={!multi ? info?.name : undefined}
+                          showName={!multi && !!info?.name}
+                          style={{ width: 'auto', maxWidth: '100%' }}
+                          afterAddress={showSend ? (
+                            <span onClick={e => e.stopPropagation()}>
+                              <SendToGaPopover
+                                address={addr}
+                                name={info?.name}
+                                dptMain={info?.main}
+                                dptSub={info?.sub}
+                                panelMatched={!!sendPanelAddresses?.has(addr)}
+                                jobActive={!!activeSendJobAddresses?.has(addr)}
+                                onGotoTelegram={onGotoTelegram}
+                                latestTelegram={latestTelegram}
+                              />
+                            </span>
+                          ) : undefined}
+                        />
+                      </span>
+                    );
+                  })}
+                  {multi && (
+                    <span style={{ fontSize: '0.73rem', color: 'var(--text-dim)', whiteSpace: 'nowrap' }}>
+                      — {selectedAddresses.length} {mode === 'ga' ? 'group addresses' : 'devices'}
+                    </span>
+                  )}
                 </div>
               )}
             </div>
           </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexShrink: 0 }}>
-            {/* Limit selector */}
-            <div style={{ display: 'flex', gap: '0.2rem' }}>
-              {LIMITS.map(l => (
-                <button key={l} onClick={() => setLimit(l)} style={{
-                  padding: '0.2rem 0.45rem', fontSize: '0.72rem', borderRadius: 4, cursor: 'pointer',
-                  border: `1px solid ${limit === l ? 'var(--accent-primary)' : 'var(--border-color)'}`,
-                  background: limit === l ? 'rgba(99,102,241,0.15)' : 'var(--bg-subtle)',
-                  color: limit === l ? 'var(--accent-primary)' : 'var(--text-dim)',
-                }}>
-                  {l}
-                </button>
-              ))}
+          {!headerActionsEl && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexShrink: 0 }}>
+              {toolbar}
             </div>
-
-            {/* Live / frozen toggle */}
-            <button
-              onClick={() => setAutoRefresh(r => !r)}
-              title={autoRefresh
-                ? 'Live: telegrams appear as they arrive — click to freeze the list'
-                : pendingCount > 0
-                  ? `Frozen: ${pendingCount} newer telegram${pendingCount === 1 ? '' : 's'} not shown — click to go live`
-                  : 'Frozen — click to go live'}
-              style={{
-                display: 'flex', alignItems: 'center', gap: '0.25rem',
-                padding: '0.2rem 0.45rem', borderRadius: 4, cursor: 'pointer', fontSize: '0.72rem',
-                border: `1px solid ${autoRefresh ? 'var(--accent-primary)' : 'var(--border-color)'}`,
-                background: autoRefresh ? 'rgba(99,102,241,0.15)' : 'var(--bg-subtle)',
-                color: autoRefresh ? 'var(--accent-primary)' : 'var(--text-dim)',
-              }}
-            >
-              {autoRefresh ? <ToggleRight size={13} /> : <ToggleLeft size={13} />}
-              Live
-              {!autoRefresh && pendingCount > 0 && (
-                <span style={{
-                  marginLeft: '0.15rem', padding: '0 0.3rem', borderRadius: 999, fontSize: '0.65rem', fontWeight: 700,
-                  background: 'var(--accent-primary)', color: 'white',
-                }}>
-                  {pendingCount > 99 ? '99+' : pendingCount} new
-                </span>
-              )}
-            </button>
-
-            {/* Read from bus (GroupValueRead) */}
-            {writeEnabled && mode === 'ga' && selectedAddresses.length > 0 && (
-              <button
-                onClick={handleRead} disabled={busy}
-                title="Send a GroupValueRead; the response updates the last value"
-                style={{
-                  display: 'flex', alignItems: 'center', gap: '0.25rem',
-                  padding: '0.2rem 0.5rem', borderRadius: 4, cursor: busy ? 'wait' : 'pointer', fontSize: '0.72rem',
-                  border: '1px solid var(--accent-primary)', background: 'var(--bg-subtle)', color: 'var(--accent-primary)',
-                }}
-              >
-                <ReadButtonLabel addresses={selectedAddresses} />
-              </button>
-            )}
-
-            {/* Manual refresh */}
-            <button
-              onClick={fetchData} disabled={isLoading} title="Refresh now"
-              style={{ background: 'transparent', border: 'none', cursor: isLoading ? 'wait' : 'pointer', color: 'var(--text-dim)', padding: '0.2rem', display: 'flex' }}
-            >
-              <RefreshCw size={15} style={{ animation: isLoading ? 'spin 1s linear infinite' : 'none', color: isLoading ? 'var(--accent-primary)' : undefined }} />
-            </button>
-
-            {lastFetchedAt && (
-              <span style={{ fontSize: '0.7rem', color: 'var(--text-dim)' }}>
-                {format(lastFetchedAt, 'HH:mm:ss')}
-              </span>
-            )}
-
-            <button onClick={onClose} className="icon-button" title="Close" style={{ padding: '0.2rem' }}>
-              <X size={16} />
-            </button>
-          </div>
+          )}
         </div>
-
-        {/* Write to bus (GroupValueWrite) — single group address only */}
-        {writeEnabled && mode === 'ga' && !multi && selectedAddresses.length === 1 && (
-          <div style={{
-            display: 'flex', alignItems: 'center', gap: '0.5rem', flexShrink: 0,
-            padding: '0.5rem 0.85rem', borderBottom: '1px solid var(--border-color)', background: 'var(--bg-subtle)',
-          }}>
-            <span style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.75rem', fontWeight: 600, color: 'var(--accent-primary)' }}>
-              <Send size={14} /> Write
-            </span>
-            <WriteControls
-              dptMain={selectedInfo?.main}
-              dptKey={formatDpt(selectedInfo?.main, selectedInfo?.sub)}
-              address={selectedAddresses[0]}
-              value={writeValue}
-              onValueChange={v => { setWriteValue(v); setSendError(null); }}
-              onWrite={payload => void handleWrite(payload, formatDpt(selectedInfo?.main, selectedInfo?.sub))}
-              onError={setSendError}
-              disabled={busy}
-            />
-            <button
-              onClick={() => void handleRead()}
-              disabled={busy}
-              style={secondaryBtn(busy)}
-              title="Send a GroupValueRead; the response updates the last value"
-            >
-              <ReadButtonLabel addresses={selectedAddresses} inactive={busy} />
-            </button>
-            <span style={{ fontSize: '0.72rem', color: 'var(--text-dim)', fontFamily: "'JetBrains Mono', monospace" }}>
-              DPT {formatDpt(selectedInfo?.main, selectedInfo?.sub) || '—'}
-            </span>
-            {sendError && <span style={{ fontSize: '0.72rem', color: 'var(--error)' }}>{sendError}</span>}
-          </div>
-        )}
 
         {/* Table */}
         <div style={{ flex: 1, overflowY: 'auto' }}>
           {selectedAddresses.length === 0 ? (
             <div style={{ padding: '4rem', textAlign: 'center', color: 'var(--text-dim)', fontSize: '0.875rem' }}>
-              Select one or more addresses on the left sidebar to view their last seen values.
+              No addresses selected.
             </div>
           ) : !isLoading && telegrams.length === 0 ? (
             <div style={{ padding: '4rem', textAlign: 'center', color: 'var(--text-dim)', fontSize: '0.875rem' }}>
@@ -604,10 +444,10 @@ export const LastSeenOverlay: React.FC<LastSeenOverlayProps> = ({
               <tbody>
                 {telegrams.map((t, idx) => (
                   <tr
-                    key={`${t.timestamp}-${idx}`}
+                    key={rowMeta[idx]?.key ?? `${t.timestamp}-${idx}`}
                     style={{
                       borderBottom: '1px solid var(--border-subtle)',
-                      background: idx % 2 === 0 ? 'var(--bg-subtle)' : 'transparent',
+                      background: rowMeta[idx]?.stripe ? 'var(--bg-subtle)' : 'transparent',
                     }}
                   >
                     <td style={tdStyle}>
@@ -626,11 +466,23 @@ export const LastSeenOverlay: React.FC<LastSeenOverlayProps> = ({
                         {mode === 'ga' ? t.target_address : t.source_address}
                       </td>
                     )}
-                    <td style={tdStyle}>
+                    <td style={tdStyle} {...(mode === 'pa' ? { 'data-ga-row': '' } : {})}>
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem' }}>
                         <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '0.78rem', color: 'var(--text-dim)' }}>
                           {mode === 'ga' ? t.source_address : t.target_address}
                         </span>
+                        {mode === 'pa' && writeEnabled && (
+                          <SendToGaPopover
+                            address={t.target_address}
+                            name={t.target_name}
+                            dptMain={t.dpt_main}
+                            dptSub={t.dpt_sub}
+                            panelMatched={!!sendPanelAddresses?.has(t.target_address)}
+                            jobActive={!!activeSendJobAddresses?.has(t.target_address)}
+                            onGotoTelegram={onGotoTelegram}
+                            latestTelegram={latestTelegram}
+                          />
+                        )}
                         {/* Cross-navigation icons on the "other kind" address of
                             this telegram (#341): a device shown while viewing a
                             GA's history, or a GA shown while viewing a device's. */}
@@ -659,17 +511,6 @@ export const LastSeenOverlay: React.FC<LastSeenOverlayProps> = ({
                           </>
                         ) : (
                           <>
-                            {writeEnabled && (
-                              <SendToGaPopover
-                                address={t.target_address}
-                                name={t.target_name}
-                                dptMain={t.dpt_main}
-                                dptSub={t.dpt_sub}
-                                buttonStyle={rowIconBtnStyle}
-                                onGotoTelegram={onGotoTelegram}
-                                latestTelegram={latestTelegram}
-                              />
-                            )}
                             {onVisualizeGAs && (
                               <button
                                 style={rowIconBtnStyle}
@@ -709,11 +550,7 @@ export const LastSeenOverlay: React.FC<LastSeenOverlayProps> = ({
                       {(mode === 'ga' ? t.source_name : t.target_name) || '—'}
                     </td>
                     <td style={tdStyle}>
-                      <EventTypeLabel
-                        kind={t.simplified_type || t.telegram_type || ''}
-                        answered={t.simplified_type === 'Read' && answeredReads.has(`${t.timestamp}|${t.target_address}`)}
-                        style={{ fontWeight: 600, fontSize: '0.72rem', textTransform: 'uppercase' }}
-                      />
+                      <TelegramTypeLabel telegram={t} />
                     </td>
                     <td style={tdStyle}>
                       <BusValueText

@@ -44,7 +44,7 @@ test('fetches last values for its addresses and leaves never-seen GAs blank', as
 
   render(<GaValuesTable entries={ENTRIES} depth={0} latestTelegram={null} onFilterGAs={() => {}} onLastSeen={() => {}} onVisualizeGAs={() => {}} />);
 
-  await waitFor(() => expect(screen.getByText('On')).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByText('on')).toBeInTheDocument());
   const seenRow = screen.getByText('Kitchen Light').closest('tr')!;
   const seenCells = within(seenRow).getAllByRole('cell');
   // Shared TelegramWhenJump format (seconds, no fractional) + event type.
@@ -67,13 +67,13 @@ test('updates a value live from the websocket feed and ignores unrelated GAs', a
   const { rerender } = render(
     <GaValuesTable entries={ENTRIES} depth={0} latestTelegram={null} onFilterGAs={() => {}} onLastSeen={() => {}} onVisualizeGAs={() => {}} />
   );
-  await waitFor(() => expect(screen.getByText('On')).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByText('on')).toBeInTheDocument());
   expect(within(screen.getByText('Kitchen Status').closest('tr')!).getAllByRole('cell')[4]).toHaveTextContent('');
 
   rerender(
     <GaValuesTable entries={ENTRIES} depth={0} latestTelegram={telegram('1/2/10', 'Off')} onFilterGAs={() => {}} onLastSeen={() => {}} onVisualizeGAs={() => {}} />
   );
-  await waitFor(() => expect(screen.getByText('Off')).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByText('off')).toBeInTheDocument());
 
   rerender(
     <GaValuesTable entries={ENTRIES} depth={0} latestTelegram={telegram('9/9/9', 'Ignored')} onFilterGAs={() => {}} onLastSeen={() => {}} onVisualizeGAs={() => {}} />
@@ -113,10 +113,15 @@ test('highlights the sending group address', async () => {
 
   expect(screen.getByLabelText('sending')).toBeInTheDocument();
   const sendingRow = screen.getByTitle('Sending group address');
-  expect(within(sendingRow).getByText('1/2/3')).toBeInTheDocument();
+  const addr = within(sendingRow).getByText('1/2/3');
+  expect(addr).toBeInTheDocument();
+  expect(addr).toHaveClass('tt-addr', 'tt-addr-target');
+  expect(addr.style.boxShadow).toBe('0 0 0 1px color-mix(in srgb, var(--warning-text) 70%, transparent)');
+  expect(addr.style.padding).toBe('');
+  expect(addr.style.border).toBe('');
 });
 
-test('highlights the hovered row and restores the sending tint on leave', async () => {
+test('highlights the hovered row and clears it on leave', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ telegrams: [] }) } as Response)));
 
   render(<GaValuesTable entries={ENTRIES} depth={0} latestTelegram={null} onFilterGAs={() => {}} onLastSeen={() => {}} onVisualizeGAs={() => {}} />);
@@ -126,7 +131,7 @@ test('highlights the hovered row and restores the sending tint on leave', async 
   fireEvent.mouseEnter(sendingRow);
   expect(sendingRow.style.background).toBe('var(--bg-hover)');
   fireEvent.mouseLeave(sendingRow);
-  expect(sendingRow.style.background).toBe('rgba(99, 102, 241, 0.08)');
+  expect(sendingRow.style.background).toBe(cssValue('background', 'transparent'));
 
   const otherRow = screen.getByText('Kitchen Status').closest('tr')!;
   fireEvent.mouseEnter(otherRow);

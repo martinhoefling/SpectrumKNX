@@ -1,5 +1,10 @@
-import { useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import { formatBusValueForDpt, type BusValueView } from '../utils/dptValues';
+import { useMemo, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import {
+  buildValueDisplayModes,
+  nextValueDisplayMode,
+  type BusValueView,
+  type ValueDisplayMode,
+} from '../utils/dptValues';
 import { isTextDptMain, parseDptMain } from '../utils/knxSend';
 import { TT } from '../utils/telegramCellStyles';
 
@@ -9,65 +14,230 @@ interface Props {
   dpt?: string | null;
   /** Style while showing the decoded value (default). */
   style?: CSSProperties;
-  /** Style while showing raw_hex (e.g. TelegramTable raw-badge copy). */
+  /** Style while showing raw/hex/bin (e.g. TelegramTable raw-badge copy). */
   rawStyle?: CSSProperties;
   className?: string;
-  /** Extra class while showing raw_hex (e.g. raw-badge). */
+  /** Extra class while showing non-decoded modes (e.g. raw-badge). */
   rawClassName?: string;
   /** Wrap the value text (default: strong). */
   as?: 'strong' | 'span';
-  /** Start in raw_hex mode when hex is available (TelegramTable DATA under VALUE). */
+  /** Start in hex mode when hex is available (TelegramTable DATA under VALUE). */
   defaultShowHex?: boolean;
   /**
    * When false, the toggle stays mouse-only (no Tab / focus ring). Use in the
    * telegram-table scroll body where field focus is not allowed.
    */
   allowFocus?: boolean;
-  /** Incoming/Outgoing color + one-shot pulse. The node stays mounted in that color. */
+  /** Persistent Incoming/Outgoing color without animation (last-value resting state). */
+  dir?: 'Incoming' | 'Outgoing' | null;
+  /** Incoming/Outgoing color + one-shot pulse. Clear after the animation ends. */
   pulse?: 'Incoming' | 'Outgoing' | null;
-  /** New key restarts the pulse animation without resetting decoded/hex state. */
+  /** New key restarts the pulse animation without resetting format state. */
   pulseKey?: string | number | null;
+  /**
+   * Controlled display mode (exclusive facet pairs). When set with `onCycle`,
+   * clicks call `onCycle` instead of the internal decoded→decimal→hex→bin walk.
+   */
+  mode?: ValueDisplayMode;
+  /** Parent-driven cycle (exclusive facet pair). */
+  onCycle?: () => void;
+  /** Hover title override (e.g. next exclusive facet). */
+  cycleTitle?: string;
+  /**
+   * When `mode` is `none`, reserve the width of this mode (invisible) so the
+   * empty hit target matches what a click would reveal.
+   */
+  cyclePreviewMode?: ValueDisplayMode;
+  /**
+   * When false, omit the decoded facet (no DPT / payload does not fit).
+   * Hex stays available; bin only for ≤4-bit DPTs.
+   */
+  allowDecoded?: boolean;
+}
+
+const MODE_TITLE: Record<ValueDisplayMode, string> = {
+  decoded: 'Show decoded value',
+  decimal: 'Show decimal',
+  hex: 'Show hex',
+  bin: 'Show binary',
+  none: 'Hide',
+};
+
+/** Plain `0x`, then one span per byte. Even bytes carry the zebra stripe. */
+function HexBytes({ label }: { label: string }) {
+  const match = /^(0x)([0-9a-fA-F]*)$/i.exec(label.trim());
+  if (!match) return <>{label}</>;
+  const digits = match[2];
+  const bytes: string[] = [];
+  for (let i = 0; i < digits.length; i += 2) bytes.push(digits.slice(i, i + 2));
+  return (
+    <>
+      {match[1]}
+      {bytes.map((byte, i) => (
+        <span key={i} className={i % 2 === 1 ? 'tt-hex-byte' : 'tt-hex-byte tt-hex-byte-alt'}>{byte}</span>
+      ))}
+    </>
+  );
 }
 
 /**
- * Decoded bus value (lowercase discrete words when DPT known). Click toggles
- * to raw_hex when available, then back. Both states are stacked in one box so
- * surrounding layout does not shift. Defaults match TelegramTable VALUE
- * (`.tt-value` / `.tt-value-unit` / `.raw-badge`).
+ * Reusable bus-value display: click cycles decoded → decimal (if different) →
+ * hex → binary (≤4-bit DPT). All modes stay stacked so layout does not shift.
  */
 export function BusValueText({
   value, dpt, style, rawStyle, className, rawClassName, as = 'strong',
   defaultShowHex = false,
   allowFocus = true,
+  dir = null,
   pulse = null,
   pulseKey = null,
+  mode: modeProp,
+  onCycle,
+  cycleTitle,
+  cyclePreviewMode,
+  allowDecoded = true,
 }: Props) {
-  const [showHex, setShowHex] = useState(defaultShowHex);
-  const hex = (value.raw_hex ?? '').trim();
-  const canToggle = hex !== '';
-  const showingHex = showHex && canToggle;
-  const decoded = formatBusValueForDpt(value, dpt);
+  const modes = useMemo(
+    () => buildValueDisplayModes(value, dpt, { allowDecoded }),
+    [value, dpt, allowDecoded],
+  );
+  /** `mode` alone locks the facet for read-only display; with `onCycle` it is interactive. */
+  const modeLocked = modeProp != null;
+  const [uncontrolledMode, setUncontrolledMode] = useState<ValueDisplayMode>(() => (
+    defaultShowHex ? 'hex' : 'decoded'
+  ));
+  const mode = modeLocked ? modeProp! : uncontrolledMode;
+
+  const Tag = as;
+  const pulseProps = {
+    ...(dir ? { 'data-bus-dir': dir } : {}),
+    ...(pulse ? { 'data-bus-pulse': pulse } : {}),
+  };
+  const decodedClass = className ?? TT.value;
+  const rawClass = rawClassName ?? TT.rawBadge;
+
+  // Blank facet: invisible preview of the next click so width/hover match.
+  if (modeLocked && mode === 'none' && onCycle) {
+    const preview = cyclePreviewMode && cyclePreviewMode !== 'none'
+      ? modes.find(m => m.mode === cyclePreviewMode)
+      : undefined;
+    const previewBody = preview
+      ? (preview.mode === 'decoded' && preview.unit ? (
+        <>
+          {preview.label}
+          <span className={TT.valueUnit}>{` ${preview.unit}`}</span>
+        </>
+      ) : preview.mode === 'hex' ? <HexBytes label={preview.label} /> : preview.label)
+      : '\u00a0';
+    const previewClass = preview?.mode === 'decoded' ? decodedClass : rawClass;
+    return (
+      <Tag
+        key={pulseKey ?? undefined}
+        {...pulseProps}
+        className={`${TT.valueToggle} ${TT.facetToggleEmpty}`}
+        role="button"
+        tabIndex={allowFocus ? 0 : -1}
+        title={cycleTitle ?? MODE_TITLE.none}
+        aria-label="Hidden"
+        onMouseDown={(e: MouseEvent) => {
+          if (!allowFocus) e.preventDefault();
+        }}
+        onClick={(e: MouseEvent) => {
+          e.stopPropagation();
+          onCycle();
+        }}
+        onKeyDown={(e: KeyboardEvent) => {
+          if (!allowFocus) return;
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+            onCycle();
+          }
+        }}
+        style={{ cursor: 'pointer', width: 'max-content', maxWidth: '100%', ...style }}
+      >
+        <span
+          aria-hidden
+          className={preview ? previewClass : undefined}
+          style={{ visibility: 'hidden', ...(preview?.mode === 'decoded' ? style : rawStyle) }}
+        >
+          {previewBody}
+        </span>
+      </Tag>
+    );
+  }
+
+  const active = modes.find(m => m.mode === mode)
+    ?? (defaultShowHex ? modes.find(m => m.mode === 'hex') : undefined)
+    ?? modes[0];
+  const canCycle = modes.length > 1 && (!modeLocked || onCycle != null);
   const textDpt = isTextDptMain(dpt ? parseDptMain(dpt) : null);
   const textStyle: CSSProperties | undefined = textDpt
     ? { fontFamily: "'JetBrains Mono', monospace", whiteSpace: 'pre', ...style }
     : style;
 
-  const Tag = as;
-  const pulseProps = pulse ? { 'data-bus-pulse': pulse } : {};
-  const decodedClass = className ?? TT.value;
-  const hexClass = rawClassName ?? TT.rawBadge;
-  const decodedLabel = `${decoded.text}${decoded.unit ? ` ${decoded.unit}` : ''}`;
-  const decodedBody: ReactNode = (
-    <>
-      {decoded.text}
-      {decoded.unit ? <span className={TT.valueUnit}>{` ${decoded.unit}`}</span> : null}
-    </>
-  );
+  const cycle = () => {
+    if (!canCycle) return;
+    if (onCycle) {
+      onCycle();
+      return;
+    }
+    if (modeLocked) return;
+    setUncontrolledMode(prev => nextValueDisplayMode(modes, prev));
+  };
 
-  if (!canToggle) {
+  const nextTitle = (() => {
+    if (cycleTitle) return cycleTitle;
+    if (!canCycle || !active || modeLocked) return undefined;
+    const next = nextValueDisplayMode(modes, active.mode);
+    return MODE_TITLE[next];
+  })();
+
+  const renderOption = (opt: typeof modes[number], visible: boolean): ReactNode => {
+    const isDecoded = opt.mode === 'decoded';
+    const body = isDecoded && opt.unit ? (
+      <>
+        {opt.label}
+        <span className={TT.valueUnit}>{` ${opt.unit}`}</span>
+      </>
+    ) : opt.mode === 'hex' ? <HexBytes label={opt.label} /> : opt.label;
+
     return (
-      <Tag key={pulseKey ?? undefined} className={decodedClass} style={textStyle} {...pulseProps}>
-        {decodedBody}
+      <span
+        key={opt.mode}
+        className={isDecoded ? decodedClass : rawClass}
+        style={{
+          visibility: visible ? 'visible' : 'hidden',
+          ...(isDecoded ? textStyle : rawStyle),
+        }}
+        aria-hidden={!visible}
+      >
+        {body}
+      </span>
+    );
+  };
+
+  // Display-only (no cycle) or single mode: still honour a locked `mode` facet
+  // (y-scale / y-guide share MetricYFacetLabel with the legend).
+  if (!canCycle || !active) {
+    const opt = active ?? modes[0] ?? { mode: 'decoded' as const, label: '', unit: undefined };
+    const isDecoded = opt.mode === 'decoded';
+    const body = opt.mode === 'hex'
+      ? <HexBytes label={opt.label} />
+      : isDecoded && opt.unit ? (
+        <>
+          {opt.label}
+          <span className={TT.valueUnit}>{` ${opt.unit}`}</span>
+        </>
+      ) : opt.label;
+    return (
+      <Tag
+        key={pulseKey ?? undefined}
+        className={isDecoded ? decodedClass : rawClass}
+        style={isDecoded ? textStyle : rawStyle}
+        {...pulseProps}
+      >
+        {body}
       </Tag>
     );
   }
@@ -76,42 +246,34 @@ export function BusValueText({
     <Tag
       key={pulseKey ?? undefined}
       {...pulseProps}
-      className={TT.valueToggle}
+      className={`${TT.valueToggle} ${TT.facetToggle}`}
       role="button"
       tabIndex={allowFocus ? 0 : -1}
-      title={showingHex ? 'Show decoded value' : 'Show raw hex'}
-      aria-label={showingHex ? hex : decodedLabel}
+      title={nextTitle}
+      aria-label={active.unit ? `${active.label} ${active.unit}` : active.label}
       onMouseDown={(e: MouseEvent) => {
         if (!allowFocus) e.preventDefault();
       }}
       onClick={(e: MouseEvent) => {
         e.stopPropagation();
-        setShowHex(v => !v);
+        cycle();
       }}
       onKeyDown={(e: KeyboardEvent) => {
         if (!allowFocus) return;
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           e.stopPropagation();
-          setShowHex(v => !v);
+          cycle();
         }
       }}
-      style={{ cursor: 'pointer' }}
+      // Keep `tt-value-toggle` grid stack; wash hugs the stacked text width.
+      style={{ cursor: 'pointer', width: 'max-content', maxWidth: '100%' }}
     >
-      <span
-        className={decodedClass}
-        style={{ visibility: showingHex ? 'hidden' : 'visible', ...textStyle }}
-        aria-hidden={showingHex}
-      >
-        {decodedBody}
-      </span>
-      <span
-        className={hexClass}
-        style={{ visibility: showingHex ? 'visible' : 'hidden', ...rawStyle }}
-        aria-hidden={!showingHex}
-      >
-        {hex}
-      </span>
+      {/* Stack every format (decoded+unit, decimal, hex, bin) so width stays stable. */}
+      {modes.map(opt => renderOption(opt, opt.mode === active.mode))}
     </Tag>
   );
 }
+
+// eslint-disable-next-line react-refresh/only-export-components -- facet titles shared with the chart legend
+export { MODE_TITLE as BUS_VALUE_MODE_TITLE };

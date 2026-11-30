@@ -6,6 +6,8 @@ import { SendToGaPopover } from './SendToGaPopover';
 import { BusValueText } from './BusValueText';
 import { TelegramWhenJump, telegramEventType } from './TelegramWhenJump';
 import { formatDpt } from '../utils/knxSend';
+import { SENDING_GA_FRAME } from '../utils/sendingGaHighlight';
+import { ttAddrClass } from '../utils/telegramCellStyles';
 import type { Telegram } from '../hooks/useWebSocket';
 
 // Sortable table of group addresses with their last seen values (#269).
@@ -30,6 +32,8 @@ interface GaValuesTableProps {
   latestTelegram?: Telegram | null;
   /** Show the per-row "send to this GA" action when the bus is writable. */
   writeEnabled?: boolean;
+  sendPanelAddresses?: ReadonlySet<string>;
+  activeSendJobAddresses?: ReadonlySet<string>;
   onFilterGAs: (addresses: string[]) => void;
   onLastSeen: (address: string | string[], mode: 'ga' | 'pa') => void;
   /** Open the visualization panel plotting this GA (#307). */
@@ -100,7 +104,8 @@ const HeaderCell: React.FC<{
 };
 
 export const GaValuesTable: React.FC<GaValuesTableProps> = ({
-  entries, depth, latestTelegram, writeEnabled, onFilterGAs, onLastSeen, onVisualizeGAs, onGotoTelegram,
+  entries, depth, latestTelegram, writeEnabled, sendPanelAddresses, activeSendJobAddresses,
+  onFilterGAs, onLastSeen, onVisualizeGAs, onGotoTelegram,
 }) => {
   const [sort, setSort] = useState<{ key: SortKey; dir: 'asc' | 'desc' } | null>(null);
   const nameWidthCh = useContext(GaNameWidthContext);
@@ -160,29 +165,32 @@ export const GaValuesTable: React.FC<GaValuesTableProps> = ({
             return (
               <tr
                 key={entry.address}
-                style={entry.sending ? { background: 'rgba(99,102,241,0.08)' } : undefined}
+                data-ga-row=""
                 title={entry.sending ? 'Sending group address' : undefined}
                 onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-hover)')}
-                onMouseLeave={e => (e.currentTarget.style.background = entry.sending ? 'rgba(99,102,241,0.08)' : 'transparent')}
+                onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
               >
                 <td style={{ ...cellStyle, width: '1%' }}>
-                  {/* The sending GA is framed rather than icon-tagged (#295). */}
-                  <span
-                    aria-label={entry.sending ? 'sending' : undefined}
-                    style={{
-                      fontFamily: "'JetBrains Mono', monospace",
-                      color: 'var(--accent-primary)',
-                      fontWeight: entry.sending ? 700 : 400,
-                      ...(entry.sending
-                        ? {
-                            display: 'inline-block',
-                            border: '1px solid var(--accent-primary)',
-                            borderRadius: '4px',
-                            padding: '0.02rem 0.3rem',
-                          }
-                        : {}),
-                    }}
-                  >{entry.address}</span>
+                  {/* TT target style; send icon sits immediately after the GA. */}
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem' }}>
+                    <span
+                      className={ttAddrClass('target')}
+                      aria-label={entry.sending ? 'sending' : undefined}
+                      style={entry.sending ? SENDING_GA_FRAME : undefined}
+                    >{entry.address}</span>
+                    {writeEnabled && entry.dpt?.main != null && (
+                      <SendToGaPopover
+                        address={entry.address}
+                        name={entry.name}
+                        dptMain={entry.dpt.main}
+                        dptSub={entry.dpt.sub}
+                        panelMatched={!!sendPanelAddresses?.has(entry.address)}
+                        jobActive={!!activeSendJobAddresses?.has(entry.address)}
+                        onGotoTelegram={onGotoTelegram}
+                        latestTelegram={latestTelegram}
+                      />
+                    )}
+                  </span>
                 </td>
                 <td style={{ ...cellStyle, ...nameColumnStyle, color: 'var(--text-dim)' }} title={entry.name || undefined}>
                   {entry.name || '—'}
@@ -206,24 +214,17 @@ export const GaValuesTable: React.FC<GaValuesTableProps> = ({
                   {t && (
                     <BusValueText
                       value={t}
-                      dpt={formatDpt(entry.dpt?.main, entry.dpt?.sub)}
+                      dpt={
+                        formatDpt(entry.dpt?.main, entry.dpt?.sub)
+                        || t.dpt
+                        || formatDpt(t.dpt_main, t.dpt_sub)
+                      }
                       as="span"
                     />
                   )}
                 </td>
                 <td style={{ ...cellStyle, width: '1%' }}>
                   <span style={{ display: 'inline-flex', alignItems: 'center' }}>
-                    {writeEnabled && entry.dpt?.main != null && (
-                      <SendToGaPopover
-                        address={entry.address}
-                        name={entry.name}
-                        dptMain={entry.dpt.main}
-                        dptSub={entry.dpt.sub}
-                        buttonStyle={iconBtnStyle}
-                        onGotoTelegram={onGotoTelegram}
-                        latestTelegram={latestTelegram}
-                      />
-                    )}
                     <button
                       style={iconBtnStyle}
                       title="Visualize this group address"

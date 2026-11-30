@@ -8,9 +8,14 @@ export const BTN_DISABLED_MIX = 45;
 export const BTN_MUTED_MIX = 18;
 
 function accentFill(disabled: boolean, muted: boolean): string {
-  if (!disabled && !muted) return 'var(--accent-primary)';
+  return fadeColor('var(--accent-primary)', disabled, muted);
+}
+
+/** Idle color, or the same wash used by a disabled / muted accent control. */
+function fadeColor(color: string, disabled: boolean, muted: boolean): string {
+  if (!disabled && !muted) return color;
   const mix = muted ? BTN_MUTED_MIX : BTN_DISABLED_MIX;
-  return `color-mix(in srgb, var(--accent-primary) ${mix}%, transparent)`;
+  return `color-mix(in srgb, ${color} ${mix}%, transparent)`;
 }
 
 /** Filled accent buttons dim the label with the fill, so a paler wash is not still bright white. */
@@ -45,20 +50,33 @@ export function primaryBtn(disabled: boolean, muted = false): React.CSSPropertie
   };
 }
 
-export function secondaryBtn(disabled: boolean, muted = false): React.CSSProperties {
+/** Response mode: neutral panel gray (not accent blue). */
+export const RESPONSE_BTN_BORDER = 'var(--border-color)';
+
+export function secondaryBtn(
+  disabled: boolean,
+  muted = false,
+  borderColor?: string,
+): React.CSSProperties {
   const tone = accentFill(disabled, muted);
+  const frame = borderColor
+    ? fadeColor(borderColor, disabled, muted)
+    : (disabled || muted ? tone : 'var(--accent-primary)');
   return {
     display: 'flex', alignItems: 'center', gap: '0.35rem',
     padding: '0.35rem 0.8rem', fontSize: '0.78rem', fontWeight: 600,
     background: 'transparent',
     color: disabled || muted ? tone : 'var(--accent-primary)',
-    border: disabled || muted
-      ? `1px solid ${tone}`
-      : '1px solid var(--accent-primary)',
+    border: `1px solid ${frame}`,
     borderRadius: '6px',
     whiteSpace: 'nowrap',
     cursor: disabled ? 'default' : 'pointer',
   };
+}
+
+/** Read/Response mode toggle in the send panel and popover. */
+export function readModeBtnStyle(disabled: boolean, muted: boolean, respond: boolean): React.CSSProperties {
+  return secondaryBtn(disabled, muted, respond ? RESPONSE_BTN_BORDER : undefined);
 }
 
 /** Small inline per-row action icon (filter/last-seen/visualize/write), as used

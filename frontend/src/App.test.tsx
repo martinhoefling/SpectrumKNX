@@ -1,8 +1,23 @@
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
-import { expect, test, vi } from 'vitest';
+import { expect, onTestFinished, test, vi } from 'vitest';
 import React from 'react';
 import App from './App';
 import { makeTelegram } from './test/telegramFactory';
+import { rebuildGaReadResponseIndex } from './utils/groupValueEvents';
+import { DEFAULT_UI_STATE, UI_STORAGE_KEY, saveUiState } from './utils/uiState';
+
+/**
+ * Starts the app with the filter master off for this test (explicit unfiltered
+ * path; empty applied sets also allow-all while the master is on).
+ */
+const startWithFilterMasterOff = () => {
+  const before = localStorage.getItem(UI_STORAGE_KEY);
+  saveUiState({ ...DEFAULT_UI_STATE, filtersEnabled: false });
+  onTestFinished(() => {
+    if (before === null) localStorage.removeItem(UI_STORAGE_KEY);
+    else localStorage.setItem(UI_STORAGE_KEY, before);
+  });
+};
 
 // Mock the WebSocket hook
 vi.mock('./hooks/useWebSocket', () => ({
@@ -16,8 +31,6 @@ vi.mock('./hooks/useWebSocket', () => ({
 const cacheCtl = vi.hoisted(() => ({
   addLive: null as null | ((t: { timestamp: string }) => void),
   revealCalls: [] as number[],
-  /** Per-test hook run on every reveal (e.g. to simulate the row pin). */
-  onReveal: null as null | ((n: number) => void),
 }));
 
 /** Controllable cache so pause/clear tests can leave the empty-buffer lock. */
@@ -47,9 +60,14 @@ vi.mock('./hooks/useTelegramCache', () => {
         () => (pausedCount > 0 ? pausedTelegrams.concat(telegrams) : telegrams),
         [pausedCount, pausedTelegrams, telegrams],
       );
+      const gaReadResponseIndex = React.useMemo(
+        () => rebuildGaReadResponseIndex(ingested),
+        [ingested],
+      );
       return {
         telegrams,
         ingested,
+        gaReadResponseIndex,
         addLive,
         setConnected: () => {},
         setPaused: (paused: boolean) => {
@@ -68,7 +86,6 @@ vi.mock('./hooks/useTelegramCache', () => {
           cacheCtl.revealCalls.push(n);
           if (!pausedRef.current || n <= 0) return backlogRef.current.length;
           const batch = backlogRef.current.splice(0, n);
-          cacheCtl.onReveal?.(batch.length);
           if (batch.length > 0) setTelegrams(prev => [...batch.reverse(), ...prev]);
           const remaining = backlogRef.current.length;
           setPausedCount(remaining);
@@ -102,12 +119,16 @@ test('renders app title', async () => {
 
 test('shows the five main-panel tabs with Telegram List active by default (#374)', async () => {
   render(<App />);
-  const tabs = await screen.findAllByRole('tab');
-  expect(tabs.map(t => t.getAttribute('title'))).toEqual([
+  const headerTabs = await screen.findAllByRole('tab', { name: /Statistics|Building Structure/ });
+  expect(headerTabs.map(t => t.getAttribute('title'))).toEqual([
+    'Building Structure',
+    'Statistics',
+  ]);
+  // List / Visualization / Last Seen are ears on the telegram-list header.
+  const listTabs = document.querySelector('[data-tt-header] [data-tt-panel-tabs]')!;
+  expect([...listTabs.querySelectorAll('[role="tab"]')].map(t => t.getAttribute('title'))).toEqual([
     'Telegram List',
     'Visualization',
-    'Statistics',
-    'Building Structure',
     'Last Seen Values',
   ]);
   // 'list' is the default; every panel's close returns here.
@@ -168,8 +189,9 @@ test('Pause icon toggles Paused manually ↔ Paused automatically', async () => 
   expect(screen.getByRole('button', { name: 'Paused manually' })).toBeInTheDocument();
 });
 
-test('auto-pause backlog is fed in slices by fill-axis wheels and resumes playing once drained', async () => {
+test('auto-pause backlog is fed in batches ahead of a scroll toward the live edge and resumes playing once drained', async () => {
   cacheCtl.revealCalls.length = 0;
+  startWithFilterMasterOff();
   const { container } = render(<App />);
   expect(await screen.findByRole('button', { name: 'Playing' })).toBeInTheDocument();
   const port = container.querySelector('.custom-scrollbar') as HTMLElement;
@@ -187,51 +209,40 @@ test('auto-pause backlog is fed in slices by fill-axis wheels and resumes playin
   });
   expect(screen.getByRole('button', { name: 'Paused automatically' })).toBeInTheDocument();
 
-  // Five telegrams arrive into the frozen snapshot.
+  // Twelve telegrams arrive into the frozen snapshot: more than one batch.
   const base = Date.now();
   await act(async () => {
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 12; i++) {
       cacheCtl.addLive!(makeTelegram({ timestamp: new Date(base + i * 1000).toISOString(), raw_hex: `0xb${i}` }));
     }
   });
-  expect(screen.getByRole('button', { name: '5 newer telegrams' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '12 newer telegrams' })).toBeInTheDocument();
 
-  // Back at the live edge, a small wheel toward newer reveals a slice (not all).
-  await act(async () => {
-    port.scrollTop = 60;
-    fireEvent.scroll(port);
-  });
-  await act(async () => {
-    fireEvent.wheel(port, { deltaY: -5 });
-  });
-  expect(cacheCtl.revealCalls).toEqual([2]);
+  // Scrolling back toward the live edge merges one batch ahead of the scroll,
+  // in the same turn — not the whole backlog.
+  port.scrollTop = 60;
+  fireEvent.scroll(port);
+  expect(cacheCtl.revealCalls).toEqual([8]);
   expect(screen.getByRole('button', { name: 'Paused automatically' })).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: '3 newer telegrams' })).toBeInTheDocument();
 
-  // Further slices drain the backlog; the last one resumes playing.
+  // The run tops the rows ahead up, one batch per frame; the batch that
+  // drains the backlog resumes playing.
   await act(async () => {
-    fireEvent.wheel(port, { deltaY: -5 });
+    for (let i = 0; i < 4; i++) await new Promise<void>(r => requestAnimationFrame(() => r()));
   });
-  expect(cacheCtl.revealCalls).toEqual([2, 2]);
-  expect(screen.getByRole('button', { name: 'Paused automatically' })).toBeInTheDocument();
-  await act(async () => {
-    fireEvent.wheel(port, { deltaY: -5 });
-  });
-  expect(cacheCtl.revealCalls).toEqual([2, 2, 1]);
+  expect(cacheCtl.revealCalls).toEqual([8, 4]);
   expect(screen.getByRole('button', { name: 'Playing' })).toBeInTheDocument();
 });
 
 test('manual → auto pause with the fill spacer on screen reveals one backlog row, not the whole backlog', async () => {
   cacheCtl.revealCalls.length = 0;
+  startWithFilterMasterOff();
   const { container } = render(<App />);
   fireEvent.click(await screen.findByRole('button', { name: 'Playing' }));
   expect(screen.getByRole('button', { name: 'Paused manually' })).toBeInTheDocument();
   const port = container.querySelector('.custom-scrollbar') as HTMLElement;
   Object.defineProperty(port, 'scrollHeight', { configurable: true, get: () => 2000 });
   Object.defineProperty(port, 'clientHeight', { configurable: true, get: () => 800 });
-  // jsdom rows have no height, so the table's pin is a no-op: simulate it by
-  // moving scrollTop by the height of the rows prepended above the edge row.
-  cacheCtl.onReveal = n => { port.scrollTop += n * 85; };
   await act(() => new Promise<void>(r => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
 
   const base = Date.now();
@@ -254,27 +265,25 @@ test('manual → auto pause with the fill spacer on screen reveals one backlog r
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Paused manually' }));
   });
-  try {
-    expect(screen.getByRole('button', { name: 'Paused automatically' })).toBeInTheDocument();
-    expect(cacheCtl.revealCalls).toEqual([1]);
-    expect(screen.getByRole('button', { name: '2 newer telegrams' })).toBeInTheDocument();
-    // The previous edge row kept its place: no snap to the settled edge.
-    expect(port.scrollTop).toBe(85);
-  } finally {
-    cacheCtl.onReveal = null;
-  }
+  expect(screen.getByRole('button', { name: 'Paused automatically' })).toBeInTheDocument();
+  expect(cacheCtl.revealCalls).toEqual([1]);
+  expect(screen.getByRole('button', { name: '2 newer telegrams' })).toBeInTheDocument();
+  // The previous edge row kept its place: the viewport moved by the height of
+  // the row that went in above it (the estimate, jsdom has no layout) — no
+  // snap to the settled edge.
+  expect(port.scrollTop).toBe(85);
 });
 
-test('clearing the buffer locks Paused manually while empty', async () => {
+test('clearing the buffer locks Paused automatically while empty', async () => {
   render(<App />);
   expect(await screen.findByRole('button', { name: 'Playing' })).toBeInTheDocument();
   await act(async () => {
     fireEvent.click(screen.getByTitle('Clear (also wipes the local telegram cache)'));
   });
-  const pauseBtn = await screen.findByRole('button', { name: 'Paused manually' });
+  const pauseBtn = await screen.findByRole('button', { name: 'Paused automatically' });
   expect(pauseBtn).toBeDisabled();
   fireEvent.click(pauseBtn);
-  expect(screen.getByRole('button', { name: 'Paused manually' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Paused automatically' })).toBeDisabled();
 });
 
 test('companion mode warns while Home Assistant\'s store holds pre-UTC timestamps (#462)', async () => {
@@ -308,7 +317,7 @@ test('companion mode warns while Home Assistant\'s store holds pre-UTC timestamp
 test('Back and Forward step through panel changes', async () => {
   window.history.replaceState(null, '', '/');
   render(<App />);
-  const selected = () => screen.getAllByRole('tab').find(t => t.getAttribute('aria-selected') === 'true')?.getAttribute('title');
+  const selected = () => document.querySelector('[data-tt-panel-tabs] [role="tab"][aria-selected="true"]')?.getAttribute('title');
   await screen.findAllByRole('tab');
   // Let the first sync pass: it only tidies the URL and adds no entry.
   await act(() => new Promise(r => setTimeout(r, 600)));
@@ -342,4 +351,19 @@ test('toggling the filter pane updates the URL without a history entry', async (
   fireEvent.click(toggle);
   await waitFor(() => expect(window.location.search).toContain('fp=0'), { timeout: 2000 });
   expect(window.history.length).toBe(start);
+});
+
+test('focus pane opens and closes from the always-visible header chevron', async () => {
+  render(<App />);
+  const toggle = await screen.findByRole('button', { name: 'Toggle focus panel' });
+  expect(screen.queryByRole('button', { name: 'Targets' })).not.toBeInTheDocument();
+
+  fireEvent.click(toggle);
+  expect(await screen.findByRole('button', { name: 'Targets' })).toBeInTheDocument();
+  // Overlay chevron stays; same control closes the pane.
+  fireEvent.click(screen.getByRole('button', { name: 'Toggle focus panel' }));
+  await waitFor(() => {
+    expect(screen.queryByRole('button', { name: 'Targets' })).not.toBeInTheDocument();
+  });
+  expect(screen.getByRole('button', { name: 'Toggle focus panel' })).toBeInTheDocument();
 });

@@ -1,17 +1,24 @@
 import { expect, test } from 'vitest';
 import {
   answeredReadIds,
+  applyGaReadResponse,
   busEventKind,
+  classifyReadsInBuffer,
+  cloneGaReadResponseIndex,
+  createGaReadResponseIndex,
+  earliestResponseAfter,
+  gaPhaseFor,
   gaReadPhases,
   isGroupRead,
   isGroupResponse,
   isReadKind,
   matchingResponse,
   mergeGaReadPhase,
-  newestVisibleTimestamp,
-  readAnsweredByNewestVisible,
   readEventAnswered,
+  readHasLaterResponse,
+  rebuildGaReadResponseIndex,
   responsesFollowingReads,
+  retractGaReadResponse,
   rowsIntersectingViewport,
   telegramBusEventKind,
 } from './groupValueEvents';
@@ -21,7 +28,8 @@ const row = (
   simplified_type: string,
   target_address = '1/2/3',
   telegram_type?: string,
-) => ({ timestamp, simplified_type, target_address, telegram_type });
+  source_address = '1.1.1',
+) => ({ timestamp, simplified_type, target_address, telegram_type, source_address });
 
 test('display labels and APCI names share one Read/Response/Write classifier', () => {
   expect(busEventKind('READ')).toBe('read');
@@ -67,6 +75,28 @@ test('a later Response on the same GA answers the Read', () => {
     row('2026-01-01T10:00:01Z', 'Response'),
   ]);
   expect(ids.has(`${read.timestamp}|1/2/3`)).toBe(true);
+});
+
+test('classifyReadsInBuffer: unanswered / one KO / multiple KO within Read window', () => {
+  const unanswered = row('2026-01-01T10:00:00Z', 'Read', '1/0/1');
+  const one = row('2026-01-01T10:00:10Z', 'Read', '1/0/2');
+  const multi = row('2026-01-01T10:00:20Z', 'Read', '1/0/3');
+  const next = row('2026-01-01T10:00:30Z', 'Read', '1/0/3');
+  const map = classifyReadsInBuffer([
+    unanswered,
+    one,
+    row('2026-01-01T10:00:11Z', 'Response', '1/0/2', undefined, '1.1.1'),
+    multi,
+    row('2026-01-01T10:00:21Z', 'Response', '1/0/3', undefined, '1.1.1'),
+    row('2026-01-01T10:00:22Z', 'Response', '1/0/3', undefined, '1.1.2'),
+    next,
+    // After next Read — must not count toward `multi`.
+    row('2026-01-01T10:00:31Z', 'Response', '1/0/3', undefined, '1.1.3'),
+  ]);
+  expect(map.get(`${unanswered.timestamp}|1/0/1`)).toBe('unanswered');
+  expect(map.get(`${one.timestamp}|1/0/2`)).toBe('answered-one');
+  expect(map.get(`${multi.timestamp}|1/0/3`)).toBe('answered-multi');
+  expect(map.get(`${next.timestamp}|1/0/3`)).toBe('answered-one');
 });
 
 test('a Read stays unanswered until a Response arrives, and a later Read is not answered by an earlier Response', () => {
@@ -131,38 +161,70 @@ test('a later Read reopens an answered GA until the next Response', () => {
   expect(mergeGaReadPhase('none', 'request')).toBe('request');
 });
 
-test('a time-sorted Read is answered from the newest visible timestamp', () => {
+test('Read paint uses the index for every sort — a later Response answers even if off screen', () => {
   const read = row('2026-01-01T10:00:00Z', 'Read');
   const earliest = row('2026-01-01T10:00:02Z', 'Response');
   const newer = row('2026-01-01T10:00:05Z', 'Write');
   const rows = [newer, earliest, read];
+  expect(matchingResponse(read, rows)).toBe(earliest);
+  const index = rebuildGaReadResponseIndex(rows);
+  expect(readHasLaterResponse(index, read)).toBe(true);
+  expect(gaPhaseFor(index, '1/2/3')).toBe('answered');
+});
+
+test('Responses without source_address still answer a Read (empty source slot)', () => {
+  const read = row('2026-01-01T10:00:00Z', 'Read');
+  const response = {
+    timestamp: '2026-01-01T10:00:02Z',
+    simplified_type: 'Response',
+    target_address: '1/2/3',
+    source_address: '',
+  };
+  const index = rebuildGaReadResponseIndex([read, response]);
+  expect(readHasLaterResponse(index, read)).toBe(true);
+  expect(gaPhaseFor(index, '1/2/3')).toBe('answered');
+  expect(index.get('1/2/3')!.responsesBySource.get('')).toBe(Date.parse(response.timestamp));
+});
+
+test('GaReadResponseIndex apply/retract matches rebuild; two sources keep separate slots', () => {
+  const read = row('2026-01-01T10:00:00Z', 'Read');
+  const r1 = row('2026-01-01T10:00:02Z', 'Response', '1/2/3', undefined, '1.1.1');
+  const r2 = row('2026-01-01T10:00:04Z', 'Response', '1/2/3', undefined, '1.1.2');
+  const r1b = row('2026-01-01T10:00:09Z', 'Response', '1/2/3', undefined, '1.1.1');
+  const rows = [read, r1, r2, r1b];
+
+  const incremental = createGaReadResponseIndex();
+  for (const t of rows) applyGaReadResponse(incremental, t);
+  const rebuilt = rebuildGaReadResponseIndex(rows);
+  expect(incremental.get('1/2/3')?.latestReadMs).toBe(rebuilt.get('1/2/3')?.latestReadMs);
+  expect([...incremental.get('1/2/3')!.responsesBySource.entries()].sort()).toEqual(
+    [...rebuilt.get('1/2/3')!.responsesBySource.entries()].sort(),
+  );
+  expect(incremental.get('1/2/3')!.responsesBySource.get('1.1.1')).toBe(Date.parse(r1b.timestamp));
+  expect(incremental.get('1/2/3')!.responsesBySource.get('1.1.2')).toBe(Date.parse(r2.timestamp));
+
+  const afterRead = Date.parse(read.timestamp);
+  // Newest-per-source: 1.1.1 holds r1b, so min-after-read among stored slots is r2.
+  expect(earliestResponseAfter(incremental.get('1/2/3'), afterRead)).toBe(Date.parse(r2.timestamp));
+
+  const remaining = [read, r1, r2];
+  expect(retractGaReadResponse(incremental, r1b, remaining)).toBe(true);
+  expect(incremental.get('1/2/3')!.responsesBySource.get('1.1.1')).toBe(Date.parse(r1.timestamp));
+  expect(earliestResponseAfter(incremental.get('1/2/3'), afterRead)).toBe(Date.parse(r1.timestamp));
+
+  const cloned = cloneGaReadResponseIndex(incremental);
+  applyGaReadResponse(cloned, row('2026-01-01T10:00:10Z', 'Read'));
+  expect(gaPhaseFor(cloned, '1/2/3')).toBe('request');
+  expect(gaPhaseFor(incremental, '1/2/3')).toBe('answered');
+});
+
+test('rowsIntersectingViewport still selects intersecting spans', () => {
+  const rows = ['a', 'b', 'c'];
   const spans = [
     { index: 0, start: 0, end: 85 },
     { index: 1, start: 85, end: 170 },
     { index: 2, start: 170, end: 255 },
   ];
-  expect(matchingResponse(read, rows)).toBe(earliest);
-
-  // Response scrolled out above the scrollport: newest visible is older than it.
-  const onlyRead = rowsIntersectingViewport(rows, spans, 180, 70);
-  expect(onlyRead).toEqual([read]);
-  expect(newestVisibleTimestamp(onlyRead)).toBe(Date.parse(read.timestamp));
-  expect(readAnsweredByNewestVisible(earliest, onlyRead)).toBe(false);
-
-  // Response is older than the newest visible telegram and is not itself on screen.
-  const onlyNewer = rowsIntersectingViewport(rows, spans, 0, 80);
-  expect(onlyNewer).toEqual([newer]);
-  expect(readAnsweredByNewestVisible(earliest, onlyNewer)).toBe(true);
-
-  // Response is the newest visible telegram.
-  const responseOnScreen = rowsIntersectingViewport(rows, spans, 90, 80);
-  expect(responseOnScreen).toEqual([earliest]);
-  expect(readAnsweredByNewestVisible(earliest, responseOnScreen)).toBe(true);
-
-  // Empty or unmeasured viewport: not answered.
-  expect(newestVisibleTimestamp([])).toBeNull();
-  expect(readAnsweredByNewestVisible(earliest, [])).toBe(false);
-  expect(rowsIntersectingViewport(rows, [{ index: 0, start: 0, end: 0 }], 0, 80)).toEqual([]);
-  expect(readAnsweredByNewestVisible(earliest, rowsIntersectingViewport(rows, spans, 0, 0))).toBe(false);
-  expect(readAnsweredByNewestVisible({ timestamp: 'not-a-time' }, onlyNewer)).toBe(false);
+  expect(rowsIntersectingViewport(rows, spans, 180, 70)).toEqual(['c']);
+  expect(rowsIntersectingViewport(rows, spans, 0, 0)).toEqual([]);
 });

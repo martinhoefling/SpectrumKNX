@@ -1,17 +1,43 @@
+import { format } from 'date-fns';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { TelegramWhenJump, formatTelegramWhen, telegramEventType } from './TelegramWhenJump';
+import { TelegramWhenJump, formatTelegramWhen, telegramEventType, telegramWhenParts } from './TelegramWhenJump';
 
 describe('formatTelegramWhen', () => {
-  it('formats ISO timestamps as yyyy-MM-dd HH:mm:ss', () => {
-    expect(formatTelegramWhen('2026-01-01T10:05:00.000000+00:00')).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+  it('formats ISO timestamps as local yyyy-MM-dd HH:mm:ss', () => {
+    const iso = '2026-01-01T10:05:00.000000+00:00';
+    expect(formatTelegramWhen(iso)).toBe(format(new Date(iso), 'yyyy-MM-dd HH:mm:ss'));
   });
 
   it('returns empty for missing values', () => {
     expect(formatTelegramWhen(null)).toBe('');
     expect(formatTelegramWhen(undefined)).toBe('');
     expect(formatTelegramWhen('')).toBe('');
+  });
+});
+
+describe('telegramWhenParts', () => {
+  it('converts UTC ISO clock digits to local time (same as TT TIME column)', () => {
+    const iso = '2026-11-25T14:32:49.530000+00:00';
+    const parts = telegramWhenParts(iso);
+    expect(parts).toEqual({
+      date: format(new Date(iso), 'yyyy-MM-dd'),
+      time: format(new Date(iso), 'HH:mm:ss'),
+    });
+    // Must not echo the raw UTC hour from the string when local ≠ UTC.
+    const localHour = format(new Date(iso), 'HH');
+    const utcHour = '14';
+    if (localHour !== utcHour) {
+      expect(parts!.time.startsWith(utcHour)).toBe(false);
+      expect(parts!.time.startsWith(localHour)).toBe(true);
+    }
+  });
+
+  it('matches formatTelegramWhen for the same instant', () => {
+    const iso = '2026-11-25T14:32:49.530Z';
+    const parts = telegramWhenParts(iso)!;
+    expect(`${parts.date} ${parts.time}`).toBe(formatTelegramWhen(iso));
   });
 });
 
@@ -37,7 +63,10 @@ describe('TelegramWhenJump', () => {
         onJump={onJump}
       />,
     );
-    const when = screen.getByText(/2026-01-01/);
+    const when = screen.getByLabelText(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+    expect(when.querySelector('.tt-time-date-inline')).toBeTruthy();
+    expect(when.querySelector('.tt-time-inline')).toBeTruthy();
+    expect(when.textContent).not.toContain('T');
     const jump = screen.getByRole('button', { name: 'Go to telegram' });
     const type = screen.getByText('WRITE');
     expect(when.compareDocumentPosition(jump) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

@@ -1,7 +1,8 @@
 /**
  * Merge keys that must stay visible into a filtered list, preserving `all`
  * buffer order and deduping by key. Used so marked (non-hidden) telegrams
- * survive main/quick/focus filters without becoming context anchors.
+ * survive main/quick/focus filters. Callers fold those keys into contextKeys
+ * via `withForceIncludedContextKeys` so they do not get −/+ controls (#343).
  */
 export function forceIncludeKeys<T>(
   all: readonly T[],

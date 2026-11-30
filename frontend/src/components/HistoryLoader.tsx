@@ -1,9 +1,10 @@
 import React, { useState, useCallback } from 'react';
 import { X, Clock, Database, AlertCircle, CheckCircle2, Calendar, Search, Crosshair } from 'lucide-react';
 import type { Telegram } from '../hooks/useWebSocket';
-import type { ActiveFilters } from '../types/filters';
+import { effectiveDeltaContext, type ActiveFilters } from '../types/filters';
 import type { LoaderTimeRange } from './HistorySearch';
 import { loadHistoryTelegrams, type HistoryMetadata, type LoadedRange } from '../utils/historyLoad';
+import { ClearableFieldFrame, FIELD_CLEAR_PAD_RIGHT } from './FieldClearButton';
 import { loadPointOffsets, pointRange, savePointOffsets, type OffsetUnit, type PointOffsets } from '../utils/historyPoint';
 
 interface HistoryLoaderProps {
@@ -16,8 +17,8 @@ interface HistoryLoaderProps {
   limit: number;
   /** 'monitor' = no date range pickers (Group Monitor); 'search' = full options (History Search) */
   mode?: 'monitor' | 'search';
-  /** Active filter state — appended as query params for backend-side filtering (History Search) */
-  filters?: ActiveFilters;
+  /** Active filter set(s) — one AND query, or several ORd via multi-query merge. */
+  filters?: ActiveFilters | ActiveFilters[];
   /** Persisted time range values — retained across open/close cycles */
   timeRange?: LoaderTimeRange;
   onTimeRangeChange?: (r: LoaderTimeRange) => void;
@@ -33,6 +34,22 @@ const UNIT_TO_SECONDS: Record<Unit, number> = {
 };
 
 export const HistoryLoader: React.FC<HistoryLoaderProps> = ({ onClose, onLoad, onAsyncLoad, limit, mode = 'search', filters, timeRange, onTimeRangeChange }) => {
+  const filterList: ActiveFilters[] = !filters ? [] : Array.isArray(filters) ? filters : [filters];
+  const filterSummary = filterList.reduce(
+    (acc, f) => ({
+      sources: [...new Set([...acc.sources, ...f.sources])],
+      targets: [...new Set([...acc.targets, ...f.targets])],
+      types: [...new Set([...acc.types, ...f.types])],
+      dpts: [...new Set([...acc.dpts, ...f.dpts])],
+      before: Math.max(acc.before, effectiveDeltaContext(f).before),
+      after: Math.max(acc.after, effectiveDeltaContext(f).after),
+    }),
+    { sources: [] as string[], targets: [] as string[], types: [] as string[], dpts: [] as string[], before: 0, after: 0 },
+  );
+  const hasFilterSummary = filterSummary.sources.length
+    + filterSummary.targets.length
+    + filterSummary.types.length
+    + filterSummary.dpts.length > 0;
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<'idle' | 'loading' | 'success'>('idle');
@@ -146,31 +163,36 @@ export const HistoryLoader: React.FC<HistoryLoaderProps> = ({ onClose, onLoad, o
           <button className="icon-button" onClick={onClose} style={{ color: 'var(--text-dim)' }}><X size={20} /></button>
         </div>
 
-        <p style={{ color: 'var(--text-dim)', fontSize: '0.875rem', marginBottom: filters && (filters.sources.length + filters.targets.length + filters.types.length + filters.dpts.length) > 0 ? '0.75rem' : '1.5rem', lineHeight: 1.6 }}>
+        <p style={{ color: 'var(--text-dim)', fontSize: '0.875rem', marginBottom: hasFilterSummary ? '0.75rem' : '1.5rem', lineHeight: 1.6 }}>
           Loads newest-first, up to <strong style={{ color: 'var(--text-main)' }}>{limit.toLocaleString()}</strong> telegrams.
           Duplicates (same timestamp) are skipped.
         </p>
 
-        {/* Active filter summary */}
-        {filters && (filters.sources.length + filters.targets.length + filters.types.length + filters.dpts.length) > 0 && (
+        {/* Active filter summary (union across OR sets) */}
+        {hasFilterSummary && (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginBottom: '1.25rem' }}>
-            {filters.sources.map(s => (
+            {filterList.length > 1 && (
+              <span style={{ fontSize: '0.7rem', padding: '0.2rem 0.55rem', borderRadius: '999px', background: 'var(--bg-tag)', color: 'var(--text-dim)', border: '1px solid var(--border-color)' }}>
+                {filterList.length} sets OR
+              </span>
+            )}
+            {filterSummary.sources.map(s => (
               <span key={s} style={{ fontSize: '0.7rem', padding: '0.2rem 0.55rem', borderRadius: '999px', background: 'rgba(99,102,241,0.12)', color: 'var(--accent-primary)', border: '1px solid rgba(99,102,241,0.3)' }}>src: {s}</span>
             ))}
-            {filters.targets.map(t => (
+            {filterSummary.targets.map(t => (
               <span key={t} style={{ fontSize: '0.7rem', padding: '0.2rem 0.55rem', borderRadius: '999px', background: 'rgba(16,185,129,0.1)', color: 'var(--success)', border: '1px solid rgba(16,185,129,0.3)' }}>tgt: {t}</span>
             ))}
-            {filters.types.map(t => (
+            {filterSummary.types.map(t => (
               <span key={t} style={{ fontSize: '0.7rem', padding: '0.2rem 0.55rem', borderRadius: '999px', background: 'rgba(251,191,36,0.1)', color: 'var(--warning-text)', border: '1px solid rgba(251,191,36,0.3)' }}>{t.toUpperCase()}</span>
             ))}
-            {filters.dpts.map(d => (
+            {filterSummary.dpts.map(d => (
               <span key={d} style={{ fontSize: '0.7rem', padding: '0.2rem 0.55rem', borderRadius: '999px', background: 'var(--bg-tag)', color: 'var(--text-dim)', border: '1px solid var(--border-color)' }}>DPT {d}</span>
             ))}
-            {filters.deltaContextEnabled && filters.deltaBeforeMs > 0 && (
-              <span style={{ fontSize: '0.7rem', padding: '0.2rem 0.55rem', borderRadius: '999px', background: 'var(--bg-tag)', color: 'var(--text-dim)', border: '1px solid var(--border-color)' }}>−{filters.deltaBeforeMs}ms before</span>
+            {filterSummary.before > 0 && (
+              <span style={{ fontSize: '0.7rem', padding: '0.2rem 0.55rem', borderRadius: '999px', background: 'var(--bg-tag)', color: 'var(--text-dim)', border: '1px solid var(--border-color)' }}>−{filterSummary.before}ms before</span>
             )}
-            {filters.deltaContextEnabled && filters.deltaAfterMs > 0 && (
-              <span style={{ fontSize: '0.7rem', padding: '0.2rem 0.55rem', borderRadius: '999px', background: 'var(--bg-tag)', color: 'var(--text-dim)', border: '1px solid var(--border-color)' }}>+{filters.deltaAfterMs}ms after</span>
+            {filterSummary.after > 0 && (
+              <span style={{ fontSize: '0.7rem', padding: '0.2rem 0.55rem', borderRadius: '999px', background: 'var(--bg-tag)', color: 'var(--text-dim)', border: '1px solid var(--border-color)' }}>+{filterSummary.after}ms after</span>
             )}
           </div>
         )}
@@ -195,14 +217,25 @@ export const HistoryLoader: React.FC<HistoryLoaderProps> = ({ onClose, onLoad, o
         {/* ── Custom relative ── */}
         <div className="section-label"><Clock size={12} /> Custom Relative</div>
         <div style={{ display: 'flex', gap: '0.5rem', marginBottom: mode === 'search' ? '1.5rem' : '1.25rem' }}>
-          <input
-            type="number"
-            min={1}
-            value={relValue}
-            onChange={e => { const v = Number(e.target.value); setRelValue(v); persistTimeRange({ relValue: v }); }}
-            className="glass-input"
+          <ClearableFieldFrame
+            value={relValue === 0 ? '' : String(relValue)}
+            onClear={() => { setRelValue(0); persistTimeRange({ relValue: 0 }); }}
             style={{ width: '90px', flexShrink: 0 }}
-          />
+          >
+            <input
+              type="number"
+              min={1}
+              value={relValue || ''}
+              onChange={e => {
+                const raw = e.target.value;
+                const v = raw === '' ? 0 : Number(raw);
+                setRelValue(v);
+                persistTimeRange({ relValue: v });
+              }}
+              className="glass-input"
+              style={{ width: '100%', paddingRight: FIELD_CLEAR_PAD_RIGHT, boxSizing: 'border-box' }}
+            />
+          </ClearableFieldFrame>
           <select
             value={relUnit}
             onChange={e => { const v = e.target.value as Unit; setRelUnit(v); persistTimeRange({ relUnit: v }); }}
@@ -302,37 +335,47 @@ export const HistoryLoader: React.FC<HistoryLoaderProps> = ({ onClose, onLoad, o
              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', marginBottom: '0.75rem' }}>
               <div>
                 <label style={{ display: 'block', fontSize: '0.65rem', color: 'var(--text-dim)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '0.35rem' }}>From</label>
-                <input
-                  type="datetime-local"
-                  max="9999-12-31T23:59"
-                  className="glass-input"
-                  style={{ width: '100%' }}
+                <ClearableFieldFrame
                   value={startTime}
-                  onChange={handleStartTimeChange}
-                  onBlur={e => {
-                    const v = clampYear(e.target.value);
-                    if (v !== e.target.value) { e.target.value = v; }
-                    setStartTime(v);
-                    persistTimeRange({ startTime: v });
-                  }}
-                />
+                  onClear={() => { setStartTime(''); persistTimeRange({ startTime: '' }); }}
+                >
+                  <input
+                    type="datetime-local"
+                    max="9999-12-31T23:59"
+                    className="glass-input"
+                    style={{ width: '100%', paddingRight: FIELD_CLEAR_PAD_RIGHT, boxSizing: 'border-box' }}
+                    value={startTime}
+                    onChange={handleStartTimeChange}
+                    onBlur={e => {
+                      const v = clampYear(e.target.value);
+                      if (v !== e.target.value) { e.target.value = v; }
+                      setStartTime(v);
+                      persistTimeRange({ startTime: v });
+                    }}
+                  />
+                </ClearableFieldFrame>
               </div>
               <div>
                 <label style={{ display: 'block', fontSize: '0.65rem', color: 'var(--text-dim)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '0.35rem' }}>To</label>
-                <input
-                  type="datetime-local"
-                  max="9999-12-31T23:59"
-                  className="glass-input"
-                  style={{ width: '100%' }}
+                <ClearableFieldFrame
                   value={endTime}
-                  onChange={handleEndTimeChange}
-                  onBlur={e => {
-                    const v = clampYear(e.target.value);
-                    if (v !== e.target.value) { e.target.value = v; }
-                    setEndTime(v);
-                    persistTimeRange({ endTime: v });
-                  }}
-                />
+                  onClear={() => { setEndTime(''); persistTimeRange({ endTime: '' }); }}
+                >
+                  <input
+                    type="datetime-local"
+                    max="9999-12-31T23:59"
+                    className="glass-input"
+                    style={{ width: '100%', paddingRight: FIELD_CLEAR_PAD_RIGHT, boxSizing: 'border-box' }}
+                    value={endTime}
+                    onChange={handleEndTimeChange}
+                    onBlur={e => {
+                      const v = clampYear(e.target.value);
+                      if (v !== e.target.value) { e.target.value = v; }
+                      setEndTime(v);
+                      persistTimeRange({ endTime: v });
+                    }}
+                  />
+                </ClearableFieldFrame>
               </div>
             </div>
             <button

@@ -1,6 +1,7 @@
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { BTN_DISABLED_MIX, BTN_MUTED_MIX } from '../utils/buttonStyles';
+import { createTelegramFeed, TelegramFeedContext } from '../hooks/telegramFeed';
+import { BTN_DISABLED_MIX, BTN_MUTED_MIX, RESPONSE_BTN_BORDER } from '../utils/buttonStyles';
 import { cssValue } from '../test/cssValue';
 import { GaReadPhaseProvider } from './GaReadPhase';
 import {
@@ -14,7 +15,55 @@ import {
   resolvePanelHeight,
   scrollLeftOnViewportResize,
   shouldAutoGrowPanelHeight,
+  ensureUniqueRowIds,
 } from './WriteToBusPanel';
+
+test('ensureUniqueRowIds reassigns colliding ids and leaves unique rows alone', () => {
+  const unique = [
+    { id: 'row-a', address: '1/1/1' },
+    { id: 'row-b', address: '1/1/2' },
+  ];
+  expect(ensureUniqueRowIds(unique)).toBe(unique);
+
+  const collided = [
+    { id: 'row-0', address: '1/1/1' },
+    { id: 'row-0', address: '1/1/2' },
+    { id: 'row-3', address: '1/1/3' },
+    { id: 'row-0', address: '1/1/4' },
+  ];
+  const fixed = ensureUniqueRowIds(collided);
+  expect(fixed).not.toBe(collided);
+  expect(fixed[0]).toBe(collided[0]);
+  expect(fixed[2]).toBe(collided[2]);
+  expect(fixed.map(r => r.id)).toEqual([
+    'row-0',
+    expect.stringMatching(/^row-/),
+    'row-3',
+    expect.stringMatching(/^row-/),
+  ]);
+  expect(new Set(fixed.map(r => r.id)).size).toBe(4);
+  expect(fixed.map(r => r.address)).toEqual(['1/1/1', '1/1/2', '1/1/3', '1/1/4']);
+});
+
+test('editing one send-panel row does not change another row with a distinct id', () => {
+  localStorage.setItem(ROWS_KEY, JSON.stringify([
+    { address: '1/2/3', name: 'A', dpt: '5.001', value: '10', delay: '', every: '' },
+    { address: '4/5/6', name: 'B', dpt: '9.001', value: '20', delay: '', every: '' },
+  ]));
+  render(<WriteToBusPanel targets={[]} />);
+  const delays = () => screen.getAllByPlaceholderText('delay') as HTMLInputElement[];
+  const values = () => screen.getAllByPlaceholderText('Value') as HTMLInputElement[];
+  expect(values().map(el => el.value)).toEqual(['10', '20']);
+
+  fireEvent.change(delays()[0], { target: { value: '5' } });
+  fireEvent.blur(delays()[0]);
+  fireEvent.change(values()[0], { target: { value: '99' } });
+
+  expect(delays().map(el => el.value)).toEqual(['5', '']);
+  expect(values().map(el => el.value)).toEqual(['99', '20']);
+  expect(screen.getAllByPlaceholderText('GA').map(el => (el as HTMLInputElement).value))
+    .toEqual(['1/2/3', '4/5/6']);
+});
 
 test('status shell keeps its height when cleared and aligns count, time, and event', () => {
   const base = {
@@ -59,7 +108,7 @@ test('status shell keeps its height when cleared and aligns count, time, and eve
   expect(grids[0].style.gridTemplateColumns).toContain('4ch');
   expect(grids[0].querySelector('[data-status-metric="count"]')).not.toBeNull();
   expect(grids[0].querySelector('[data-status-metric="when"]')).not.toBeNull();
-  expect(grids[0].querySelector('[data-status-metric="event"]')?.textContent).toBe('READ');
+  expect(grids[0].querySelector('[data-status-metric="event"]')?.textContent).toMatch(/^READ/);
   expect(grids[1].querySelector('[data-status-metric="event"]')?.textContent).toBe('RESPONSE');
 
   rerender(
@@ -329,7 +378,8 @@ test('ctrl-click Read switches to Response mode so Write sends a response', asyn
   fireEvent.change(screen.getByPlaceholderText(/Value/), { target: { value: '50' } });
 
   fireEvent.click(screen.getByRole('button', { name: /^Read$/ }), { ctrlKey: true });
-  const responseBtn = screen.getByRole('button', { name: /^Response$/ });
+  const responseBtn = screen.getByRole('button', { name: /^Response$/ }) as HTMLButtonElement;
+  expect(responseBtn.style.border).toBe(`1px solid ${RESPONSE_BTN_BORDER}`);
   const sentToBus = (url: string) =>
     (url.includes('/api/knx/send') && !url.includes('scheduled')) || url.includes('/api/knx/read');
   expect(fetchMock.mock.calls.some(([u]) => sentToBus(String(u)))).toBe(false);
@@ -964,7 +1014,7 @@ test('shows countdown immediately on delayed Write click', async () => {
 
 test('delay and every show unit s beside the value inside the field shell', () => {
   const { container } = render(<WriteToBusPanel targets={[]} />);
-  expect(container.querySelectorAll('[data-seconds-field]')).toHaveLength(2);
+  expect(container.querySelectorAll('[data-duration-field]')).toHaveLength(2);
   expect(screen.queryByText('s')).not.toBeInTheDocument();
 
   fireEvent.change(screen.getByPlaceholderText('GA'), { target: { value: '1/2/3' } });
@@ -975,11 +1025,11 @@ test('delay and every show unit s beside the value inside the field shell', () =
 
   const units = screen.getAllByText('s');
   expect(units).toHaveLength(2);
-  const shells = container.querySelectorAll('[data-seconds-field]');
+  const shells = container.querySelectorAll('[data-duration-field]');
   expect(shells[0]).toContainElement(units[0]);
   expect(shells[1]).toContainElement(units[1]);
-  expect(delay.nextElementSibling).toBe(units[0]);
-  expect(every.nextElementSibling).toBe(units[1]);
+  expect(delay.nextElementSibling).toContainElement(units[0]);
+  expect(every.nextElementSibling).toContainElement(units[1]);
   expect(delay).toHaveStyle({ textAlign: 'right' });
   expect(every).toHaveStyle({ textAlign: 'right' });
   const dpt = screen.getByLabelText('Datapoint type');
@@ -1183,7 +1233,9 @@ test('shows the last value of the entered group address (#439)', async () => {
 
   fireEvent.change(screen.getByPlaceholderText('GA'), { target: { value: '1/2/3' } });
   await waitFor(() => expect(lastValueOf()).toHaveTextContent('last value:21.5 °C'));
-  expect(lastValueOf().querySelector('[data-bus-pulse="Incoming"]')).toBeTruthy();
+  // Hydrate from /api/telegrams/last: resting direction color, no one-shot pulse flash.
+  expect(lastValueOf().querySelector('[data-bus-dir="Incoming"]')).toBeTruthy();
+  expect(lastValueOf().querySelector('[data-bus-pulse]')).toBeNull();
   // Prefix + value+unit; event kind and time live in the Event column.
   expect(lastValueOf()).toHaveTextContent('last value:');
   expect(lastValueOf()).not.toHaveTextContent('WRITE');
@@ -1211,7 +1263,7 @@ test('last value follows the row DPT like send buttons (0 → off for 1.001)', a
   await waitFor(() => expect(lastValueOf().querySelector('strong')).toHaveTextContent('off'));
 });
 
-test('last value decodes DPT 3.007 raw 0 as decrease 0 and toggles hex', async () => {
+test('last value decodes DPT 3.007 raw 0 as decrease 0 and cycles decimal/hex/bin', async () => {
   vi.stubGlobal('fetch', mockFetch({
     '/api/knx/send/scheduled/status': IDLE,
     '/api/telegrams/last': {
@@ -1230,7 +1282,11 @@ test('last value decodes DPT 3.007 raw 0 as decrease 0 and toggles hex', async (
   const value = await waitFor(() => lastValueOf().querySelector('strong') as HTMLElement);
   expect(value).toHaveTextContent('decrease 0');
   fireEvent.click(value);
+  expect(value).toHaveTextContent('0');
+  fireEvent.click(value);
   expect(value).toHaveTextContent('0x00');
+  fireEvent.click(value);
+  expect(value).toHaveTextContent('0b0000');
 });
 
 test('last value keeps decoded/raw when a new telegram arrives', async () => {
@@ -1258,6 +1314,7 @@ test('last value keeps decoded/raw when a new telegram arrives', async () => {
     />,
   );
   await waitFor(() => expect(lastValueOf().querySelector('strong')).toHaveAttribute('aria-label', '0x0c4c'));
+  expect(lastValueOf().querySelector('[data-bus-dir="Outgoing"]')).toBeTruthy();
   expect(lastValueOf().querySelector('[data-bus-pulse="Outgoing"]')).toBeTruthy();
 });
 
@@ -1415,7 +1472,8 @@ test('a read shows READ until a Response replaces it, ignoring the read request 
   expect(statusShell.textContent).toMatch(/\d{2}:\d{2}:\d{2}/);
   expect(statusShell.textContent).toMatch(/READ/);
   expect(statusShell.querySelector('.lucide-radio')).toBeNull();
-  expect(screen.getByText('READ').parentElement?.style.color).toBe('var(--warning-text)');
+  expect(screen.getByText('READ').parentElement?.style.color).toBe('var(--accent-secondary)');
+  expect(screen.getByText('-').style.color).toBe('var(--warning-text)');
   fireEvent.click(statusJump);
   expect(onGotoTelegram).toHaveBeenCalledWith(expect.objectContaining({
     simplified_type: 'Read', timestamp: readRequest.timestamp,
@@ -1437,6 +1495,55 @@ test('a read shows READ until a Response replaces it, ignoring the read request 
   expect(statusAfter.textContent).toMatch(/RESPONSE/);
   expect(statusAfter.querySelector('.lucide-radio')).toBeNull();
   expect(within(statusAfter).getByText('RESPONSE').parentElement?.style.color).toBe('var(--success)');
+});
+test('follows the bus feed for the group addresses of its rows when no telegram is handed in', async () => {
+  vi.stubGlobal('fetch', mockFetch({
+    '/api/knx/send/scheduled/status': IDLE,
+    '/api/telegrams/last': { telegrams: [telegramOn('1/2/3')] },
+    '/api/knx/read': { status: 'sent' },
+  }));
+  const feed = createTelegramFeed();
+  const onGotoTelegram = vi.fn();
+  render(
+    <TelegramFeedContext.Provider value={feed}>
+      <WriteToBusPanel targets={[]} onGotoTelegram={onGotoTelegram} />
+    </TelegramFeedContext.Provider>,
+  );
+  fireEvent.change(screen.getByPlaceholderText('GA'), { target: { value: '1/2/3' } });
+  await waitFor(() => expect(lastValueOf()).toHaveTextContent('21.5 °C'));
+
+  fireEvent.click(screen.getByRole('button', { name: /Read/ }));
+  await waitFor(() => expect(screen.getByLabelText(/Read request sent to 1\/2\/3/)).toBeInTheDocument());
+
+  // Traffic of other group addresses passes the panel by.
+  act(() => {
+    feed.emit(telegramOn('9/9/9', { value_formatted: '99' }));
+    feed.emit(telegramOn('9/9/8', { value_formatted: '98' }));
+  });
+  expect(lastValueOf()).toHaveTextContent('21.5 °C');
+  expect(screen.getByLabelText(/Read request sent to 1\/2\/3/)).toBeInTheDocument();
+
+  // The Read the row sent arrives on the bus: the status binds to it.
+  const readRequest = telegramOn('1/2/3', {
+    timestamp: '2026-01-01T10:05:00.000000+00:00', telegram_type: 'GroupValueRead', simplified_type: 'Read',
+    value_numeric: null, value_formatted: null, raw_data: null, raw_hex: null,
+  });
+  act(() => feed.emit(readRequest));
+  const statusJump = await screen.findByRole('button', { name: 'Go to status telegram' });
+  expect(statusJump.closest('[data-status-field]')!.textContent).toMatch(/READ/);
+  expect(lastValueOf()).toHaveTextContent('21.5 °C');
+
+  // More foreign traffic in between must not hide the Response that follows.
+  act(() => feed.emit(telegramOn('9/9/9', { value_formatted: '97' })));
+  const response = telegramOn('1/2/3', {
+    timestamp: '2026-01-01T10:05:00.120000+00:00', telegram_type: 'GroupValueResponse', simplified_type: 'Response',
+    value_numeric: 22.3, value_formatted: '22.3',
+  });
+  act(() => feed.emit(response));
+  await waitFor(() => expect(lastValueOf()).toHaveTextContent('22.3 °C'));
+  const statusAfter = document.querySelector('[data-status-field]') as HTMLElement;
+  expect(statusAfter.textContent).toMatch(/RESPONSE/);
+  expect(screen.queryByLabelText(/Read request sent/i)).not.toBeInTheDocument();
 });
 test('a Write on the same GA does not end a read wait — only Response does', async () => {
   vi.stubGlobal('fetch', mockFetch({
@@ -2539,6 +2646,34 @@ test('clearing the GA field on blur initializes the whole row', () => {
   expect(screen.getByPlaceholderText('every')).toHaveValue('');
 });
 
+test('Clear on the GA field also clears the paired name (and resets the row)', () => {
+  localStorage.setItem(ROWS_KEY, JSON.stringify([
+    { address: '1/2/3', name: 'Living room light', dpt: '1.001', value: '1', delay: '2', every: '5' },
+  ]));
+  render(<WriteToBusPanel targets={NAMED} />);
+  const ga = screen.getByPlaceholderText('GA');
+  fireEvent.mouseEnter(ga.parentElement!);
+  fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+  expect(ga).toHaveValue('');
+  expect(screen.getByPlaceholderText('Group name')).toHaveValue('');
+  expect(screen.getByLabelText('Datapoint type')).toHaveValue('');
+  expect(screen.getByPlaceholderText('Value')).toHaveValue('');
+  expect(screen.getByPlaceholderText('delay')).toHaveValue('');
+  expect(screen.getByPlaceholderText('every')).toHaveValue('');
+});
+
+test('emptying the GA while typing clears the paired name immediately', () => {
+  localStorage.setItem(ROWS_KEY, JSON.stringify([
+    { address: '1/2/3', name: 'Living room light', dpt: '1.001', value: '', delay: '', every: '' },
+  ]));
+  render(<WriteToBusPanel targets={NAMED} />);
+  const ga = screen.getByPlaceholderText('GA');
+  fireEvent.focus(ga);
+  fireEvent.change(ga, { target: { value: '' } });
+  expect(ga).toHaveValue('');
+  expect(screen.getByPlaceholderText('Group name')).toHaveValue('');
+});
+
 test('incomplete GA with a project loaded reverts on blur', () => {
   localStorage.setItem(ROWS_KEY, JSON.stringify([
     { address: '1/2/3', name: 'Living room light', dpt: '1.001', value: '', delay: '', every: '' },
@@ -2602,9 +2737,9 @@ test('unknown GA name reverts on blur', () => {
   expect(screen.getByPlaceholderText('GA')).toHaveValue('1/2/3');
 });
 
-test('clearing the GA name on blur leaves it empty', () => {
+test('clearing the GA name on blur initializes the whole row', () => {
   localStorage.setItem(ROWS_KEY, JSON.stringify([
-    { address: '1/2/3', name: 'Living room light', dpt: '1.001', value: '', delay: '', every: '' },
+    { address: '1/2/3', name: 'Living room light', dpt: '1.001', value: '1', delay: '2', every: '5' },
   ]));
   render(<WriteToBusPanel targets={NAMED} />);
   const name = screen.getByPlaceholderText('Group name');
@@ -2612,7 +2747,81 @@ test('clearing the GA name on blur leaves it empty', () => {
   fireEvent.change(name, { target: { value: '' } });
   fireEvent.blur(name);
   expect(name).toHaveValue('');
+  expect(screen.getByPlaceholderText('GA')).toHaveValue('');
+  expect(screen.getByLabelText('Datapoint type')).toHaveValue('');
+  expect(screen.getByPlaceholderText('Value')).toHaveValue('');
+  expect(screen.getByPlaceholderText('delay')).toHaveValue('');
+  expect(screen.getByPlaceholderText('every')).toHaveValue('');
+});
+
+test('Clear on the GA name also clears the paired address (and resets the row)', () => {
+  localStorage.setItem(ROWS_KEY, JSON.stringify([
+    { address: '1/2/3', name: 'Living room light', dpt: '1.001', value: '1', delay: '2', every: '5' },
+  ]));
+  render(<WriteToBusPanel targets={NAMED} />);
+  const name = screen.getByPlaceholderText('Group name');
+  fireEvent.mouseEnter(name.parentElement!);
+  fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+  expect(name).toHaveValue('');
+  expect(screen.getByPlaceholderText('GA')).toHaveValue('');
+  expect(screen.getByLabelText('Datapoint type')).toHaveValue('');
+  expect(screen.getByPlaceholderText('Value')).toHaveValue('');
+  expect(screen.getByPlaceholderText('delay')).toHaveValue('');
+  expect(screen.getByPlaceholderText('every')).toHaveValue('');
+});
+
+test('emptying the GA name while typing clears the paired address immediately', () => {
+  localStorage.setItem(ROWS_KEY, JSON.stringify([
+    { address: '1/2/3', name: 'Living room light', dpt: '1.001', value: '', delay: '', every: '' },
+  ]));
+  render(<WriteToBusPanel targets={NAMED} />);
+  const name = screen.getByPlaceholderText('Group name');
+  fireEvent.focus(name);
+  fireEvent.change(name, { target: { value: '' } });
+  expect(name).toHaveValue('');
+  expect(screen.getByPlaceholderText('GA')).toHaveValue('');
+});
+
+test('an already-empty GA name does not clear the address on blur', () => {
+  localStorage.setItem(ROWS_KEY, JSON.stringify([
+    { address: '5/5/5', name: '', dpt: '1.001', value: '', delay: '', every: '' },
+  ]));
+  render(<WriteToBusPanel targets={[]} />);
+  const name = screen.getByPlaceholderText('Group name');
+  fireEvent.focus(name);
+  fireEvent.blur(name);
+  expect(name).toHaveValue('');
+  expect(screen.getByPlaceholderText('GA')).toHaveValue('5/5/5');
+});
+
+test('whitespace-only GA name is non-empty and reverts on blur without clearing the address', () => {
+  localStorage.setItem(ROWS_KEY, JSON.stringify([
+    { address: '1/2/3', name: 'Living room light', dpt: '1.001', value: '', delay: '', every: '' },
+  ]));
+  render(<WriteToBusPanel targets={NAMED} />);
+  const name = screen.getByPlaceholderText('Group name');
+  fireEvent.focus(name);
+  fireEvent.change(name, { target: { value: '   ' } });
+  fireEvent.mouseEnter(name.parentElement!);
+  expect(screen.getByRole('button', { name: 'Clear' })).toBeInTheDocument();
+  fireEvent.blur(name);
+  expect(name).toHaveValue('Living room light');
   expect(screen.getByPlaceholderText('GA')).toHaveValue('1/2/3');
+});
+
+test('whitespace-only GA address is non-empty and reverts on blur without resetting the row', () => {
+  localStorage.setItem(ROWS_KEY, JSON.stringify([
+    { address: '1/2/3', name: 'Living room light', dpt: '1.001', value: '', delay: '', every: '' },
+  ]));
+  render(<WriteToBusPanel targets={NAMED} />);
+  const ga = screen.getByPlaceholderText('GA');
+  fireEvent.focus(ga);
+  fireEvent.change(ga, { target: { value: '   ' } });
+  fireEvent.mouseEnter(ga.parentElement!);
+  expect(screen.getByRole('button', { name: 'Clear' })).toBeInTheDocument();
+  fireEvent.blur(ga);
+  expect(ga).toHaveValue('1/2/3');
+  expect(screen.getByPlaceholderText('Group name')).toHaveValue('Living room light');
 });
 
 test('without a project, complete free-entry GA is kept and invalid reverts', () => {
@@ -2910,7 +3119,14 @@ test('Read with every starts a cyclic read and a Response does not end it', asyn
   });
   history.push(olderResponse, readTg);
   rerender(view(readTg));
-  await waitFor(() => expect(screen.getByText('READ').parentElement?.style.color).toBe('var(--warning-text)'));
+  await waitFor(() => {
+    const status = document.querySelector('[data-status-field]');
+    expect(status?.textContent).toMatch(/READ/);
+    expect(status?.textContent).toMatch(/READ\u00a0-/);
+    const readWord = within(status as HTMLElement).getByText('READ');
+    expect(readWord.parentElement?.style.color).toBe('var(--accent-secondary)');
+    expect(within(status as HTMLElement).getByText('-').style.color).toBe('var(--warning-text)');
+  });
 
   const responseTg = telegramOn('1/2/3', {
     timestamp: '2026-01-01T12:00:02.000000+00:00',
@@ -2922,7 +3138,13 @@ test('Read with every starts a cyclic read and a Response does not end it', asyn
   });
   history.push(responseTg);
   rerender(view(responseTg));
-  await waitFor(() => expect(screen.getByText('READ').parentElement?.style.color).toBe('var(--success)'));
+  await waitFor(() => {
+    const status = document.querySelector('[data-status-field]');
+    expect(status?.textContent).toMatch(/READ/);
+    expect(within(status as HTMLElement).getByText('READ').parentElement?.style.color)
+      .toBe('var(--accent-secondary)');
+    expect(within(status as HTMLElement).getByText('+1').style.color).toBe('var(--success)');
+  });
   expect(document.querySelector('[data-status-field]')?.textContent).not.toMatch(/RESPONSE/);
   expect(screen.getByLabelText(/cyclic read of 1\/2\/3 every 5s/)).toBeInTheDocument();
 
@@ -2934,7 +3156,12 @@ test('Read with every starts a cyclic read and a Response does not end it', asyn
   });
   history.push(nextRead);
   rerender(view(nextRead));
-  await waitFor(() => expect(screen.getByText('READ').parentElement?.style.color).toBe('var(--warning-text)'), { timeout: 2500 });
+  await waitFor(() => {
+    const status = document.querySelector('[data-status-field]');
+    expect(within(status as HTMLElement).getByText('READ').parentElement?.style.color)
+      .toBe('var(--accent-secondary)');
+    expect(within(status as HTMLElement).getByText('-').style.color).toBe('var(--warning-text)');
+  }, { timeout: 2500 });
   expect(screen.getByLabelText(/cyclic read of 1\/2\/3 every 5s/)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: /Write/ })).toBeDisabled();
 });

@@ -6,6 +6,7 @@
  */
 
 import { isTextDptMain, textDptCharWidth } from './knxSend';
+import { valueUnit } from './dpt';
 
 export type BusPayload =
   | boolean
@@ -225,9 +226,140 @@ export function formatDiscreteChoiceLabel(
 export interface BusValueView {
   value_formatted?: string | null;
   value_numeric?: number | null;
-  value_json?: Record<string, unknown> | null;
+  /** Decoded object/bool/string, or undecoded raw byte list from the store. */
+  value_json?: Record<string, unknown> | number[] | null;
   raw_hex?: string | null;
   unit?: string | null;
+}
+
+/** Click-cycle modes for the reusable bus-value display control. */
+export type ValueDisplayMode = 'decoded' | 'decimal' | 'hex' | 'bin' | 'none';
+
+export interface ValueDisplayOption {
+  mode: ValueDisplayMode;
+  /** Plain label used for aria / title (no unit). */
+  label: string;
+  /** Optional unit shown only in decoded mode. */
+  unit?: string;
+}
+
+function normalizeHex(raw: string | null | undefined): string {
+  const hex = (raw ?? '').trim();
+  if (!hex) return '';
+  return hex.toLowerCase().startsWith('0x') ? hex : `0x${hex}`;
+}
+
+function discreteBitsForView(value: BusValueView, dptKey?: string | null): number | null {
+  const json = value.value_json;
+  const fromJson = payloadFromJson(
+    json != null && !Array.isArray(json) ? json : undefined,
+  );
+  if (fromJson != null) {
+    const bits = discretePayloadRawBits(fromJson, dptKey);
+    if (bits != null) return bits;
+  }
+  const parsed = dptKey ? parseDptKey(dptKey) : null;
+  if (parsed?.main === 1) {
+    const bit = coerceBit(value);
+    if (bit != null) return bit ? 1 : 0;
+  }
+  return rawNibble(value);
+}
+
+function decimalLabelForView(value: BusValueView, dptKey?: string | null): string | null {
+  const textMain = dptKey ? parseDptKey(dptKey)?.main : null;
+  if (isTextDptMain(textMain)) return null;
+
+  if (value.value_numeric != null && Number.isFinite(value.value_numeric)) {
+    return String(value.value_numeric);
+  }
+  const bits = discreteBitsForView(value, dptKey);
+  if (bits != null) return String(bits);
+  const hex = (value.raw_hex ?? '').trim().toLowerCase().replace(/^0x/, '');
+  if (/^[0-9a-f]+$/.test(hex)) {
+    const n = Number.parseInt(hex, 16);
+    if (Number.isFinite(n)) return String(n);
+  }
+  return null;
+}
+
+function hexLabelForView(value: BusValueView, dptKey?: string | null): string | null {
+  const raw = normalizeHex(value.raw_hex);
+  if (raw) return raw;
+  const json = value.value_json;
+  if (Array.isArray(json) && json.length > 0 && json.every(b => typeof b === 'number')) {
+    return `0x${json.map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+  }
+  const bits = discreteBitsForView(value, dptKey);
+  const width = discreteDptBitWidth(dptKey);
+  if (bits == null || width == null) return null;
+  const hexDigits = Math.max(1, Math.ceil(width / 4));
+  return `0x${bits.toString(16).toUpperCase().padStart(hexDigits, '0')}`;
+}
+
+function binLabelForView(value: BusValueView, dptKey?: string | null): string | null {
+  const width = discreteDptBitWidth(dptKey);
+  if (width == null) return null;
+  const bits = discreteBitsForView(value, dptKey);
+  if (bits == null) return null;
+  return `0b${bits.toString(2).padStart(width, '0')}`;
+}
+
+export interface BuildValueDisplayModesOptions {
+  /**
+   * When false, omit the decoded facet (no DPT, or payload does not fit the
+   * DPT). Hex remains always available; bin stays ≤4-bit only.
+   */
+  allowDecoded?: boolean;
+}
+
+/**
+ * Builds the click-cycle options for a bus value: decoded → decimal (only when
+ * different from decoded) → hex → binary (≤4-bit discrete DPTs only).
+ */
+export function buildValueDisplayModes(
+  value: BusValueView,
+  dptKey?: string | null,
+  opts?: BuildValueDisplayModesOptions,
+): ValueDisplayOption[] {
+  const allowDecoded = opts?.allowDecoded !== false && !!dptKey?.trim();
+  const modes: ValueDisplayOption[] = [];
+
+  let decodedText = '';
+  if (allowDecoded) {
+    const decoded = formatBusValueForDpt(value, dptKey);
+    decodedText = decoded.text || '';
+    // Skip empty and raw byte-list dumps; never invent a placeholder glyph.
+    if (decodedText && !/^\[\s*-?\d+(\s*,\s*-?\d+)*\s*\]$/.test(decodedText.trim())) {
+      modes.push({ mode: 'decoded', label: decodedText, unit: decoded.unit || undefined });
+    } else {
+      decodedText = '';
+    }
+  }
+
+  const decimal = decimalLabelForView(value, dptKey);
+  if (decimal != null && decimal !== decodedText) {
+    modes.push({ mode: 'decimal', label: decimal });
+  }
+
+  const hex = hexLabelForView(value, dptKey);
+  if (hex) modes.push({ mode: 'hex', label: hex });
+
+  const bin = binLabelForView(value, dptKey);
+  if (bin) modes.push({ mode: 'bin', label: bin });
+
+  return modes;
+}
+
+/** Advance to the next display mode in the available cycle. */
+export function nextValueDisplayMode(
+  modes: readonly ValueDisplayOption[],
+  current: ValueDisplayMode,
+): ValueDisplayMode {
+  if (modes.length === 0) return 'decoded';
+  const idx = modes.findIndex(m => m.mode === current);
+  const next = modes[(idx < 0 ? 0 : idx + 1) % modes.length];
+  return next.mode;
 }
 
 /** Map a bus/telegram value onto the same words the send buttons use for this DPT. */
@@ -283,7 +415,10 @@ export function formatBusValueForDpt(
   const formattedKey = formatted.trim().toLowerCase().replace(/_/g, ' ');
 
   if (choices && choices.length > 0) {
-    const fromJson = payloadFromJson(value.value_json ?? undefined);
+    const json = value.value_json;
+    const fromJson = payloadFromJson(
+      json != null && !Array.isArray(json) ? json : undefined,
+    );
     if (fromJson) {
       const hit = choices.find(c => samePayload(c.payload, fromJson));
       if (hit) return { text: hit.label, unit: '' };
@@ -328,11 +463,11 @@ export function formatBusValueForDpt(
   let text = formatted
     || (value.value_numeric != null ? String(value.value_numeric) : '')
     || value.raw_hex
-    || '—';
-  if (textDpt && text !== '—') {
+    || '';
+  if (textDpt && text) {
     const width = textDptCharWidth(parsed?.main);
     if (width != null) text = text.padEnd(width, ' ').slice(0, width);
   }
-  const unit = text === '—' ? '' : (value.unit ?? '').trim();
+  const unit = text ? valueUnit(value.unit) : '';
   return { text, unit };
 }

@@ -85,6 +85,3 @@ export function useDeviceSelected(address: string): [boolean, () => void] {
   const toggle = useCallback(() => toggleDeviceSelected(address), [address]);
   return [selected.has(address), toggle];
 }
-
-/** Test helper: start from an empty selection. */
-export const resetBuildingSelection = () => update({ devices: [], onlySelected: false });

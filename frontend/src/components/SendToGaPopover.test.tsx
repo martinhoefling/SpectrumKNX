@@ -1,7 +1,9 @@
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { format } from 'date-fns';
-import { SendToGaHost, SendToGaPopover } from './SendToGaPopover';
+import { RESPONSE_BTN_BORDER } from '../utils/buttonStyles';
+import { SendGaCtrlProvider, SendToGaHost, SendToGaPopover } from './SendToGaPopover';
+import { formatDatetimeDisplayLabel } from './TelegramWhenJump';
+import { createTelegramFeed, TelegramFeedContext } from '../hooks/telegramFeed';
 
 function mockFetch(routes: Record<string, unknown>) {
   return vi.fn(async (input: RequestInfo | URL) => {
@@ -45,9 +47,8 @@ test('opens on click, shows the last value and sends a DPT-1 boolean', async () 
   // Last value loads. DPT 1.011 (state) maps Off → inactive.
   await waitFor(() => expect(screen.getByText('inactive')).toBeInTheDocument());
 
-  // Verify that the timestamp is also formatted and displayed.
-  const expectedTime = format(new Date('2026-07-17T09:00:00Z'), 'yyyy-MM-dd HH:mm:ss');
-  expect(screen.getByText(expectedTime)).toBeInTheDocument();
+  // Verify that the timestamp is also formatted and displayed (ISO literal parts, not local TZ).
+  expect(screen.getByLabelText(formatDatetimeDisplayLabel('2026-07-17T09:00:00Z'))).toBeInTheDocument();
   // Without onGotoTelegram there is no jump button.
   expect(screen.queryByRole('button', { name: 'Go to telegram' })).not.toBeInTheDocument();
 
@@ -55,8 +56,10 @@ test('opens on click, shows the last value and sends a DPT-1 boolean', async () 
   expect(screen.getByLabelText('Datapoint type')).toHaveValue('1.011');
   expect(screen.queryByText(/^DPT\s/)).not.toBeInTheDocument();
 
-  const inactive = screen.getByRole('button', { name: /^inactive$/i });
-  const active = screen.getByRole('button', { name: /^active$/i });
+  // Last-value BusValueText is also a button named "inactive"; pick the Write controls.
+  const inWrite = (el: HTMLElement) => el.parentElement?.style.gridArea === 'write';
+  const inactive = screen.getAllByRole('button', { name: /^inactive$/i }).find(inWrite)!;
+  const active = screen.getAllByRole('button', { name: /^active$/i }).find(inWrite)!;
   const read = screen.getByRole('button', { name: /^Read$/i });
   expect(inactive.compareDocumentPosition(active) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   // No value field: delay/every sit to the right of DPT; Read is on the write row.
@@ -72,9 +75,9 @@ test('opens on click, shows the last value and sends a DPT-1 boolean', async () 
   const dpt = screen.getByLabelText('Datapoint type');
   const delay = screen.getByPlaceholderText('delay');
   const every = screen.getByPlaceholderText('every');
-  expect(document.querySelectorAll('[data-seconds-field]')).toHaveLength(2);
-  const schedule = delay.closest('[data-seconds-field]')!.parentElement!.parentElement as HTMLElement;
-  expect(schedule).toBe(every.closest('[data-seconds-field]')!.parentElement!.parentElement);
+  expect(document.querySelectorAll('[data-duration-field]')).toHaveLength(2);
+  const schedule = delay.closest('[data-duration-field]')!.parentElement!.parentElement as HTMLElement;
+  expect(schedule).toBe(every.closest('[data-duration-field]')!.parentElement!.parentElement);
   expect(schedule.style.display).toBe('flex');
   expect(dpt.compareDocumentPosition(delay) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(delay.compareDocumentPosition(every) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -362,8 +365,8 @@ test('triggers a GroupValueRead from the Read button', async () => {
   expect(areas).toContain('"dpt sched"');
   expect(areas).toContain('"value value"');
   expect(areas).toContain('"write read"');
-  expect(delay.closest('[data-seconds-field]')!.parentElement!.parentElement)
-    .toBe(every.closest('[data-seconds-field]')!.parentElement!.parentElement);
+  expect(delay.closest('[data-duration-field]')!.parentElement!.parentElement)
+    .toBe(every.closest('[data-duration-field]')!.parentElement!.parentElement);
   expect(value.compareDocumentPosition(write) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(write.compareDocumentPosition(read) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   fireEvent.click(read);
@@ -402,7 +405,8 @@ test('ctrl-click Read switches to Response mode so Write sends a response', asyn
   fireEvent.change(value, { target: { value: '50' } });
 
   fireEvent.click(screen.getByRole('button', { name: /^Read$/ }), { ctrlKey: true });
-  expect(screen.getByRole('button', { name: /^Response$/ })).toBeInTheDocument();
+  const responseBtn = screen.getByRole('button', { name: /^Response$/ }) as HTMLButtonElement;
+  expect(responseBtn.style.border).toBe(`1px solid ${RESPONSE_BTN_BORDER}`);
   const sentToBus = (url: string) =>
     (url.includes('/api/knx/send') && !url.includes('scheduled')) || url.includes('/api/knx/read');
   expect(fetchMock.mock.calls.some(([u]) => sentToBus(String(u)))).toBe(false);
@@ -471,7 +475,7 @@ test('read wait ends only on Response; Write is ignored; close clears wait', asy
   ).toMatch(/read request sent/i);
   expect(screen.getByText('99')).toBeInTheDocument();
   expect(screen.queryByText('21.5')).not.toBeInTheDocument();
-  expect(screen.getByText(format(new Date('2026-07-17T09:05:01Z'), 'yyyy-MM-dd HH:mm:ss'))).toBeInTheDocument();
+  expect(screen.getByLabelText(formatDatetimeDisplayLabel('2026-07-17T09:05:01Z'))).toBeInTheDocument();
 
   const response = {
     timestamp: '2026-07-17T09:05:02Z',
@@ -916,6 +920,39 @@ test('ctrl-click on hosted trigger calls onCtrlSend and does not open the popove
   expect(screen.queryByText('2/3/4')).not.toBeInTheDocument();
 });
 
+test('ctrl-click and cmd-click on a trigger without onCtrlSend use the shared send action', () => {
+  const onCtrlSend = vi.fn();
+  render(
+    <SendGaCtrlProvider onCtrlSend={onCtrlSend}>
+      <SendToGaPopover address="2/3/4" name="Lamp" dptMain={1} dptSub={1} />
+    </SendGaCtrlProvider>,
+  );
+  const trigger = screen.getByRole('button', { name: /Send to this GA/ });
+  fireEvent.click(trigger, { ctrlKey: true });
+  fireEvent.click(trigger, { metaKey: true });
+  expect(onCtrlSend).toHaveBeenCalledTimes(2);
+  expect(onCtrlSend).toHaveBeenCalledWith({
+    address: '2/3/4',
+    name: 'Lamp',
+    dptMain: 1,
+    dptSub: 1,
+  });
+  expect(screen.queryByText('2/3/4')).not.toBeInTheDocument();
+});
+
+test('an explicit onCtrlSend wins over the shared send action', () => {
+  const own = vi.fn();
+  const shared = vi.fn();
+  render(
+    <SendGaCtrlProvider onCtrlSend={shared}>
+      <SendToGaPopover address="2/3/4" name="Lamp" dptMain={1} dptSub={1} onCtrlSend={own} />
+    </SendGaCtrlProvider>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: /Send to this GA/ }), { ctrlKey: true });
+  expect(own).toHaveBeenCalledTimes(1);
+  expect(shared).not.toHaveBeenCalled();
+});
+
 test('opening a DPT-1 popover focuses the leftmost write button, not on or Read', async () => {
   render(<SendToGaPopover address="1/1/1" dptMain={1} dptSub={1} />);
   fireEvent.click(screen.getByRole('button', { name: /Send to this GA/ }));
@@ -964,7 +1001,7 @@ test('live Write updates last value and timestamp while open', async () => {
   );
   expect(screen.getByText('18.0')).toBeInTheDocument();
   expect(screen.getByText('18.0').closest('[data-bus-pulse]')).toHaveAttribute('data-bus-pulse', 'Outgoing');
-  expect(screen.getByText(format(new Date('2026-07-17T09:10:00Z'), 'yyyy-MM-dd HH:mm:ss'))).toBeInTheDocument();
+  expect(screen.getByLabelText(formatDatetimeDisplayLabel('2026-07-17T09:10:00Z'))).toBeInTheDocument();
 });
 
 test('late loadLast does not overwrite a newer live last value', async () => {
@@ -1020,13 +1057,13 @@ test('jobActive marks the send icon in Outgoing color', () => {
   expect(btn.style.color).toBe('var(--tt-outgoing)');
 });
 
-test('delay and every match the send-panel seconds field chrome', async () => {
+test('delay and every match the send-panel duration field chrome', async () => {
   render(<SendToGaPopover address="1/1/1" dptMain={1} dptSub={1} />);
   fireEvent.click(screen.getByRole('button', { name: /Send to this GA/ }));
 
   const delay = await waitFor(() => screen.getByPlaceholderText('delay'));
   const every = screen.getByPlaceholderText('every');
-  expect(document.querySelectorAll('[data-seconds-field]')).toHaveLength(2);
+  expect(document.querySelectorAll('[data-duration-field]')).toHaveLength(2);
   expect(screen.queryByText('s')).not.toBeInTheDocument();
   expect(delay).toHaveStyle({ textAlign: 'right' });
   expect(every).toHaveStyle({ textAlign: 'right' });
@@ -1035,8 +1072,8 @@ test('delay and every match the send-panel seconds field chrome', async () => {
   fireEvent.change(every, { target: { value: '5' } });
   const units = screen.getAllByText('s');
   expect(units).toHaveLength(2);
-  expect(delay.nextElementSibling).toBe(units[0]);
-  expect(every.nextElementSibling).toBe(units[1]);
+  expect(delay.nextElementSibling).toContainElement(units[0]);
+  expect(every.nextElementSibling).toContainElement(units[1]);
 });
 
 test('active GA job shows panel-like status below the controls with Cancel', async () => {
@@ -1143,6 +1180,86 @@ test('Outgoing and Incoming bus events pulse the send icon in direction colors',
 
     await endSendWritePulse();
     expect(btn).not.toHaveAttribute('data-bus-pulse');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('send icons follow the bus feed: only the icon of the telegram\'s GA pulses', async () => {
+  vi.useFakeTimers();
+  try {
+    const feed = createTelegramFeed();
+    const onBus = (target: string, direction: 'Incoming' | 'Outgoing') => ({
+      timestamp: '2026-07-17T09:09:00Z',
+      telegram_type: 'GroupValueWrite',
+      simplified_type: 'Write',
+      direction,
+      target_address: target,
+      value_formatted: 'On',
+    }) as never;
+    const tree = (withLate: boolean) => (
+      <TelegramFeedContext.Provider value={feed}>
+        <SendToGaHost>
+          <SendToGaPopover address="2/3/4" triggerId="mine" />
+          <SendToGaPopover address="9/9/9" triggerId="other" />
+          {withLate && <SendToGaPopover address="2/3/4" triggerId="late" />}
+        </SendToGaHost>
+      </TelegramFeedContext.Provider>
+    );
+    const { rerender } = render(tree(false));
+    const [mine, other] = screen.getAllByRole('button', { name: /Send to this GA/ });
+    expect(mine).not.toHaveAttribute('data-bus-pulse');
+
+    act(() => feed.emit(onBus('2/3/4', 'Incoming')));
+    expect(mine).toHaveAttribute('data-bus-pulse', 'Incoming');
+    expect(mine.style.color).toBe('var(--tt-incoming)');
+    expect(other).not.toHaveAttribute('data-bus-pulse');
+
+    // An icon that appears while the telegram is still fresh (a row scrolled
+    // into view, the list re-rendered) joins the pulse.
+    rerender(tree(true));
+    const late = screen.getAllByRole('button', { name: /Send to this GA/ })[2];
+    expect(late).toHaveAttribute('data-bus-pulse', 'Incoming');
+
+    await endSendWritePulse();
+    expect(mine).not.toHaveAttribute('data-bus-pulse');
+    expect(late).not.toHaveAttribute('data-bus-pulse');
+
+    act(() => feed.emit(onBus('2/3/4', 'Outgoing')));
+    expect(mine).toHaveAttribute('data-bus-pulse', 'Outgoing');
+    expect(mine.style.color).toBe('var(--tt-outgoing)');
+    expect(other).not.toHaveAttribute('data-bus-pulse');
+    await endSendWritePulse();
+    expect(mine).not.toHaveAttribute('data-bus-pulse');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('a send icon that appears long after the last telegram of its GA does not pulse', async () => {
+  vi.useFakeTimers();
+  try {
+    const feed = createTelegramFeed();
+    feed.emit({
+      timestamp: '2026-07-17T09:09:00Z',
+      telegram_type: 'GroupValueWrite',
+      simplified_type: 'Write',
+      direction: 'Incoming',
+      target_address: '2/3/4',
+      value_formatted: 'On',
+    } as never);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+
+    render(
+      <TelegramFeedContext.Provider value={feed}>
+        <SendToGaHost>
+          <SendToGaPopover address="2/3/4" triggerId="t1" />
+        </SendToGaHost>
+      </TelegramFeedContext.Provider>,
+    );
+    expect(screen.getByRole('button', { name: /Send to this GA/ })).not.toHaveAttribute('data-bus-pulse');
   } finally {
     vi.useRealTimers();
   }
@@ -1342,6 +1459,51 @@ test('incoming pulse uses Incoming color even while a job is active', async () =
   } finally {
     vi.useRealTimers();
   }
+});
+
+test('header drag may leave the table strip into the TT workspace (filter/focus)', async () => {
+  vi.stubGlobal('fetch', mockFetch({ '/api/telegrams': { telegrams: [] } }));
+
+  const { container } = render(
+    <div data-tt-workspace="" style={{ position: 'fixed', top: 100, left: 0, width: 900, height: 300 }}>
+      <div data-telegram-table style={{ position: 'fixed', top: 100, left: 280, width: 400, height: 300 }}>
+        <SendToGaPopover address="1/1/1" dptMain={1} dptSub={1} />
+      </div>
+    </div>,
+  );
+  const workspace = container.querySelector('[data-tt-workspace]') as HTMLElement;
+  const table = container.querySelector('[data-telegram-table]') as HTMLElement;
+  const trigger = screen.getByRole('button', { name: /Send to this GA/ });
+  workspace.getBoundingClientRect = () => ({
+    x: 0, y: 100, top: 100, left: 0, right: 900, bottom: 400, width: 900, height: 300,
+    toJSON() { return this; },
+  });
+  table.getBoundingClientRect = () => ({
+    x: 280, y: 100, top: 100, left: 280, right: 680, bottom: 400, width: 400, height: 300,
+    toJSON() { return this; },
+  });
+  trigger.getBoundingClientRect = () => ({
+    x: 320, y: 180, top: 180, left: 320, right: 344, bottom: 204, width: 24, height: 24,
+    toJSON() { return this; },
+  });
+
+  fireEvent.click(trigger);
+  const handle = await screen.findByTitle('Drag to move');
+  const card = handle.parentElement as HTMLElement;
+  Object.defineProperty(card, 'offsetWidth', { configurable: true, get: () => 200 });
+  Object.defineProperty(card, 'offsetHeight', { configurable: true, get: () => 120 });
+  fireEvent.resize(window);
+
+  // Drag left into the filter pane strip (still inside the workspace).
+  fireEvent.pointerDown(handle, { button: 0, clientX: 400, clientY: 220, pointerId: 1 });
+  fireEvent.pointerMove(handle, { clientX: 80, clientY: 220, pointerId: 1 });
+  fireEvent.pointerUp(handle, { pointerId: 1 });
+
+  await waitFor(() => {
+    const left = Number.parseFloat(card.style.left);
+    expect(left).toBeLessThan(280); // past the table's left edge
+    expect(left).toBeGreaterThanOrEqual(8); // still inside workspace pad
+  });
 });
 
 test('header drag moves the popover inside the TT and clears the marks pill', async () => {

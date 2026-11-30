@@ -1,12 +1,26 @@
-import { DEFAULT_FILTERS, DIRECTIONS, type ActiveFilters } from '../types/filters';
+import { DIRECTIONS, clampQfDeltaToMax, type ActiveFilters, type FilterSet } from '../types/filters';
 import type { LoadedRange } from './historyLoad';
 import { getBasePath } from './basePath';
+import {
+  csvList,
+  parseIndexedFilterSets,
+  readFilterParams,
+  readFiltersEnabled,
+  writeFilterParams,
+  writeFiltersEnabled,
+  writeIndexedFilterSets,
+} from './filterUrl';
 
 /** A visualization view encoded in the URL (#150). */
 export interface VizViewState {
   /** Group addresses to plot (selectedVisualizationTargets). */
   plot: string[];
   filters: ActiveFilters;
+  /** OR filter sets when the share has more than one set. */
+  filterSets?: FilterSet[];
+  activeFilterSetId?: string;
+  /** Master filter; absent → on. */
+  filtersEnabled?: boolean;
   range: LoadedRange;
   limit?: number;
   /** Render only the chart area (iframe/dashboard embedding). */
@@ -35,7 +49,15 @@ export function formatRel(seconds: number): string {
   return `${seconds}s`;
 }
 
-const list = (v: string | null): string[] => (v ? v.split(',').filter(Boolean) : []);
+const list = csvList;
+
+function sanitizeViewFilters(f: ActiveFilters): ActiveFilters {
+  return clampQfDeltaToMax({
+    ...f,
+    directions: f.directions.filter(d => DIRECTIONS.includes(d)),
+    dpts: f.dpts.filter(d => /^\d+(\.\d+)?$/.test(d)),
+  });
+}
 
 /**
  * Parses a shared-view URL query string. Returns null unless `view=viz`
@@ -55,18 +77,21 @@ export function parseViewUrl(search: string): VizViewState | null {
   }
   if (!range) return null;
 
-  const filters: ActiveFilters = {
-    ...DEFAULT_FILTERS,
-    sources: list(p.get('src')),
-    targets: list(p.get('tgt')),
-    types: list(p.get('type')),
-    directions: list(p.get('dir')).filter(d => DIRECTIONS.includes(d)),
-    dpts: list(p.get('dpt')).filter(d => /^\d+(\.\d+)?$/.test(d)),
-    deltaBeforeMs: Math.max(0, Number(p.get('before')) || 0),
-    deltaAfterMs: Math.max(0, Number(p.get('after')) || 0),
-    deltaContextEnabled: p.get('delta_off') !== '1',
-    sourceTargetRelation: p.get('rel_st') === 'OR' ? 'OR' : 'AND',
-  };
+  const indexed = parseIndexedFilterSets(p).map(s => ({
+    ...s,
+    filters: sanitizeViewFilters(s.filters),
+  }));
+  const filters = sanitizeViewFilters(readFilterParams(p));
+  const factive = Number(p.get('factive'));
+  const activeFilterSetId = indexed.length > 0
+    && Number.isFinite(factive)
+    && factive >= 0
+    && factive < indexed.length
+    ? indexed[factive]!.id
+    : indexed[0]?.id;
+  const activeFilters = indexed.length > 0
+    ? (indexed.find(s => s.id === activeFilterSetId) ?? indexed[0]!).filters
+    : filters;
 
   const limit = Number(p.get('limit'));
   const refresh = Number(p.get('refresh'));
@@ -74,7 +99,10 @@ export function parseViewUrl(search: string): VizViewState | null {
 
   return {
     plot: list(p.get('plot')),
-    filters,
+    filters: activeFilters,
+    filterSets: indexed.length > 0 ? indexed : undefined,
+    activeFilterSetId: indexed.length > 0 ? activeFilterSetId : undefined,
+    filtersEnabled: readFiltersEnabled(p),
     range,
     limit: Number.isFinite(limit) && limit > 0 ? limit : undefined,
     embed: p.get('embed') === '1',
@@ -87,6 +115,9 @@ export function parseViewUrl(search: string): VizViewState | null {
 export function buildViewUrl(state: {
   plot: string[];
   filters: ActiveFilters;
+  filterSets?: FilterSet[];
+  activeFilterSetId?: string;
+  filtersEnabled?: boolean;
   range: LoadedRange;
   limit?: number;
   embed?: boolean;
@@ -94,15 +125,13 @@ export function buildViewUrl(state: {
   const p = new URLSearchParams();
   p.set('view', 'viz');
   if (state.plot.length > 0) p.set('plot', state.plot.join(','));
-  const f = state.filters;
-  if (f.sources.length > 0) p.set('src', f.sources.join(','));
-  if (f.targets.length > 0) p.set('tgt', f.targets.join(','));
-  if (f.types.length > 0) p.set('type', f.types.join(','));
-  if (f.directions.length > 0) p.set('dir', f.directions.join(','));
-  if (f.dpts.length > 0) p.set('dpt', f.dpts.join(','));
-  if (f.deltaBeforeMs > 0) p.set('before', String(f.deltaBeforeMs));
-  if (f.deltaAfterMs > 0) p.set('after', String(f.deltaAfterMs));
-  if (!f.deltaContextEnabled) p.set('delta_off', '1');
+  const sets = state.filterSets ?? [];
+  if (sets.length > 1) {
+    writeIndexedFilterSets(p, sets, state.activeFilterSetId);
+  } else {
+    writeFilterParams(p, state.filters);
+  }
+  writeFiltersEnabled(p, state.filtersEnabled !== false);
   // `rel_st` is no longer written — all filters combine with AND (#275). Old links
   // carrying rel_st=OR are still parsed above and load (harmlessly) as AND.
   if (state.range.kind === 'relative') {

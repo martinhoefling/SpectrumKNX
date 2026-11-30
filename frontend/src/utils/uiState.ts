@@ -1,4 +1,5 @@
-import type { QuickPatterns } from './quickFilter';
+import type { QuickFilterColumnEnabled, QuickPatterns } from './quickFilter';
+import { DEFAULT_QUICK_FILTER_COLUMN_ENABLED, migrateLegacyQuickPatterns } from './quickFilter';
 
 export interface UiSessionState {
   quickFilter: {
@@ -7,19 +8,38 @@ export interface UiSessionState {
     /** Each column's two quick-filter rows (#309) — e.g. an address pattern
      * and a name regex, or a from/to range. */
     patterns: QuickPatterns;
+    /** Per-column filter on/off. Absent keys default to on. */
+    columnEnabled: QuickFilterColumnEnabled;
   };
   listFollow: boolean;
   listAnchorKey: string | null;
   /** Quick info bar open/closed state above the telegram list header (#311). */
   infoBarOpen: boolean;
+  /** Send/read (write-to-bus) panel open/closed; absent → closed. */
+  sendPanelOpen: boolean;
   zoomRange: [number, number] | null;
   statsSearch: string;
   buildingSearch: string;
   lastSeenLimit: number;
   lastSeenLive: boolean;
-  lastSeenSearch: string;
   /** Master enable/disable of the filter set (#370); absent → enabled. */
   filtersEnabled: boolean;
+  /** Right focus pane open; absent → closed. */
+  focusOpen: boolean;
+  /** Focus list tab. Absent → group addresses. */
+  focusTab: 'ga' | 'pa';
+  /** Group addresses pinned to the top of Focus. */
+  focusGas: string[];
+  /** Devices pinned to the top of Focus. */
+  focusDevices: string[];
+  focusGaSearch: string;
+  focusDeviceSearch: string;
+  /** Compact: only focused / sticky rows. */
+  focusGaCompact: boolean;
+  focusDeviceCompact: boolean;
+  /** Verdichten: only entries with telegrams in the buffer. */
+  focusGaVerdichten: boolean;
+  focusDeviceVerdichten: boolean;
 }
 
 export const DEFAULT_UI_STATE: UiSessionState = {
@@ -27,17 +47,28 @@ export const DEFAULT_UI_STATE: UiSessionState = {
     open: false,
     enabled: false,
     patterns: {},
+    columnEnabled: { ...DEFAULT_QUICK_FILTER_COLUMN_ENABLED },
   },
   listFollow: true,
   listAnchorKey: null,
   infoBarOpen: false,
+  sendPanelOpen: false,
   zoomRange: null,
   statsSearch: '',
   buildingSearch: '',
   lastSeenLimit: 20,
   lastSeenLive: true,
-  lastSeenSearch: '',
   filtersEnabled: true,
+  focusOpen: false,
+  focusTab: 'ga',
+  focusGas: [],
+  focusDevices: [],
+  focusGaSearch: '',
+  focusDeviceSearch: '',
+  focusGaCompact: false,
+  focusDeviceCompact: false,
+  focusGaVerdichten: false,
+  focusDeviceVerdichten: false,
 };
 
 export const UI_STORAGE_KEY = 'spectrum-knx-ui';
@@ -80,25 +111,47 @@ function sanitize(p: Partial<StoredUiState>): UiSessionState {
     }
   }
 
+  const columnEnabled: QuickFilterColumnEnabled = { ...DEFAULT_QUICK_FILTER_COLUMN_ENABLED };
+  if (q.columnEnabled && typeof q.columnEnabled === 'object' && !Array.isArray(q.columnEnabled)) {
+    for (const [key, val] of Object.entries(q.columnEnabled as Record<string, unknown>)) {
+      if (typeof key !== 'string' || key.length === 0) continue;
+      if (typeof val === 'boolean') columnEnabled[key] = val;
+    }
+  }
+
   const zoom = Array.isArray(p.zoomRange) && p.zoomRange.length === 2 && typeof p.zoomRange[0] === 'number' && typeof p.zoomRange[1] === 'number'
     ? (p.zoomRange as [number, number])
     : null;
+
+  const stringList = (v: unknown): string[] =>
+    Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
 
   return {
     quickFilter: {
       open: typeof q.open === 'boolean' ? q.open : false,
       enabled: typeof q.enabled === 'boolean' ? q.enabled : false,
-      patterns,
+      patterns: migrateLegacyQuickPatterns(patterns),
+      columnEnabled,
     },
     listFollow: typeof p.listFollow === 'boolean' ? p.listFollow : true,
     listAnchorKey: typeof p.listAnchorKey === 'string' ? p.listAnchorKey : null,
     infoBarOpen: typeof p.infoBarOpen === 'boolean' ? p.infoBarOpen : false,
+    sendPanelOpen: typeof p.sendPanelOpen === 'boolean' ? p.sendPanelOpen : false,
     zoomRange: zoom,
     statsSearch: typeof p.statsSearch === 'string' ? p.statsSearch : '',
     buildingSearch: typeof p.buildingSearch === 'string' ? p.buildingSearch : '',
     lastSeenLimit: typeof p.lastSeenLimit === 'number' ? p.lastSeenLimit : 20,
     lastSeenLive: typeof p.lastSeenLive === 'boolean' ? p.lastSeenLive : true,
-    lastSeenSearch: typeof p.lastSeenSearch === 'string' ? p.lastSeenSearch : '',
     filtersEnabled: typeof p.filtersEnabled === 'boolean' ? p.filtersEnabled : true,
+    focusOpen: typeof p.focusOpen === 'boolean' ? p.focusOpen : false,
+    focusTab: p.focusTab === 'pa' ? 'pa' : 'ga',
+    focusGas: stringList(p.focusGas),
+    focusDevices: stringList(p.focusDevices),
+    focusGaSearch: typeof p.focusGaSearch === 'string' ? p.focusGaSearch : '',
+    focusDeviceSearch: typeof p.focusDeviceSearch === 'string' ? p.focusDeviceSearch : '',
+    focusGaCompact: typeof p.focusGaCompact === 'boolean' ? p.focusGaCompact : false,
+    focusDeviceCompact: typeof p.focusDeviceCompact === 'boolean' ? p.focusDeviceCompact : false,
+    focusGaVerdichten: typeof p.focusGaVerdichten === 'boolean' ? p.focusGaVerdichten : false,
+    focusDeviceVerdichten: typeof p.focusDeviceVerdichten === 'boolean' ? p.focusDeviceVerdichten : false,
   };
 }

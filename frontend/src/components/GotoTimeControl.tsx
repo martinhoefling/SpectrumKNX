@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import { format } from 'date-fns';
 import { Clock } from 'lucide-react';
 
+import { ClearableFieldFrame, FIELD_CLEAR_PAD_RIGHT } from './FieldClearButton';
+
 // "Quick goto time" control for the telegram list (#282): a clock button that
 // opens a small time-entry popover. Submitting jumps the list to the telegram
 // nearest that time and (via the parent) stops live-following.
@@ -72,16 +74,19 @@ export const GotoTimeControl: React.FC<GotoTimeControlProps> = ({ seedMs, onGoto
           className="goto-time-popover"
           style={{ position: 'fixed', top: pos.top, left: pos.left, zIndex: 1000 }}
         >
-          <input
-            type="datetime-local"
-            step="1"
-            className="goto-time-input"
-            value={value}
-            autoFocus
-            aria-label="Target time"
-            onChange={e => setValue(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter') submit(); }}
-          />
+          <ClearableFieldFrame value={value} onClear={() => setValue('')} style={{ flex: 1, minWidth: 0 }}>
+            <input
+              type="datetime-local"
+              step="1"
+              className="goto-time-input"
+              value={value}
+              autoFocus
+              aria-label="Target time"
+              onChange={e => setValue(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter') submit(); }}
+              style={{ paddingRight: FIELD_CLEAR_PAD_RIGHT, width: '100%', boxSizing: 'border-box' }}
+            />
+          </ClearableFieldFrame>
           <button className="goto-time-go" onClick={submit} disabled={!value}>Go</button>
         </div>,
         document.body,

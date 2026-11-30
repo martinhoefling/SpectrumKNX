@@ -11,7 +11,12 @@ import {
   type WheelEvent as ReactWheelEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Play } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Play, X } from 'lucide-react';
+
+import { FieldClearSlot } from './FieldClearButton';
+
+import { loadRecentList, pushRecentList, removeRecentList } from '../utils/recentList';
+import { DateTimeInline, DatetimeValueDisplay, formatDatetimeDisplayLabel } from './TelegramWhenJump';
 
 export type DatetimeMode = 'datetime' | 'date' | 'time';
 /**
@@ -53,6 +58,8 @@ interface Props {
   onLive?: () => void;
   /** Decorative field chevron (default true for variant=field). */
   showChevron?: boolean;
+  /** When set, shows an MRU suggestion list for this field. */
+  recentKey?: string;
 }
 
 type Parts = { y: number; mo: number; d: number; h: number; mi: number; s: number };
@@ -98,7 +105,8 @@ function parseParts(value: string, mode: DatetimeMode): Parts | null {
       h: 0, mi: 0, s: 0,
     };
   }
-  const m = value.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?/);
+  // Accept ISO "T" and display-style space between date and time.
+  const m = value.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/);
   if (!m) return null;
   return {
     y: Number(m[1]), mo: Number(m[2]) - 1, d: Number(m[3]),
@@ -106,6 +114,7 @@ function parseParts(value: string, mode: DatetimeMode): Parts | null {
   };
 }
 
+/** Committed / API value — datetime keeps the ISO "T" separator. */
 function formatParts(p: Parts, mode: DatetimeMode, withSeconds: boolean): string {
   const date = dateKey(p.y, p.mo, p.d);
   const time = withSeconds
@@ -114,6 +123,17 @@ function formatParts(p: Parts, mode: DatetimeMode, withSeconds: boolean): string
   if (mode === 'date') return date;
   if (mode === 'time') return time;
   return `${date}T${time}`;
+}
+
+/** Field display — datetime uses a space (no "T"); same segment offsets as ISO. */
+function formatFieldParts(p: Parts, mode: DatetimeMode, withSeconds: boolean): string {
+  const date = dateKey(p.y, p.mo, p.d);
+  const time = withSeconds
+    ? `${pad(p.h)}:${pad(p.mi)}:${pad(p.s)}`
+    : `${pad(p.h)}:${pad(p.mi)}`;
+  if (mode === 'date') return date;
+  if (mode === 'time') return time;
+  return `${date} ${time}`;
 }
 
 function daysInMonth(y: number, mo: number) {
@@ -308,34 +328,26 @@ function clampPartsToDb(
   return p;
 }
 
-/** One step of a field segment; wraps within natural ranges (year free, month/day/time cyclic). */
+/**
+ * One step of a field segment with cascading overflow into neighbouring
+ * units (seconds → minutes → hours → day → month → year).
+ */
 function stepParts(p: Parts, key: SegKey, dir: 1 | -1): Parts {
-  const next = { ...p };
-  if (key === 'year') {
-    next.y = next.y + dir;
-    next.d = clampDay(next.y, next.mo, next.d);
-  } else if (key === 'month') {
-    let mo = next.mo + dir;
-    let y = next.y;
-    if (mo > 11) { mo = 0; y += 1; }
-    if (mo < 0) { mo = 11; y -= 1; }
-    next.mo = mo;
-    next.y = y;
-    next.d = clampDay(y, mo, next.d);
-  } else if (key === 'day') {
-    const dim = daysInMonth(next.y, next.mo);
-    let d = next.d + dir;
-    if (d > dim) d = 1;
-    if (d < 1) d = dim;
-    next.d = d;
-  } else if (key === 'h') {
-    next.h = (next.h + dir + 24) % 24;
-  } else if (key === 'mi') {
-    next.mi = (next.mi + dir + 60) % 60;
-  } else if (key === 's') {
-    next.s = (next.s + dir + 60) % 60;
-  }
-  return next;
+  const dt = new Date(p.y, p.mo, p.d, p.h, p.mi, p.s);
+  if (key === 'year') dt.setFullYear(dt.getFullYear() + dir);
+  else if (key === 'month') dt.setMonth(dt.getMonth() + dir);
+  else if (key === 'day') dt.setDate(dt.getDate() + dir);
+  else if (key === 'h') dt.setHours(dt.getHours() + dir);
+  else if (key === 'mi') dt.setMinutes(dt.getMinutes() + dir);
+  else if (key === 's') dt.setSeconds(dt.getSeconds() + dir);
+  return {
+    y: dt.getFullYear(),
+    mo: dt.getMonth(),
+    d: dt.getDate(),
+    h: dt.getHours(),
+    mi: dt.getMinutes(),
+    s: dt.getSeconds(),
+  };
 }
 
 /**
@@ -366,9 +378,11 @@ export function ThemedDatetimePicker({
   actions = 'standard',
   onLive,
   showChevron,
+  recentKey,
 }: Props) {
   const [open, setOpen] = useState(false);
   const [fieldFocused, setFieldFocused] = useState(false);
+  const [hovered, setHovered] = useState(false);
   /** After Clear: keep the input blank while focused (draft still seeds the calendar). */
   const [cleared, setCleared] = useState(false);
   const [activeSeg, setActiveSeg] = useState<SegKey>(() => fieldSegKeys(mode, withSeconds)[0]);
@@ -376,6 +390,12 @@ export function ThemedDatetimePicker({
   const cardRef = useRef<HTMLDivElement>(null);
   const localInputRef = useRef<HTMLInputElement>(null);
   const skipFocusOpen = useRef(false);
+  const [recentTick, setRecentTick] = useState(0);
+  const recents = useMemo(
+    () => (recentKey ? loadRecentList(recentKey) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [recentKey, recentTick],
+  );
   const digitBuf = useRef('');
   const pendingSelect = useRef<SegKey | null>(null);
   const ignoreSelect = useRef(false);
@@ -396,12 +416,19 @@ export function ThemedDatetimePicker({
   const shown = cleared
     ? ''
     : (fieldFocused || open)
-      ? formatParts(draft, mode, withSeconds)
-      : value;
+      ? formatFieldParts(draft, mode, withSeconds)
+      : (value.trim()
+        ? (() => {
+          const p = parseParts(value, mode);
+          return p ? formatFieldParts(p, mode, withSeconds) : value;
+        })()
+        : '');
   const segs = useMemo(
     () => fieldSegments(shown, mode, withSeconds),
     [shown, mode, withSeconds],
   );
+  /** Unfocused datetime: TT-styled overlay (dim date + emphatic time). */
+  const showStyledOverlay = mode === 'datetime' && !fieldFocused && !cleared && Boolean(shown.trim());
 
   const wasOpen = useRef(false);
   useEffect(() => {
@@ -419,36 +446,36 @@ export function ThemedDatetimePicker({
     }
   }, [open, value, mode]);
 
-  const place = () => {
-    const el = wrapRef.current;
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    const width = mode === 'time' ? 160 : mode === 'date' ? 240 : 360;
-    let left = r.left;
-    if (left + width > window.innerWidth - 8) left = Math.max(8, window.innerWidth - width - 8);
-    let top = r.bottom + 4;
-    const estH = mode === 'time' ? 160 : 320;
-    if (top + estH > window.innerHeight - 8) top = Math.max(8, r.top - estH - 4);
-    setPos({ top, left });
-  };
-
   useLayoutEffect(() => {
     if (!open) return;
-    place();
-    const onScroll = () => place();
-    window.addEventListener('scroll', onScroll, true);
-    window.addEventListener('resize', onScroll);
-    return () => {
-      window.removeEventListener('scroll', onScroll, true);
-      window.removeEventListener('resize', onScroll);
+    const place = () => {
+      const el = wrapRef.current;
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      const width = mode === 'time' ? 160 : mode === 'date' ? 240 : 360;
+      let left = r.left;
+      if (left + width > window.innerWidth - 8) left = Math.max(8, window.innerWidth - width - 8);
+      let top = r.bottom + 4;
+      const recentH = recentKey && recents.length > 0 ? Math.min(140, 28 + recents.length * 28) : 0;
+      const estH = (mode === 'time' ? 160 : 320) + recentH;
+      if (top + estH > window.innerHeight - 8) top = Math.max(8, r.top - estH - 4);
+      setPos({ top, left });
     };
-  }, [open, mode]);
+    place();
+    window.addEventListener('scroll', place, true);
+    window.addEventListener('resize', place);
+    return () => {
+      window.removeEventListener('scroll', place, true);
+      window.removeEventListener('resize', place);
+    };
+  }, [open, mode, recentKey, recents.length]);
 
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
       const n = e.target as Node;
-      if (!cardRef.current?.contains(n) && !wrapRef.current?.contains(n)) setOpen(false);
+      if (cardRef.current?.contains(n) || wrapRef.current?.contains(n)) return;
+      setOpen(false);
     };
     document.addEventListener('mousedown', onDown);
     return () => document.removeEventListener('mousedown', onDown);
@@ -458,6 +485,34 @@ export function ThemedDatetimePicker({
   const openPicker = () => {
     if (disabled) return;
     setOpen(true);
+  };
+
+  const rememberRecent = (val: string) => {
+    if (!recentKey || !val.trim()) return;
+    pushRecentList(recentKey, val);
+    setRecentTick(t => t + 1);
+  };
+
+  const applyRecentValue = (val: string) => {
+    setCleared(!val.trim());
+    const p = parseParts(val, mode) ?? parseParts('', mode)!;
+    const formatted = formatParts(p, mode, withSeconds);
+    setDraft(p);
+    setViewY(p.y);
+    setViewMo(p.mo);
+    onChange(formatted);
+    dirty.current = false;
+    valueAtFocus.current = formatted;
+    rememberRecent(formatted);
+    skipFocusOpen.current = true;
+    closePicker();
+    queueMicrotask(() => localInputRef.current?.focus());
+  };
+
+  const forgetRecent = (val: string) => {
+    if (!recentKey) return;
+    removeRecentList(recentKey, val);
+    setRecentTick(t => t + 1);
   };
 
   const commitDraft = (p: Parts = draft) => {
@@ -477,6 +532,7 @@ export function ThemedDatetimePicker({
     onChange(formatted);
     valueAtFocus.current = formatted;
     dirty.current = false;
+    rememberRecent(formatted);
   };
 
   const selectSeg = (key: SegKey, keepDigits = false) => {
@@ -484,7 +540,7 @@ export function ThemedDatetimePicker({
     pendingSelect.current = key;
     setActiveSeg(key);
     const el = localInputRef.current;
-    const text = formatParts(draft, mode, withSeconds);
+    const text = formatFieldParts(draft, mode, withSeconds);
     const list = fieldSegments(text, mode, withSeconds);
     const seg = list.find(s => s.key === key);
     if (el && seg) {
@@ -592,6 +648,20 @@ export function ThemedDatetimePicker({
     setViewY(y);
   };
 
+  const canShiftYear = (dir: 1 | -1) => {
+    const y = viewY + dir;
+    const first = dateKey(y, 0, 1);
+    const last = dateKey(y, 11, 31);
+    if (minDate && last < minDate) return false;
+    if (maxDate && first > maxDate) return false;
+    return true;
+  };
+
+  const shiftYear = (dir: 1 | -1) => {
+    if (!canShiftYear(dir)) return;
+    setViewY(viewY + dir);
+  };
+
   const pickDay = (y: number, mo: number, d: number) => {
     const next = { ...draft, y, mo, d };
     markDirty();
@@ -673,7 +743,7 @@ export function ThemedDatetimePicker({
       ? 'YYYY-MM-DD'
       : mode === 'time'
         ? (withSeconds ? 'HH:mm:ss' : 'HH:mm')
-        : (withSeconds ? 'YYYY-MM-DDTHH:mm:ss' : 'YYYY-MM-DDTHH:mm'));
+        : (withSeconds ? 'YYYY-MM-DD HH:mm:ss' : 'YYYY-MM-DD HH:mm'));
 
   const setInputRef = (el: HTMLInputElement | null) => {
     localInputRef.current = el;
@@ -812,9 +882,21 @@ export function ThemedDatetimePicker({
     if (hit) selectSeg(hit.key);
   };
 
+  const onFieldWheel = (e: ReactWheelEvent) => {
+    if (disabled || !fieldFocused) return;
+    // Input-field segments: no wheel while the field is empty (Clear / blank).
+    if (cleared || !shown.trim()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    digitBuf.current = '';
+    if (!open && openOnFocus) openPicker();
+    bumpSeg(activeSeg, e.deltaY < 0 ? 1 : -1);
+  };
+
   const onWrapMouseDown = (e: ReactMouseEvent) => {
     if (disabled) return;
     const target = e.target as HTMLElement;
+    if (target.closest('[data-field-clear], [data-field-clear-slot]')) return;
     if (target === localInputRef.current || localInputRef.current?.contains(target)) {
       if (!open) openPicker();
       return;
@@ -829,6 +911,9 @@ export function ThemedDatetimePicker({
     }
     localInputRef.current?.focus();
   };
+
+  // Blanks count as content — Clear stays available until the value is truly ''.
+  const canClearField = !disabled && value !== '' && !cleared;
 
   const keepFieldFocus = (e: ReactMouseEvent) => {
     e.preventDefault();
@@ -894,14 +979,42 @@ export function ThemedDatetimePicker({
         ref={wrapRef}
         style={{ display: 'inline-flex', alignItems: 'center', width: '100%', minWidth: 0, position: 'relative', flex: variant === 'bare' ? '1 1 auto' : undefined }}
         onMouseDown={onWrapMouseDown}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
       >
+        {showStyledOverlay && (
+          <DateTimeInline
+            timestamp={value}
+            withSeconds={withSeconds}
+            aria-hidden
+            style={{
+              position: 'absolute',
+              left: variant === 'bare' ? 0 : 7,
+              right: chevronVisible ? 18 : (variant === 'bare' ? 0 : 7),
+              top: '50%',
+              transform: 'translateY(-50%)',
+              pointerEvents: 'none',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              fontSize: 'inherit',
+              zIndex: 1,
+            }}
+          />
+        )}
         <input
           // eslint-disable-next-line react-hooks/immutability -- callback ref merges the local node with inputRef
           ref={setInputRef}
           type="text"
           disabled={disabled}
           className={className}
-          style={fieldStyle}
+          style={{
+            ...fieldStyle,
+            ...(showStyledOverlay
+              ? { color: 'transparent', caretColor: 'transparent' }
+              : null),
+            position: 'relative',
+            zIndex: 2,
+          }}
           value={shown}
           placeholder={displayPlaceholder}
           aria-label={ariaLabel}
@@ -943,6 +1056,7 @@ export function ThemedDatetimePicker({
             }
           }}
           onMouseUp={onInputMouseUp}
+          onWheel={onFieldWheel}
           onBlur={() => {
             setFieldFocused(false);
             digitBuf.current = '';
@@ -951,6 +1065,8 @@ export function ThemedDatetimePicker({
               dirty.current = false;
             } else if (dirty.current) {
               commitDraft();
+            } else if (value.trim()) {
+              rememberRecent(value);
             }
             closePicker();
             onBlur?.();
@@ -959,7 +1075,6 @@ export function ThemedDatetimePicker({
         />
         {chevronVisible && (
           <span
-            aria-hidden
             style={{
               position: 'absolute',
               right: 4,
@@ -967,11 +1082,26 @@ export function ThemedDatetimePicker({
               transform: 'translateY(-50%)',
               color: 'var(--text-dim)',
               padding: 2,
-              pointerEvents: 'none',
               display: 'inline-flex',
+              zIndex: 3,
+              pointerEvents: canClearField && hovered ? 'auto' : 'none',
             }}
           >
-            <ChevronDown size={14} />
+            <FieldClearSlot
+              showClear={canClearField && hovered}
+              onClear={() => {
+                runClear();
+                // Keep focus without reopening the picker (onFocus would openOnFocus).
+                skipFocusOpen.current = true;
+                localInputRef.current?.focus();
+              }}
+              disabled={disabled}
+              size={14}
+            >
+              <span aria-hidden style={{ display: 'inline-flex', pointerEvents: 'none' }}>
+                <ChevronDown size={14} />
+              </span>
+            </FieldClearSlot>
           </span>
         )}
       </div>
@@ -1001,9 +1131,39 @@ export function ThemedDatetimePicker({
                   </button>
                   <div
                     data-cal-heading
-                    style={{ fontWeight: 600, fontSize: '0.78rem', textAlign: 'center', minWidth: 120 }}
+                    style={{
+                      fontWeight: 600,
+                      fontSize: '0.78rem',
+                      textAlign: 'center',
+                      minWidth: 120,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '0.35rem',
+                    }}
                   >
-                    {MONTHS[viewMo]} {viewY}
+                    <span
+                      data-cal-month
+                      onWheel={(e: ReactWheelEvent) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        shiftMonth(e.deltaY < 0 ? 1 : -1);
+                      }}
+                      style={{ cursor: 'default' }}
+                    >
+                      {MONTHS[viewMo]}
+                    </span>
+                    <span
+                      data-cal-year
+                      onWheel={(e: ReactWheelEvent) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        shiftYear(e.deltaY < 0 ? 1 : -1);
+                      }}
+                      style={{ cursor: 'default' }}
+                    >
+                      {viewY}
+                    </span>
                   </div>
                   <button
                     type="button"
@@ -1064,8 +1224,8 @@ export function ThemedDatetimePicker({
               style={{
                 display: 'flex',
                 flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'flex-end',
+                alignItems: 'stretch',
+                justifyContent: mode === 'date' ? 'space-between' : 'flex-start',
                 gap: '0.35rem',
                 paddingLeft: mode === 'time' ? 0 : 4,
                 borderLeft: mode === 'time' ? 'none' : '1px solid var(--border-subtle)',
@@ -1073,8 +1233,23 @@ export function ThemedDatetimePicker({
                 alignSelf: 'stretch',
               }}
             >
+              <div
+                data-clear-row
+                style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center' }}
+              >
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-label="Clear"
+                  style={chipBtn(false)}
+                  onClick={runClear}
+                >
+                  Clear
+                </button>
+              </div>
+
               {mode !== 'date' && (
-                <div style={{ display: 'flex', gap: '0.25rem', alignItems: 'center', marginBottom: '0.15rem' }}>
+                <div style={{ display: 'flex', gap: '0.25rem', alignItems: 'center', justifyContent: 'center', marginBottom: '0.15rem' }}>
                   {timeSpin('h', 'HH', draft.h, 23)}
                   <span style={{ color: 'var(--text-dim)', marginTop: 18 }}>:</span>
                   {timeSpin('mi', 'MM', draft.mi, 59)}
@@ -1087,28 +1262,25 @@ export function ThemedDatetimePicker({
                 </div>
               )}
 
-              <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  gap: 4,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  marginTop: mode === 'date' ? 'auto' : undefined,
+                }}
+              >
                 {actions === 'since' && (
-                  <>
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      aria-label="Since"
-                      style={chipBtn(true)}
-                      onClick={runOk}
-                    >
-                      Since…
-                    </button>
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      aria-label="Clear"
-                      style={chipBtn(false)}
-                      onClick={runClear}
-                    >
-                      Clear
-                    </button>
-                  </>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    aria-label="Since"
+                    style={chipBtn(true)}
+                    onClick={runOk}
+                  >
+                    Since…
+                  </button>
                 )}
                 {actions === 'before' && (
                   <>
@@ -1139,28 +1311,10 @@ export function ThemedDatetimePicker({
                     >
                       <Play size={14} fill="currentColor" />
                     </button>
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      aria-label="Clear"
-                      style={chipBtn(false)}
-                      onClick={runClear}
-                    >
-                      Clear
-                    </button>
                   </>
                 )}
                 {actions === 'standard' && (
                   <>
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      aria-label="Clear"
-                      style={chipBtn(false)}
-                      onClick={runClear}
-                    >
-                      Clear
-                    </button>
                     <button
                       type="button"
                       tabIndex={-1}
@@ -1185,6 +1339,76 @@ export function ThemedDatetimePicker({
               </div>
             </div>
           </div>
+          {recentKey && recents.length > 0 && (
+            <div
+              data-datetime-recents
+              role="listbox"
+              aria-label="Recent date values"
+              style={{
+                borderTop: '1px solid var(--border-subtle)',
+                paddingTop: '0.4rem',
+                marginTop: '0.15rem',
+                maxHeight: 140,
+                overflowY: 'auto',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 2,
+              }}
+            >
+              {recents.map(val => {
+                const label = formatDatetimeDisplayLabel(val, mode, withSeconds);
+                return (
+                <div
+                  key={val}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.15rem',
+                    borderRadius: 6,
+                  }}
+                >
+                  <button
+                    type="button"
+                    role="option"
+                    tabIndex={-1}
+                    aria-label={`Use recent ${label}`}
+                    onClick={() => applyRecentValue(val)}
+                    style={{
+                      flex: '1 1 auto',
+                      minWidth: 0,
+                      textAlign: 'left',
+                      border: 'none',
+                      borderRadius: 6,
+                      cursor: 'pointer',
+                      padding: '0.3rem 0.45rem',
+                      background: 'transparent',
+                      color: 'inherit',
+                      font: 'inherit',
+                      fontSize: '0.72rem',
+                    }}
+                  >
+                    <DatetimeValueDisplay value={val} mode={mode} withSeconds={withSeconds} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    tabIndex={-1}
+                    aria-label="Remove from recents"
+                    title="Remove from recents"
+                    onClick={() => forgetRecent(val)}
+                    style={{
+                      color: 'var(--text-dim)',
+                      padding: '0.15rem',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+                );
+              })}
+            </div>
+          )}
         </div>,
         document.body,
       )}

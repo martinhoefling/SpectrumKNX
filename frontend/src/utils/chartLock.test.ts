@@ -2,7 +2,9 @@ import { describe, it, expect } from 'vitest';
 import { splitLockedBuckets } from './chartLock';
 import type { ChartBucket, ChartSeries } from '../hooks/useChartData';
 
-const series = (address: string): ChartSeries => ({ address, name: address, data: [1], real: [true] });
+const series = (address: string): ChartSeries => ({
+  address, name: address, data: [1], real: [true], views: [{ value_numeric: 1 }],
+});
 
 const bucket = (unit: string, addresses: string[]): ChartBucket => ({
   unit, isBinary: false, isEvents: false, timestamps: [1000], series: addresses.map(series),

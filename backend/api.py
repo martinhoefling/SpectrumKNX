@@ -242,6 +242,7 @@ async def get_telegrams(
     source_address: str | None = None,
     target_address: str | None = None,
     telegram_type: str | None = None,
+    direction: str | None = None,
     dpt_main: str | None = None,
     start_time: datetime | None = None,
     end_time: datetime | None = None,
@@ -255,6 +256,7 @@ async def get_telegrams(
     source_list = [s.strip() for s in source_address.split(",")] if source_address else []
     target_list = [s.strip() for s in target_address.split(",")] if target_address else []
     type_list = [s.strip() for s in telegram_type.split(",")] if telegram_type else []
+    direction_list = [s.strip() for s in direction.split(",") if s.strip()] if direction else []
 
     # Map simplified types to technical names
     type_map_reverse = {"Write": "GroupValueWrite", "Read": "GroupValueRead", "Response": "GroupValueResponse"}
@@ -276,6 +278,7 @@ async def get_telegrams(
         sources=source_list,
         destinations=target_list,
         telegram_types=type_list_db,
+        directions=direction_list,
         dpts=dpt_pairs,
         start_time=start_time,
         end_time=end_time,
@@ -1508,6 +1511,7 @@ async def export_telegrams(
     source_address: str | None = None,
     target_address: str | None = None,
     telegram_type: str | None = None,
+    direction: str | None = None,
     start_time: datetime | None = None,
     end_time: datetime | None = None,
     limit: int = 500_000,
@@ -1527,6 +1531,7 @@ async def export_telegrams(
         telegram_types=[type_map_reverse.get(t.strip(), t.strip()) for t in telegram_type.split(",")]
         if telegram_type
         else [],
+        directions=[s.strip() for s in direction.split(",") if s.strip()] if direction else [],
         start_time=start_time,
         end_time=end_time,
         limit=min(EXPORT_PAGE_SIZE, limit),

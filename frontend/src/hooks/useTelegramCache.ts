@@ -3,6 +3,14 @@ import type { Telegram } from './useWebSocket';
 import { apiUrl } from '../utils/basePath';
 import { toEntry, telegramTs, type TelegramEntry } from '../utils/telegramId';
 import { tagListEdge } from '../utils/listEdge';
+import {
+  applyGaReadResponse,
+  cloneGaReadResponseIndex,
+  createGaReadResponseIndex,
+  rebuildGaReadResponseIndex,
+  retractGaReadResponse,
+  type GaReadResponseIndex,
+} from '../utils/groupValueEvents';
 import { TelegramBufferService } from '../services/telegram-buffer-service';
 import { TelegramCacheService, MAX_CACHE_SIZE } from '../services/telegram-cache-service';
 import {
@@ -77,8 +85,18 @@ export interface TelegramCache {
    * (published list plus pause backlog).
    */
   ingested: Telegram[];
+  /**
+   * Incremental Read/Response index for `ingested` (not the medium buffer).
+   * New object identity when a Read/Response actually changes the index.
+   */
+  gaReadResponseIndex: GaReadResponseIndex;
   /** Ingest a live telegram from the WebSocket. */
   addLive: (t: Telegram) => void;
+  /**
+   * Ingest several live telegrams (arrival order) with a single list update.
+   * Same result as calling `addLive` for each.
+   */
+  addLiveBatch: (batch: readonly Telegram[]) => void;
   /** Reflect the WS connection so offline windows become coverage gaps. */
   setConnected: (connected: boolean) => void;
   /** Freeze/unfreeze the published snapshot; ingestion continues while paused. */
@@ -99,11 +117,20 @@ export interface TelegramCache {
    */
   revealPaused: (n: number) => number;
   /**
+   * Publish the entire pause backlog into the snapshot while staying paused —
+   * same end state as a brief unpause/re-pause, without flipping `pausedRef`
+   * (so callers never enter live mode).
+   */
+  flushPauseBacklog: () => void;
+  /**
    * Load a time range: cache hits appear immediately, gaps fetch in background.
    * `direction` selects paging order (default backward = newest-first).
    */
   loadRange: (startMs: number, endMs: number, direction?: FillDirection) => Promise<void>;
-  /** True while any backend history fetch is in flight (#222). */
+  /**
+   * True while a history load is still filling the in-memory buffer (#222).
+   * Clears once paging switches to silent IDB/coverage fill on a full buffer.
+   */
   isLoading: boolean;
   /** Last background load failure, cleared by the next successful load. */
   loadError: string | null;
@@ -183,6 +210,12 @@ export function useTelegramCache(maxSize: number, restoreFromCache = true): Tele
   const [telegrams, setTelegrams] = useState<Telegram[]>([]);
   /** Mirrors `telegrams` for prepends that must not wait on the next render. */
   const telegramsRef = useRef<Telegram[]>([]);
+  /** Read/Response index for the ingested view; mutated in place, epoch for React. */
+  const gaReadIndexRef = useRef<GaReadResponseIndex>(createGaReadResponseIndex());
+  const [gaReadIndexEpoch, setGaReadIndexEpoch] = useState(0);
+  const bumpGaReadIndex = useCallback(() => {
+    setGaReadIndexEpoch(e => e + 1);
+  }, []);
   /**
    * Oldest published rows the buffer has evicted since the last publish, while
    * paused. Applied as a tail drop on the next reveal so the list stays the
@@ -233,8 +266,11 @@ export function useTelegramCache(maxSize: number, restoreFromCache = true): Tele
     const snap = bufferRef.current!.snapshot;
     const visible = Math.max(0, snap.length - Math.max(0, hidden));
     pendingDropRef.current = 0;
-    commitTelegrams(snap.slice(0, visible).map(e => e.telegram).reverse());
-  }, [commitTelegrams]);
+    const next = snap.slice(0, visible).map(e => e.telegram).reverse();
+    gaReadIndexRef.current = rebuildGaReadResponseIndex(next);
+    bumpGaReadIndex();
+    commitTelegrams(next);
+  }, [commitTelegrams, bumpGaReadIndex]);
 
   /**
    * Prepends `head` (newest first) onto the published list and drops `drop`
@@ -251,9 +287,19 @@ export function useTelegramCache(maxSize: number, restoreFromCache = true): Tele
       : removed === 0
         ? head.concat(prev)
         : head.concat(prev.slice(0, keep));
+    let changed = false;
+    for (const t of head) {
+      if (applyGaReadResponse(gaReadIndexRef.current, t)) changed = true;
+    }
+    if (removed > 0) {
+      for (const t of prev.slice(keep)) {
+        if (retractGaReadResponse(gaReadIndexRef.current, t, next)) changed = true;
+      }
+    }
     pendingDropRef.current = 0;
     commitTelegrams(tagListEdge(next, prev, 0, head.length, keep));
-  }, [commitTelegrams]);
+    if (changed) bumpGaReadIndex();
+  }, [commitTelegrams, bumpGaReadIndex]);
 
   /** Publishes the buffer as a newest-first snapshot unless frozen by pause. */
   const publish = useCallback(() => {
@@ -295,8 +341,10 @@ export function useTelegramCache(maxSize: number, restoreFromCache = true): Tele
    * - `forward`: oldest-first; budget cut-off leaves the newer remainder
    *
    * When `skipBufferFullBreak` is true (user-initiated loads), the full-buffer
-   * early break (#313) is disabled so the entire requested range is fetched and
-   * persisted to IDB, even if the in-memory buffer evicts entries (#317).
+   * early break (#313) is disabled so the requested range is still fetched and
+   * persisted to IDB (#317). Once further chunks would only be evicted from the
+   * in-memory buffer, merging stops and `onEnterIdbOnly` fires so the spinner
+   * can clear while the silent IDB/coverage fill continues.
    */
   const fetchGapProgressive = useCallback(
     async (
@@ -305,30 +353,40 @@ export function useTelegramCache(maxSize: number, restoreFromCache = true): Tele
       budget: number,
       skipBufferFullBreak = false,
       direction: FillDirection = 'backward',
+      onEnterIdbOnly?: () => void,
     ): Promise<number> => {
       const gen = loadGenerationRef.current;
       const forward = direction === 'forward';
       let cursor = forward ? gapStart : gapEnd;
       let fetched = 0;
+      let idbOnly = false;
       while ((forward ? cursor <= gapEnd : cursor >= gapStart) && fetched < budget) {
         // Once the buffer is full, overflow drops the oldest rows. Backward
-        // paging below oldestTs would only fetch discardable chunks — stop.
-        // Forward paging below oldestTs skips ahead (leave that remainder
-        // uncovered); paging above newestTs is kept, so it continues (#313).
-        // User-initiated loads bypass this (#317).
-        if (!skipBufferFullBreak) {
-          const buf = bufferRef.current!;
-          const decision = resolveFullBufferPaging({
-            forward,
-            bufferFull: buf.length >= maxSize,
-            cursor,
-            oldestTs: buf.oldestTs,
-          });
-          if (decision.action === 'break') break;
-          if (decision.action === 'skip') {
+        // paging below oldestTs would only fetch discardable chunks — stop
+        // for automatic fills (#313). Forward paging below oldestTs skips
+        // ahead (leave that remainder uncovered); paging above newestTs is
+        // kept, so it continues.
+        // User-initiated loads keep fetching for IDB/coverage (#317) but
+        // switch to idb-only (no in-memory merge, spinner released).
+        const buf = bufferRef.current!;
+        const decision = resolveFullBufferPaging({
+          forward,
+          bufferFull: buf.length >= maxSize,
+          cursor,
+          oldestTs: buf.oldestTs,
+        });
+        if (decision.action !== 'continue') {
+          if (!skipBufferFullBreak) {
+            if (decision.action === 'break') break;
             cursor = decision.cursor;
             continue;
           }
+          if (!idbOnly) {
+            idbOnly = true;
+            onEnterIdbOnly?.();
+          }
+          // Do not apply forward-skip: the silent fill must cover the whole
+          // requested gap, including the discardable older remainder.
         }
         const limit = Math.min(HISTORY_CHUNK_SIZE, budget - fetched);
         const windowStart = forward ? cursor : gapStart;
@@ -344,7 +402,7 @@ export function useTelegramCache(maxSize: number, restoreFromCache = true): Tele
           else coverageRef.current!.addCovered(gapStart, cursor);
           break;
         }
-        if (mergeIntoBuffer(entries)) publish();
+        if (!idbOnly && mergeIntoBuffer(entries)) publish();
         // Mark the range covered only once its rows are actually persisted. If
         // the cache write fails (e.g. IndexedDB quota), leaving coverage claiming
         // a range the cache can't serve surfaces later as a permanent gap (#317).
@@ -387,7 +445,7 @@ export function useTelegramCache(maxSize: number, restoreFromCache = true): Tele
    * chunk, up to `budget` telegrams total. The far-side remainder of the gap
    * where the budget runs out stays uncovered for on-demand loading (#284).
    *
-   * `skipBufferFullBreak` is forwarded to `fetchGapProgressive` (#317).
+   * `skipBufferFullBreak` / `onEnterIdbOnly` are forwarded to `fetchGapProgressive`.
    */
   const fillGapsBudgeted = useCallback(
     async (
@@ -396,6 +454,7 @@ export function useTelegramCache(maxSize: number, restoreFromCache = true): Tele
       budget: number,
       skipBufferFullBreak = false,
       direction: FillDirection = 'backward',
+      onEnterIdbOnly?: () => void,
     ) => {
       const gen = loadGenerationRef.current;
       const gaps = coverageRef.current!.gaps(startMs, endMs);
@@ -403,14 +462,14 @@ export function useTelegramCache(maxSize: number, restoreFromCache = true): Tele
       if (direction === 'forward') {
         for (let i = 0; i < gaps.length && remaining > 0; i++) {
           remaining -= await fetchGapProgressive(
-            gaps[i][0], gaps[i][1], remaining, skipBufferFullBreak, direction,
+            gaps[i][0], gaps[i][1], remaining, skipBufferFullBreak, direction, onEnterIdbOnly,
           );
           if (loadGenerationRef.current !== gen) return;
         }
       } else {
         for (let i = gaps.length - 1; i >= 0 && remaining > 0; i--) {
           remaining -= await fetchGapProgressive(
-            gaps[i][0], gaps[i][1], remaining, skipBufferFullBreak, direction,
+            gaps[i][0], gaps[i][1], remaining, skipBufferFullBreak, direction, onEnterIdbOnly,
           );
           // A buffer clear invalidated this load — don't start further gaps (#339).
           if (loadGenerationRef.current !== gen) return;
@@ -422,24 +481,35 @@ export function useTelegramCache(maxSize: number, restoreFromCache = true): Tele
   );
 
   /** Fills every uncovered sub-range of [startMs, endMs], bounded by the buffer size.
-   *  `skipBufferFullBreak` is forwarded to `fetchGapProgressive` (#317). */
+   *  `skipBufferFullBreak` / `onEnterIdbOnly` are forwarded to `fetchGapProgressive`. */
   const fillGaps = useCallback(
-    (startMs: number, endMs: number, skipBufferFullBreak = false, direction: FillDirection = 'backward') =>
-      fillGapsBudgeted(startMs, endMs, maxSize, skipBufferFullBreak, direction),
+    (
+      startMs: number,
+      endMs: number,
+      skipBufferFullBreak = false,
+      direction: FillDirection = 'backward',
+      onEnterIdbOnly?: () => void,
+    ) => fillGapsBudgeted(startMs, endMs, maxSize, skipBufferFullBreak, direction, onEnterIdbOnly),
     [fillGapsBudgeted, maxSize],
   );
 
   /** Wraps a background load with the shared loading/error state. */
   const runLoad = useCallback(
-    async (work: () => Promise<void>) => {
+    async (work: (helpers: { releaseSpinner: () => void }) => Promise<void>) => {
       setActiveLoads(n => n + 1);
+      let spinnerHeld = true;
+      const releaseSpinner = () => {
+        if (!spinnerHeld) return;
+        spinnerHeld = false;
+        setActiveLoads(n => n - 1);
+      };
       try {
-        await work();
+        await work({ releaseSpinner });
         setLoadError(null);
       } catch (err) {
         setLoadError(err instanceof Error ? err.message : 'History load failed');
       } finally {
-        setActiveLoads(n => n - 1);
+        releaseSpinner();
       }
     },
     [],
@@ -447,15 +517,17 @@ export function useTelegramCache(maxSize: number, restoreFromCache = true): Tele
 
   const loadRange = useCallback(
     (startMs: number, endMs: number, direction: FillDirection = 'backward') =>
-      runLoad(async () => {
+      runLoad(async ({ releaseSpinner }) => {
         const gen = loadGenerationRef.current;
         // Cache hits paint immediately; the backend only fills the gaps.
         const cached = await cacheRef.current!.loadRange(startMs, endMs).catch(() => []);
         // A buffer clear during the cache read invalidates this load (#339).
         if (loadGenerationRef.current !== gen) return;
         if (cached.length > 0 && mergeIntoBuffer(cached)) publish();
-        // User-initiated: bypass the full-buffer early break (#317).
-        await fillGaps(startMs, endMs, /* skipBufferFullBreak */ true, direction);
+        // User-initiated: keep paging for IDB/coverage when the buffer is full
+        // (#317), but drop the spinner and stop merging once chunks would only
+        // be evicted from RAM.
+        await fillGaps(startMs, endMs, /* skipBufferFullBreak */ true, direction, releaseSpinner);
       }),
     [runLoad, mergeIntoBuffer, publish, fillGaps],
   );
@@ -577,44 +649,85 @@ export function useTelegramCache(maxSize: number, restoreFromCache = true): Tele
     }
   }, [maxSize, trackRemoved, publish]);
 
-  const addLive = useCallback(
-    (t: Telegram) => {
-      const entry = toEntry(t);
-      // A gap fetch racing the live stream may already have delivered this row.
-      if (idsRef.current.has(entry.id)) return;
-      const removed = bufferRef.current!.add(entry);
-      trackRemoved(removed);
-      idsRef.current.add(entry.id);
-      coverageRef.current!.extendLive(entry.ts);
-      pendingRef.current.push(entry);
-      if (pendingRef.current.length >= FLUSH_BATCH_SIZE) {
-        const batch = pendingRef.current;
-        pendingRef.current = [];
-        pendingStoreCountRef.current++;
-        cacheRef.current!.store(batch).then(
-          () => { pendingStoreCountRef.current--; saveCoverage(); },
-          () => { pendingStoreCountRef.current--; },
-        );
-      }
-      if (pausedRef.current) {
-        if (!structuralWhilePausedRef.current) {
-          const room = telegramsRef.current.length - pendingDropRef.current;
-          pendingDropRef.current += Math.min(removed.length, Math.max(0, room));
+  /**
+   * Ingests live telegrams in arrival order and publishes them once. The result
+   * is the one `addLive` gives telegram by telegram; a busy bus then costs one
+   * list update per batch instead of one per telegram.
+   */
+  const addLiveBatch = useCallback(
+    (batch: readonly Telegram[]) => {
+      const paused = pausedRef.current;
+      /** Playing: accepted telegrams, oldest first. */
+      const accepted: Telegram[] = [];
+      let evicted = 0;
+      let inOrder = true;
+      const published = telegramsRef.current;
+      let newestTs = published.length > 0 ? telegramTs(published[0]) : -Infinity;
+      /** Paused: backlog arrivals and whether the read index moved. */
+      let backlogged = 0;
+      let indexChanged = false;
+
+      for (const t of batch) {
+        const entry = toEntry(t);
+        // A gap fetch racing the live stream may already have delivered this row.
+        if (idsRef.current.has(entry.id)) continue;
+        const removed = bufferRef.current!.add(entry);
+        trackRemoved(removed);
+        idsRef.current.add(entry.id);
+        coverageRef.current!.extendLive(entry.ts);
+        pendingRef.current.push(entry);
+        if (pendingRef.current.length >= FLUSH_BATCH_SIZE) {
+          const pending = pendingRef.current;
+          pendingRef.current = [];
+          pendingStoreCountRef.current++;
+          cacheRef.current!.store(pending).then(
+            () => { pendingStoreCountRef.current--; saveCoverage(); },
+            () => { pendingStoreCountRef.current--; },
+          );
         }
-        const list = pausedBacklogRef.current;
-        list.unshift(entry.telegram);
-        const cap = bufferRef.current!.length;
-        if (list.length > cap) list.length = cap;
-        updatePausedCount(pausedCountRef.current + 1);
-      } else {
-        const head = telegramsRef.current[0];
-        const inOrder = head === undefined || entry.ts >= telegramTs(head);
-        if (inOrder) publishPrepend([entry.telegram], removed.length);
-        else publish();
+        if (paused) {
+          if (!structuralWhilePausedRef.current) {
+            const room = telegramsRef.current.length - pendingDropRef.current;
+            pendingDropRef.current += Math.min(removed.length, Math.max(0, room));
+          }
+          const list = pausedBacklogRef.current;
+          list.unshift(entry.telegram);
+          const cap = bufferRef.current!.length;
+          if (applyGaReadResponse(gaReadIndexRef.current, entry.telegram)) indexChanged = true;
+          if (list.length > cap) {
+            const trimmed = list.slice(cap);
+            list.length = cap;
+            const remaining = list.concat(telegramsRef.current);
+            for (const old of trimmed) {
+              if (retractGaReadResponse(gaReadIndexRef.current, old, remaining)) indexChanged = true;
+            }
+          }
+          backlogged += 1;
+        } else {
+          if (entry.ts >= newestTs) newestTs = entry.ts;
+          else inOrder = false;
+          accepted.push(entry.telegram);
+          evicted += removed.length;
+        }
       }
+
+      if (paused) {
+        if (indexChanged) bumpGaReadIndex();
+        if (backlogged > 0) updatePausedCount(pausedCountRef.current + backlogged);
+        return;
+      }
+      if (accepted.length === 0) return;
+      // A prepend describes the buffer only while every arrival is newer than
+      // the list head and the evictions all fall on rows already published. A
+      // batch larger than the buffer evicts its own first telegrams; that, like
+      // a late telegram, is a copy of the buffer.
+      if (inOrder && evicted <= published.length) publishPrepend(accepted.reverse(), evicted);
+      else publish();
     },
-    [trackRemoved, publish, publishPrepend, saveCoverage, updatePausedCount],
+    [trackRemoved, publish, publishPrepend, saveCoverage, updatePausedCount, bumpGaReadIndex],
   );
+
+  const addLive = useCallback((t: Telegram) => addLiveBatch([t]), [addLiveBatch]);
 
   const setConnected = useCallback(
     (connected: boolean) => {
@@ -685,6 +798,23 @@ export function useTelegramCache(maxSize: number, restoreFromCache = true): Tele
     [publishFromBuffer, publishPrepend, updatePausedCount],
   );
 
+  // Stay paused: publish every hidden row, clear the backlog counter. Unlike
+  // setPaused(false)/true this never leaves pausedRef, so App pauseMode can
+  // remain manual while the visualization catches up.
+  const flushPauseBacklog = useCallback(() => {
+    if (!pausedRef.current) return;
+    const backlog = pausedCountRef.current;
+    if (backlog <= 0 && !structuralWhilePausedRef.current) return;
+    const diverged = structuralWhilePausedRef.current;
+    const head = pausedBacklogRef.current.slice();
+    const drop = pendingDropRef.current;
+    structuralWhilePausedRef.current = false;
+    pendingDropRef.current = 0;
+    updatePausedCount(0);
+    if (diverged) publishFromBuffer(0);
+    else publishPrepend(head, drop);
+  }, [publishFromBuffer, publishPrepend, updatePausedCount]);
+
   const clear = useCallback(async () => {
     // Invalidate any in-flight background load so a late-arriving history chunk
     // can't repopulate the buffer we're about to wipe (#339).
@@ -699,9 +829,11 @@ export function useTelegramCache(maxSize: number, restoreFromCache = true): Tele
     telegramsRef.current = [];
     pendingDropRef.current = 0;
     structuralWhilePausedRef.current = false;
+    gaReadIndexRef.current = createGaReadResponseIndex();
+    bumpGaReadIndex();
     setTelegrams([]);
     await cacheRef.current!.clear().catch(() => {});
-  }, [trackRemoved, saveCoverage, updatePausedCount]);
+  }, [trackRemoved, saveCoverage, updatePausedCount, bumpGaReadIndex]);
 
   // Appended in place. `pausedCount` is the render signal — copying this array
   // into React state on every telegram is what made the newer pill stall.
@@ -717,18 +849,27 @@ export function useTelegramCache(maxSize: number, restoreFromCache = true): Tele
     const backlog = pausedBacklogRef.current;
     return backlog.length === 0 ? telegrams : backlog.concat(telegrams);
   }, [pausedCount, telegrams]);
+
+  const gaReadResponseIndex = useMemo(
+    () => cloneGaReadResponseIndex(gaReadIndexRef.current),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- epoch is the intentional invalidate signal
+    [gaReadIndexEpoch],
+  );
   /* eslint-enable react-hooks/refs */
 
   /* eslint-disable react-hooks/refs -- pausedTelegrams is the stable backlog above */
   return {
     telegrams,
     ingested,
+    gaReadResponseIndex,
     addLive,
+    addLiveBatch,
     setConnected,
     setPaused,
     pausedCount,
     pausedTelegrams,
     revealPaused,
+    flushPauseBacklog,
     loadRange,
     isLoading: activeLoads > 0,
     loadError,

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { resolveFullBufferPaging, useTelegramCache } from './useTelegramCache';
 import { TelegramBufferService } from '../services/telegram-buffer-service';
-import { gaReadPhases } from '../utils/groupValueEvents';
+import { gaPhaseFor, gaReadPhases } from '../utils/groupValueEvents';
 import { makeTelegram } from '../test/telegramFactory';
 import { toEntry } from '../utils/telegramId';
 import { COVERAGE_STORAGE_KEY } from '../services/telegram-coverage-service';
@@ -286,6 +286,7 @@ describe('useTelegramCache', () => {
     // follows `ingested`, so a Response still in the backlog still answers.
     expect(gaReadPhases(result.current.telegrams).get('9/9/9')).toBeUndefined();
     expect(gaReadPhases(result.current.ingested).get('9/9/9')).toBe('answered');
+    expect(gaPhaseFor(result.current.gaReadResponseIndex, '9/9/9')).toBe('answered');
 
     act(() => {
       result.current.setPaused(false);
@@ -443,6 +444,139 @@ describe('useTelegramCache', () => {
     expect(result.current.telegrams[2]).toBe(before[1]);
   });
 
+  describe('addLiveBatch', () => {
+    /** The same telegrams, once one by one and once as a single batch. */
+    const bothWays = async (
+      limit: number,
+      telegrams: Telegram[],
+      prepare?: (cache: ReturnType<typeof useTelegramCache>) => void,
+    ) => {
+      const single = renderHook(() => useTelegramCache(limit));
+      await settle(single.result);
+      if (prepare) act(() => prepare(single.result.current));
+      act(() => {
+        for (const t of telegrams) single.result.current.addLive(t);
+      });
+      const snapshot = {
+        telegrams: single.result.current.telegrams.map(t => t.source_address),
+        ingested: single.result.current.ingested.map(t => t.source_address),
+        paused: single.result.current.pausedTelegrams.map(t => t.source_address),
+        pausedCount: single.result.current.pausedCount,
+      };
+      single.unmount();
+      _idb.clear();
+      localStorage.clear();
+
+      const batched = renderHook(() => useTelegramCache(limit));
+      await settle(batched.result);
+      if (prepare) act(() => prepare(batched.result.current));
+      act(() => {
+        batched.result.current.addLiveBatch(telegrams);
+      });
+      return { snapshot, batched: batched.result };
+    };
+
+    it('publishes a batch like the same telegrams one by one', async () => {
+      const { snapshot, batched } = await bothWays(1000, [tg(1000, 'a'), tg(2000, 'b'), tg(3000, 'c')]);
+      expect(snapshot.telegrams).toEqual(['1.2.c', '1.2.b', '1.2.a']);
+      expect(batched.current.telegrams.map(t => t.source_address)).toEqual(snapshot.telegrams);
+      expect(batched.current.ingested.map(t => t.source_address)).toEqual(snapshot.ingested);
+    });
+
+    it('prepends the batch to the previous snapshot without copying its rows', async () => {
+      const { result } = renderHook(() => useTelegramCache(1000));
+      await settle(result);
+      act(() => {
+        result.current.addLiveBatch([tg(1000, 'a'), tg(2000, 'b')]);
+      });
+      const before = result.current.telegrams;
+      act(() => {
+        result.current.addLiveBatch([tg(3000, 'c'), tg(4000, 'd')]);
+      });
+      expect(result.current.telegrams.map(t => t.source_address))
+        .toEqual(['1.2.d', '1.2.c', '1.2.b', '1.2.a']);
+      expect(result.current.telegrams[2]).toBe(before[0]);
+      expect(result.current.telegrams[3]).toBe(before[1]);
+    });
+
+    it('drops a duplicate inside the batch and one already in the buffer', async () => {
+      const { result } = renderHook(() => useTelegramCache(1000));
+      await settle(result);
+      const a = tg(1000, 'a');
+      const b = tg(2000, 'b');
+      act(() => {
+        result.current.addLiveBatch([a]);
+      });
+      act(() => {
+        result.current.addLiveBatch([a, b, b]);
+      });
+      expect(result.current.telegrams.map(t => t.source_address)).toEqual(['1.2.b', '1.2.a']);
+    });
+
+    it('evicts the oldest rows when a batch overfills the buffer', async () => {
+      const { snapshot, batched } = await bothWays(
+        3,
+        [tg(3000, 'c'), tg(4000, 'd')],
+        cache => {
+          cache.addLive(tg(1000, 'a'));
+          cache.addLive(tg(2000, 'b'));
+        },
+      );
+      expect(snapshot.telegrams).toEqual(['1.2.d', '1.2.c', '1.2.b']);
+      expect(batched.current.telegrams.map(t => t.source_address)).toEqual(snapshot.telegrams);
+    });
+
+    it('keeps only the newest rows of a batch larger than the buffer', async () => {
+      const telegrams = [1, 2, 3, 4, 5].map(n => tg(n * 1000, `n${n}`));
+      const { snapshot, batched } = await bothWays(3, telegrams, cache => cache.addLive(tg(500, 'old')));
+      expect(snapshot.telegrams).toEqual(['1.2.n5', '1.2.n4', '1.2.n3']);
+      expect(batched.current.telegrams.map(t => t.source_address)).toEqual(snapshot.telegrams);
+    });
+
+    it('sorts a batch that arrives out of order', async () => {
+      const { snapshot, batched } = await bothWays(1000, [tg(3000, 'c'), tg(1000, 'a'), tg(2000, 'b')]);
+      expect(snapshot.telegrams).toEqual(['1.2.c', '1.2.b', '1.2.a']);
+      expect(batched.current.telegrams.map(t => t.source_address)).toEqual(snapshot.telegrams);
+    });
+
+    it('counts a batch into the pause backlog and keeps the snapshot frozen', async () => {
+      const { snapshot, batched } = await bothWays(
+        1000,
+        [tg(2000, 'b'), tg(3000, 'c'), tg(4000, 'd')],
+        cache => {
+          cache.addLive(tg(1000, 'a'));
+          cache.setPaused(true);
+        },
+      );
+      expect(snapshot.telegrams).toEqual(['1.2.a']);
+      expect(snapshot.paused).toEqual(['1.2.d', '1.2.c', '1.2.b']);
+      expect(snapshot.pausedCount).toBe(3);
+      expect(batched.current.telegrams.map(t => t.source_address)).toEqual(snapshot.telegrams);
+      expect(batched.current.pausedTelegrams.map(t => t.source_address)).toEqual(snapshot.paused);
+      expect(batched.current.ingested.map(t => t.source_address)).toEqual(snapshot.ingested);
+      expect(batched.current.pausedCount).toBe(snapshot.pausedCount);
+
+      act(() => {
+        batched.current.setPaused(false);
+      });
+      expect(batched.current.telegrams.map(t => t.source_address))
+        .toEqual(['1.2.d', '1.2.c', '1.2.b', '1.2.a']);
+    });
+
+    it('does nothing for an empty batch', async () => {
+      const { result } = renderHook(() => useTelegramCache(1000));
+      await settle(result);
+      act(() => {
+        result.current.addLiveBatch([tg(1000, 'a')]);
+      });
+      const before = result.current.telegrams;
+      act(() => {
+        result.current.addLiveBatch([]);
+      });
+      expect(result.current.telegrams).toBe(before);
+    });
+  });
+
   it('loadRange serves cache hits and fetches only the gaps', async () => {
     const cached = tg(1500, 'cached');
     seedIdb([cached]);
@@ -563,7 +697,7 @@ describe('useTelegramCache', () => {
     expect(saved.some(([s, e]) => s <= 0 && e >= 10_000)).toBe(false);
   });
 
-  it('loadRange pages through the full range even when the buffer is full (#317)', async () => {
+  it('loadRange keeps IDB fill when the buffer is full but clears the spinner (#317)', async () => {
     // Buffer size 2, filled with the two newest (live) telegrams.
     const { result } = renderHook(() => useTelegramCache(2));
     await settle(result);
@@ -573,20 +707,53 @@ describe('useTelegramCache', () => {
     });
     expect(result.current.telegrams.map(t => t.source_address)).toEqual(['1.2.live2', '1.2.live1']);
 
-    // User-initiated loadRange bypasses the full-buffer early break (#317):
-    // older data IS fetched and persisted to IDB, even though the in-memory
-    // buffer will evict it (buffer is at capacity with newer rows).
-    telegramResponses.push({ telegrams: [tg(3000, 'old')] });
-    const before = fetchCalls.filter(u => u.includes('/api/telegrams')).length;
-    await act(async () => {
-      await result.current.loadRange(1000, 5000);
+    // Gate the discardable fetch so we can observe the spinner drop before it
+    // resolves: range [1000, 5000] is entirely older than buffer oldestTs.
+    let releaseFetch!: (value: MockResponse) => void;
+    const gated = new Promise<MockResponse>(resolve => {
+      releaseFetch = resolve;
     });
-    const loadFetches = fetchCalls.filter(u => u.includes('/api/telegrams')).length - before;
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: RequestInfo | URL) => {
+        const u = String(url);
+        fetchCalls.push(u);
+        if (u.includes('/api/database/info')) {
+          return jsonRes({ retention_days: null });
+        }
+        if (u.includes('/api/telegrams')) {
+          const next = await gated;
+          return jsonRes({
+            telegrams: next.telegrams,
+            metadata: { limit_reached: next.limitReached ?? false },
+          });
+        }
+        return originalFetch(url);
+      }),
+    );
 
-    // A fetch WAS made (the old behavior would have skipped it entirely).
-    expect(loadFetches).toBeGreaterThan(0);
-    // The fetched telegram is persisted in IDB even if it got evicted from buffer.
+    let loadDone = false;
+    act(() => {
+      void result.current.loadRange(1000, 5000).then(() => {
+        loadDone = true;
+      });
+    });
+
+    // Spinner releases as soon as paging turns idb-only — before the DB reply.
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(loadDone).toBe(false);
+    // In-memory buffer unchanged (no merge of discardable older rows).
+    expect(result.current.telegrams.map(t => t.source_address)).toEqual(['1.2.live2', '1.2.live1']);
+
+    await act(async () => {
+      releaseFetch({ telegrams: [tg(3000, 'old')] });
+      await waitFor(() => expect(loadDone).toBe(true));
+    });
+
+    // Silent fill still persisted the older telegram to IDB (#317).
     expect(_idb.has(toEntry(tg(3000, 'old')).id)).toBe(true);
+    expect(result.current.telegrams.map(t => t.source_address)).toEqual(['1.2.live2', '1.2.live1']);
   });
 
   it('startup gap fill still stops early when the buffer is full (#313)', async () => {

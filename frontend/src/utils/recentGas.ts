@@ -22,3 +22,14 @@ export function pushRecentGa(address: string): string[] {
   }
   return next;
 }
+
+/** Drops one address from the MRU list and returns the updated list. */
+export function removeRecentGa(address: string): string[] {
+  const next = loadRecentGas().filter(a => a !== address);
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Storage unavailable — in-memory list still updates for this session.
+  }
+  return next;
+}

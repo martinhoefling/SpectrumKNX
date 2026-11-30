@@ -47,6 +47,22 @@ export function readListEdge<T>(list: readonly T[]): ListEdge<T> | null {
   return edge ?? null;
 }
 
+/**
+ * How `next` came from `prev`, found by comparing the two: rows put in front
+ * of `prev`, and rows dropped from or added to its end. For a reader that did
+ * not see every list in between and so has no tagged edge to its last one.
+ * Every kept row is compared, so the answer is exact; null when `next` is not
+ * `prev` edited that way.
+ */
+export function findListEdge<T>(next: readonly T[], prev: readonly T[]): ListEdge<T> | null {
+  if (prev.length === 0) return null;
+  const dest = next.indexOf(prev[0]);
+  if (dest < 0) return null;
+  const keep = Math.min(prev.length, next.length - dest);
+  for (let i = 1; i < keep; i++) if (next[dest + i] !== prev[i]) return null;
+  return { prev, prevFrom: 0, dest, keep };
+}
+
 /** Rows inserted in front of / behind the copied run, and rows that fell off `prev`. */
 export function edgeMembers<T>(next: readonly T[], edge: ListEdge<T>): { added: T[]; removed: T[] } {
   const added: T[] = [];

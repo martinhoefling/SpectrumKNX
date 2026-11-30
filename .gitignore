@@ -73,3 +73,7 @@ tmp/
 
 # pytest's throwaway sqlite database (DATABASE_URL in CI)
 backend/unittest.db*
+
+# SQLite sidecar files
+*.db-shm
+*.db-wal

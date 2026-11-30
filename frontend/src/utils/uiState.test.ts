@@ -18,17 +18,28 @@ test('round-trip save/load works correctly', () => {
       open: true,
       enabled: true,
       patterns: { source: { top: '1.1.1', bottom: '' } },
+      columnEnabled: { ...DEFAULT_UI_STATE.quickFilter.columnEnabled, type: false },
     },
     listFollow: false,
     listAnchorKey: 'some-key',
     infoBarOpen: true,
+    sendPanelOpen: true,
     zoomRange: [1000, 2000],
     statsSearch: 'stats',
     buildingSearch: 'building',
     lastSeenLimit: 50,
     lastSeenLive: false,
-    lastSeenSearch: 'lastseen',
     filtersEnabled: false,
+    focusOpen: true,
+    focusTab: 'pa',
+    focusGas: ['1/2/3'],
+    focusDevices: ['1.1.1'],
+    focusGaSearch: 'ga',
+    focusDeviceSearch: 'pa',
+    focusGaCompact: true,
+    focusDeviceCompact: false,
+    focusGaVerdichten: true,
+    focusDeviceVerdichten: false,
   };
 
   saveUiState(state);
@@ -79,10 +90,51 @@ test('sanitize drops invalid fields and fills defaults', () => {
       open: false,
       enabled: true,
       patterns: {},
+      columnEnabled: { ...DEFAULT_UI_STATE.quickFilter.columnEnabled },
     },
     listFollow: true,
     zoomRange: null,
   });
+});
+
+test('sendPanelOpen defaults to closed when absent from stored state', () => {
+  localStorage.setItem(
+    UI_STORAGE_KEY,
+    JSON.stringify({ v: 1, listFollow: false }),
+  );
+  expect(loadUiState()?.sendPanelOpen).toBe(false);
+});
+
+test('focus fields default when absent from stored state', () => {
+  localStorage.setItem(
+    UI_STORAGE_KEY,
+    JSON.stringify({ v: 1, listFollow: false }),
+  );
+  const loaded = loadUiState();
+  expect(loaded?.focusOpen).toBe(false);
+  expect(loaded?.focusTab).toBe('ga');
+  expect(loaded?.focusGas).toEqual([]);
+  expect(loaded?.focusDevices).toEqual([]);
+});
+
+test('migrates stored bare-regex and TYPE comma-list quick filters', () => {
+  localStorage.setItem(
+    UI_STORAGE_KEY,
+    JSON.stringify({
+      v: 1,
+      quickFilter: {
+        open: true,
+        enabled: true,
+        patterns: {
+          target: { top: '', bottom: 'Licht|Lampe' },
+          type: { top: 'write,read', bottom: '' },
+        },
+      },
+    }),
+  );
+  const loaded = loadUiState();
+  expect(loaded?.quickFilter.patterns.target?.bottom).toBe('regex:Licht|Lampe');
+  expect(loaded?.quickFilter.patterns.type?.top).toBe('regex:^(write|read)$');
 });
 
 test('drops pre-#309 single-string pattern cells instead of guessing top/bottom', () => {
