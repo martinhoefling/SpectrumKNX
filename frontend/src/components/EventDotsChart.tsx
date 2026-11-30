@@ -5,8 +5,15 @@ import 'uplot/dist/uPlot.min.css';
 import type { ChartBucket } from '../hooks/useChartData';
 import { useThemeTick } from '../hooks/useTheme';
 import { useRightSideHover } from '../hooks/useRightSideHover';
+import { ChartCollapseHeader } from './ChartCollapseHeader';
+import { ChartLockButton } from './ChartLockButton';
+import { ChartGroupSelect } from './ChartGroupSelect';
+import { ChartGroupedShell } from './ChartGroupedShell';
 import { ChartLegendRow } from './ChartLegendRow';
 import { ChartBusValue, viewUpTo } from './ChartBusValue';
+import { useChartSections } from '../hooks/useChartSections';
+import type { ChartGroupBy, ChartGroupIndex } from '../utils/chartGrouping';
+import type { GroupFoldOpts } from './ChartSectionLabel';
 import {
   ChartHoverTimeStrip,
   hoverTimeFromCursor,
@@ -17,10 +24,14 @@ import { allocateChartSeriesColors } from '../utils/seriesColors';
 import { useTargetColors } from '../utils/targetColors';
 import { spansMultipleDays, formatAxisTime, formatFullTime } from '../utils/timeFormat';
 import { labelGutterWidth } from '../utils/chartGutter';
+import {
+  readChartCollapsed,
+  writeChartCollapsed,
+} from '../utils/chartCollapsed';
 import { floorDataIdx } from '../utils/chartCursor';
 import { getChartLive, subscribeChartScale } from '../utils/chartLiveScale';
 import { isRightSideHoverActive } from '../utils/rightSideHoverSync';
-import { RIGHT_VALUE_BAND, attachChartPointer, pickDotTime, selectedTimeRange } from '../utils/chartPointer';
+import { RIGHT_VALUE_BAND, attachChartPointer, chartCursorSyncKey, pickDotTime, selectedTimeRange } from '../utils/chartPointer';
 import { thinPlotVlineXs, VLINE_MIN_GAP_CSS } from '../utils/chartVlines';
 import { listLegendPinned, toggleLegendPinned } from '../utils/legendPins';
 import {
@@ -37,7 +48,12 @@ interface EventDotsChartProps {
   bucket: ChartBucket;
   minTime: number | null;
   maxTime: number | null;
-  /** Full-height guides at each event (off → row-local dots only). */
+  /**
+   * Ignored for event lanes: event dots are always drawn (small), with marked
+   * receipts larger. Kept so the Visualizer can pass the shared dots toggle.
+   */
+  showDots?: boolean;
+  /** Full-height guides at each event (off → row-local ticks only). */
   showVlines?: boolean;
   autoFollow?: boolean;
   onZoomRangeChange?: (value: [number, number] | null) => void;
@@ -58,16 +74,35 @@ interface EventDotsChartProps {
   markedKeys?: readonly string[];
   markedDots?: readonly MarkedDotSpec[];
   markColorIndices?: MarkColorIndexMap;
+  /** Pref key for fold state. */
+  collapseKey?: string;
+  /** Locked against further GAs of this metric (#349). */
+  locked?: boolean;
+  onToggleLock?: () => void;
+  /** Ctrl+fold: apply the new folded state to peer charts in the same outer group. */
+  onFoldPeers?: (collapsed: boolean) => void;
+  /** Bumped when a peer Ctrl-folds; re-read fold prefs. */
+  foldSync?: number;
+  groupBy?: ChartGroupBy;
+  onGroupByChange?: (next: ChartGroupBy, opts?: GroupFoldOpts) => void;
+  groupIndex?: ChartGroupIndex | null;
+  /** Section plot inside {@link ChartGroupedShell}. */
+  embedded?: boolean;
+  /** Bottom Trenner between grouped sections (same line as MixedChart drag handle). */
+  sectionSep?: boolean;
+  /**
+   * `events` = unchartable dots (#341).
+   * `scenes` = DPT 17/18 scene number in a green (recall) / red (store) ring.
+   */
+  mode?: 'events' | 'scenes';
 }
-
-const syncCursor = uPlot.sync('knx-time-axis');
 
 /** Height of a row; a single row gets more, so the plot does not shrink to a sliver. */
 const ROW_SLOT = 36;
 const MIN_PLOT_HEIGHT = 70;
 const PLOT_TOP = 10;
-/** Height of the time axis below the plot. */
-const X_AXIS_SIZE = 50;
+/** Height of the time axis below the plot (tick + single-line label). */
+const X_AXIS_SIZE = 30;
 
 /**
  * Discrete event dots for GAs that never resolve to a number or boolean —
@@ -75,12 +110,76 @@ const X_AXIS_SIZE = 50;
  * group like the binary timeline (#341). Each dot is a standalone occurrence
  * (no forward-fill/held state); its tooltip/legend shows the telegram's
  * formatted value.
+ *
+ * With `mode="scenes"`, DPT 17/18 receipts show the scene number inside a
+ * green (abrufen) or red (speichern) ring instead of a plain coloured dot.
  */
-export const EventDotsChart: React.FC<EventDotsChartProps> = ({
+export const EventDotsChart: React.FC<EventDotsChartProps> = (props) => {
+  const {
+    bucket, groupBy = 'none', groupIndex, embedded, collapseKey,
+    locked, onToggleLock, onGroupByChange, onFoldPeers, foldSync,
+    mode = 'events',
+  } = props;
+  const chartTitle = mode === 'scenes' ? 'Scenes' : 'Events (unchartable values)';
+  const { sections } = useChartSections(bucket, groupBy, groupIndex);
+  if (!embedded && groupBy !== 'none') {
+    return (
+      <ChartGroupedShell
+        title={chartTitle}
+        collapseKey={collapseKey}
+        groupBy={groupBy}
+        onGroupByChange={onGroupByChange}
+        locked={locked}
+        onToggleLock={onToggleLock}
+        onFoldPeers={onFoldPeers}
+        foldSync={foldSync}
+        sections={sections}
+        renderSection={(sec, { isLast }) => (
+          <EventDotsChartPlot
+            {...props}
+            bucket={{ ...bucket, series: sec.series }}
+            groupBy="none"
+            onGroupByChange={undefined}
+            onToggleLock={undefined}
+            onFoldPeers={undefined}
+            embedded
+            sectionSep={!isLast}
+            collapseKey={undefined}
+          />
+        )}
+      />
+    );
+  }
+  return <EventDotsChartPlot {...props} />;
+};
+
+const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
   bucket, minTime, maxTime, showVlines = true, autoFollow = false, onZoomRangeChange, onTimeClick, onMarkedDotClick, leftGutter, onGaClick,
   showCurrentValueBand = false,
-  markedKeys, markedDots, markColorIndices,
+  markedKeys, markedDots, markColorIndices, collapseKey, locked, onToggleLock, onFoldPeers, foldSync,
+  groupBy = 'none', onGroupByChange, embedded = false, sectionSep = false,
+  mode = 'events',
 }) => {
+  const [collapsed, setCollapsed] = useState(() => (
+    !embedded && collapseKey ? readChartCollapsed(collapseKey) : false
+  ));
+  useEffect(() => {
+    if (foldSync == null || embedded || !collapseKey) return;
+    setCollapsed(readChartCollapsed(collapseKey));
+  }, [foldSync, collapseKey, embedded]);
+  const toggleCollapsed = (opts?: GroupFoldOpts) => {
+    if (embedded) return;
+    if (opts?.exclusive) {
+      setCollapsed(false);
+      if (collapseKey) writeChartCollapsed(collapseKey, false);
+      onFoldPeers?.(true);
+      return;
+    }
+    const next = !collapsed;
+    setCollapsed(next);
+    if (collapseKey) writeChartCollapsed(collapseKey, next);
+    if (opts?.all) onFoldPeers?.(next);
+  };
   const containerRef = useRef<HTMLDivElement>(null);
   const plotRef = useRef<uPlot | null>(null);
   const detachPointerRef = useRef<(() => void) | null>(null);
@@ -96,7 +195,8 @@ export const EventDotsChart: React.FC<EventDotsChartProps> = ({
   const pinnedAddressesRef = useRef<string[]>(pinnedAddresses);
   const pointerOverRef = useRef(false);
   const targetColors = useTargetColors();
-  const seriesAddresses = useMemo(() => bucket.series.map(s => s.address), [bucket.series]);
+  const series = bucket.series;
+  const seriesAddresses = useMemo(() => series.map(s => s.address), [series]);
   const colorMap = useMemo(
     () => allocateChartSeriesColors(seriesAddresses, targetColors),
     [seriesAddresses, targetColors],
@@ -110,16 +210,25 @@ export const EventDotsChart: React.FC<EventDotsChartProps> = ({
   // charts) so live data/callback updates don't force a chart rebuild.
   const realRef = useRef<boolean[][]>([]);
   const keysRef = useRef<(string | null)[][]>([]);
+  const labelsRef = useRef<(string | null)[][]>([]);
+  const sceneLearnRef = useRef<(boolean | null)[][]>([]);
+  const modeRef = useRef(mode);
   const markedKeySetRef = useRef<Set<string>>(new Set());
   const markTimesByAddrRef = useRef<Map<string, number[]>>(new Map());
   const timestampsMsRef = useRef<number[]>([]);
   const addressesRefForMarks = useRef<string[]>([]);
   // eslint-disable-next-line react-hooks/refs
-  realRef.current = bucket.series.map(s => s.real);
+  realRef.current = series.map(s => s.real);
   // eslint-disable-next-line react-hooks/refs
-  keysRef.current = bucket.series.map(s => s.keys);
+  keysRef.current = series.map(s => s.keys);
   // eslint-disable-next-line react-hooks/refs
-  addressesRefForMarks.current = bucket.series.map(s => s.address);
+  labelsRef.current = series.map(s => s.labels ?? []);
+  // eslint-disable-next-line react-hooks/refs
+  sceneLearnRef.current = series.map(s => s.sceneLearn ?? []);
+  // eslint-disable-next-line react-hooks/refs
+  modeRef.current = mode;
+  // eslint-disable-next-line react-hooks/refs
+  addressesRefForMarks.current = series.map(s => s.address);
   // eslint-disable-next-line react-hooks/refs
   timestampsMsRef.current = bucket.timestamps;
   // eslint-disable-next-line react-hooks/refs
@@ -183,16 +292,23 @@ export const EventDotsChart: React.FC<EventDotsChartProps> = ({
     setPinnedAddresses(next);
   };
 
+  // Re-bind when expanding: the plot root unmounts while folded.
   useLayoutEffect(() => {
-    if (!containerRef.current) return;
+    if (collapsed) return;
+    const el = containerRef.current;
+    if (!el) return;
+    const apply = (w: number) => {
+      if (w > 0) setWidth(w);
+    };
+    apply(el.getBoundingClientRect().width);
     const obs = new ResizeObserver(entries => {
-      setWidth(entries[0].contentRect.width);
+      apply(entries[0]!.contentRect.width);
     });
-    obs.observe(containerRef.current);
+    obs.observe(el);
     return () => obs.disconnect();
-  }, []);
+  }, [collapsed]);
 
-  const { series, timestamps } = bucket;
+  const { timestamps } = bucket;
   // Memoized so a render without new telegrams — the right edge moving on
   // with the clock — hands uPlot no new data.
   const data: uPlot.AlignedData = useMemo(
@@ -214,7 +330,8 @@ export const EventDotsChart: React.FC<EventDotsChartProps> = ({
   // minTime/maxTime are left out: they are applied with setScale below, so a
   // right edge that follows the clock does not rebuild the chart every second.
   const structureKey = [
-    width, themeTick, showVlines, LEFT_GUTTER, multiDay, fixedRange, series.map(s => s.name).join('|'),
+    width, themeTick, showVlines, LEFT_GUTTER, multiDay, fixedRange, mode,
+    series.map(s => s.name).join('|'),
   ].join('§');
 
   const writeLegend = (u: uPlot) => {
@@ -252,6 +369,7 @@ export const EventDotsChart: React.FC<EventDotsChartProps> = ({
   };
 
   // A click on an event dot. Rows share the plot's height evenly, as drawn below.
+  // Event dots are always hit-testable (independent of the global dots toggle).
   const pickDot = (u: uPlot, x: number, y: number) => {
     const seriesCount = u.data.length - 1;
     const rowSlot = seriesCount > 0 ? u.over.clientHeight / seriesCount : 0;
@@ -285,6 +403,9 @@ export const EventDotsChart: React.FC<EventDotsChartProps> = ({
     const gridStroke = style.getPropertyValue('--border-subtle').trim();
     const axisStroke = style.getPropertyValue('--text-dim').trim();
     const dotOutline = style.getPropertyValue('--bg-inset').trim();
+    const textMain = style.getPropertyValue('--text-main').trim() || '#e5e7eb';
+    const sceneRecall = '#22c55e';
+    const sceneStore = '#ef4444';
 
     const eventsPlugin = () => ({
       hooks: {
@@ -308,6 +429,7 @@ export const EventDotsChart: React.FC<EventDotsChartProps> = ({
           const rowSlot = seriesCount > 0 ? height / seriesCount : height;
           // The canvas is in device pixels.
           const px = uPlot.pxRatio || 1;
+          const scenesMode = modeRef.current === 'scenes';
 
           const eventXs: number[] = [];
           const legendHot = legendHoverIdxRef.current >= 0
@@ -320,8 +442,6 @@ export const EventDotsChart: React.FC<EventDotsChartProps> = ({
             const yMid = top + sIdx * rowSlot + rowSlot / 2;
             const yTop = top + sIdx * rowSlot;
             const color = colorFor(series[sIdx]?.address ?? String(sIdx));
-            // Legend hover: dim every other lane so the hovered GA stands out.
-            ctx.globalAlpha = legendHot < 0 || legendHot === sIdx ? 1 : 0.28;
 
             // Baseline for the row, so an empty stretch still reads as "this GA's lane".
             ctx.strokeStyle = gridStroke;
@@ -333,6 +453,8 @@ export const EventDotsChart: React.FC<EventDotsChartProps> = ({
 
             const real = realRef.current[sIdx];
             const rowKeys = keysRef.current[sIdx];
+            const rowLabels = labelsRef.current[sIdx];
+            const rowLearn = sceneLearnRef.current[sIdx];
             const addr = addressesRefForMarks.current[sIdx] ?? '';
             const marked = markedKeySetRef.current;
             const markTimes = markTimesByAddrRef.current;
@@ -343,16 +465,39 @@ export const EventDotsChart: React.FC<EventDotsChartProps> = ({
               const x = u.valToPos(xs[i], 'x', true);
               eventXs.push(x);
               rowEventXs.push(x);
+              // Always draw event dots (small). Marked receipts skip this and
+              // get the larger mark overlay below — same sizes as Timeline.
               if (columnHidesNormalDot(
                 addr, i, xs, tsMs, rowKeys?.[i], marked, markTimes, markedDotsRef.current,
               )) continue;
-              ctx.beginPath();
-              ctx.arc(x, yMid, (legendHot === sIdx ? 5.5 : 4.5) * px, 0, Math.PI * 2);
-              ctx.fillStyle = color;
-              ctx.fill();
-              ctx.lineWidth = 1.5 * px;
-              ctx.strokeStyle = dotOutline;
-              ctx.stroke();
+              if (scenesMode) {
+                const learn = rowLearn?.[i] === true;
+                const ring = learn ? sceneStore : sceneRecall;
+                const r = (legendHot === sIdx ? 9 : 8) * px;
+                ctx.beginPath();
+                ctx.arc(x, yMid, r, 0, Math.PI * 2);
+                ctx.fillStyle = dotOutline;
+                ctx.fill();
+                ctx.lineWidth = 1.75 * px;
+                ctx.strokeStyle = ring;
+                ctx.stroke();
+                const label = rowLabels?.[i];
+                if (label) {
+                  ctx.fillStyle = textMain;
+                  ctx.font = `600 ${Math.max(9, 10 * px)}px ui-sans-serif, system-ui, sans-serif`;
+                  ctx.textAlign = 'center';
+                  ctx.textBaseline = 'middle';
+                  ctx.fillText(label, x, yMid + 0.5 * px);
+                }
+              } else {
+                ctx.beginPath();
+                ctx.arc(x, yMid, (legendHot === sIdx ? 3 : 2.5) * px, 0, Math.PI * 2);
+                ctx.fillStyle = color;
+                ctx.fill();
+                ctx.lineWidth = px;
+                ctx.strokeStyle = dotOutline;
+                ctx.stroke();
+              }
             }
             if (!showVlines) {
               ctx.lineWidth = px;
@@ -402,7 +547,7 @@ export const EventDotsChart: React.FC<EventDotsChartProps> = ({
       // the nearest telegram's instead of the preceding one's.
       legend: { show: false },
       cursor: {
-        sync: { key: syncCursor.key },
+        sync: { key: uPlot.sync(chartCursorSyncKey(mode === 'scenes' ? 'scenes' : 'events')).key },
         drag: { x: true, y: false, setScale: false }
       },
       hooks: {
@@ -500,19 +645,8 @@ export const EventDotsChart: React.FC<EventDotsChartProps> = ({
     plotRef.current?.redraw();
   }, [targetColors, markedKeys, markedDots, markColorIndices]);
 
-  return (
-    <div
-      style={{ marginBottom: '2rem', background: 'var(--bg-inset)', border: '1px solid var(--border-color)', overflow: 'visible' }}
-      onMouseEnter={() => { pointerOverRef.current = true; }}
-      onMouseLeave={() => {
-        pointerOverRef.current = false;
-        clearGaHighlight();
-        setHoverTime(null);
-      }}
-    >
-      <h4 style={{ margin: 0, padding: '1rem 1rem 0.75rem', fontSize: '0.9rem', color: 'var(--text-main)' }}>
-        Events (unchartable values)
-      </h4>
+  const body = (
+        <>
       <ChartHoverTimeStrip hover={hoverTime} />
       <div style={{ position: 'relative', width: '100%' }}>
         {/* Legend left of the rows. It ignores the mouse, except for the GA names (#521). */}
@@ -588,11 +722,73 @@ export const EventDotsChart: React.FC<EventDotsChartProps> = ({
           </div>
         )}
         <div ref={containerRef} data-chart-root style={{ width: '100%', overflow: 'visible' }}>
-           <UplotReact options={options} data={data} resetScales={autoFollow} onCreate={handleCreate} onDelete={handleDelete} />
+           {/* key=series list: uplot-react recreates on options change using a
+               stale data ref when series count grows in the same commit — leaving
+               a blank plot until the next setData. Remount with matching refs. */}
+           <UplotReact key={seriesAddresses.join('|')} options={options} data={data} resetScales={autoFollow} onCreate={handleCreate} onDelete={handleDelete} />
         </div>
         {/* Right edge of the plot; the current-value band lies beyond it. */}
         <div style={{ position: 'absolute', top: 0, bottom: 0, right: RIGHT_VALUE_BAND, width: 1, background: 'var(--border-subtle)', pointerEvents: 'none' }} />
       </div>
+        </>
+  );
+
+  if (embedded) {
+    return (
+      <div
+        style={{
+          overflow: 'visible',
+          position: 'relative',
+          paddingBottom: sectionSep ? 7 : 0,
+        }}
+        onMouseEnter={() => { pointerOverRef.current = true; }}
+        onMouseLeave={() => {
+          pointerOverRef.current = false;
+          clearGaHighlight();
+          setHoverTime(null);
+        }}
+      >
+        {body}
+        {sectionSep && (
+          <div
+            aria-hidden
+            style={{
+              position: 'absolute',
+              left: 0,
+              right: 0,
+              bottom: 0,
+              height: 2,
+              background: 'var(--border-color)',
+              pointerEvents: 'none',
+            }}
+          />
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      style={{ marginBottom: collapsed ? '0.35rem' : '0.5rem', background: 'var(--bg-inset)', border: '1px solid var(--border-color)', overflow: 'visible' }}
+      onMouseEnter={() => { pointerOverRef.current = true; }}
+      onMouseLeave={() => {
+        pointerOverRef.current = false;
+        clearGaHighlight();
+        setHoverTime(null);
+      }}
+    >
+      <ChartCollapseHeader
+        title={mode === 'scenes' ? 'Scenes' : 'Events (unchartable values)'}
+        collapsed={collapsed}
+        onToggle={toggleCollapsed}
+        trailing={(onGroupByChange || onToggleLock) ? (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+            {onGroupByChange && <ChartGroupSelect value={groupBy} onChange={onGroupByChange} />}
+            {onToggleLock && <ChartLockButton locked={!!locked} onToggle={onToggleLock} />}
+          </div>
+        ) : undefined}
+      />
+      {!collapsed && body}
     </div>
   );
 };

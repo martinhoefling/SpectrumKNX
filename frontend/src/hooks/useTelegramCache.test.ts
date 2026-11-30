@@ -942,6 +942,127 @@ describe('useTelegramCache', () => {
     expect(result.current.pausedCount).toBe(0);
   });
 
+  it('history chunks publish into the frozen snapshot while paused (Clear + Load History)', async () => {
+    // Mimic Clear: empty + paused. Load History must fill list/visu without a newer-pill click.
+    localStorage.setItem(COVERAGE_STORAGE_KEY, JSON.stringify([[6001, 6001]]));
+    telegramResponses.push({ telegrams: [] }); // startup gap
+    const { result } = renderHook(() => useTelegramCache(1000));
+    await settle(result);
+
+    act(() => {
+      result.current.setPaused(true);
+    });
+    await act(async () => {
+      await result.current.clear();
+    });
+    expect(result.current.telegrams).toEqual([]);
+    expect(result.current.pausedCount).toBe(0);
+
+    telegramResponses.push({ telegrams: [tg(5000, 'h1'), tg(4000, 'h2')], limitReached: true });
+    telegramResponses.push({ telegrams: [tg(3000, 'h3')] });
+    await act(async () => {
+      await result.current.loadRange(0, 6000);
+    });
+
+    // Still paused, but structural publishes made history visible.
+    expect(result.current.telegrams.map(t => t.source_address)).toEqual([
+      '1.2.h1', '1.2.h2', '1.2.h3',
+    ]);
+    expect(result.current.pausedCount).toBe(0);
+
+    // Live arrivals stay in the backlog until flush/unpause.
+    act(() => {
+      result.current.addLive(tg(7000, 'live'));
+    });
+    expect(result.current.pausedCount).toBe(1);
+    expect(result.current.telegrams.map(t => t.source_address)).toEqual([
+      '1.2.h1', '1.2.h2', '1.2.h3',
+    ]);
+  });
+
+  it('Load History does not mix post-clear live backlog into the published list', async () => {
+    // Clear → autopaused → live arrivals (newer pill) → Load History must show
+    // only history; the pill count stays and those rows stay unpublished.
+    localStorage.setItem(COVERAGE_STORAGE_KEY, JSON.stringify([[8001, 8001]]));
+    telegramResponses.push({ telegrams: [] }); // startup gap
+    const { result } = renderHook(() => useTelegramCache(1000));
+    await settle(result);
+
+    act(() => {
+      result.current.setPaused(true);
+    });
+    await act(async () => {
+      await result.current.clear();
+    });
+
+    const liveA = tg(7000, 'liveA');
+    const liveB = tg(7500, 'liveB');
+    act(() => {
+      result.current.addLive(liveA);
+      result.current.addLive(liveB);
+    });
+    expect(result.current.pausedCount).toBe(2);
+    expect(result.current.telegrams).toEqual([]);
+
+    // Backend may also return the post-clear live rows (same ids) plus older history.
+    telegramResponses.push({
+      telegrams: [liveB, liveA, tg(5000, 'h1'), tg(4000, 'h2')],
+      limitReached: true,
+    });
+    telegramResponses.push({ telegrams: [tg(3000, 'h3')] });
+    await act(async () => {
+      await result.current.loadRange(0, 8000);
+    });
+
+    expect(result.current.pausedCount).toBe(2);
+    expect(result.current.pausedTelegrams.map(t => t.source_address)).toEqual([
+      '1.2.liveB', '1.2.liveA',
+    ]);
+    expect(result.current.telegrams.map(t => t.source_address)).toEqual([
+      '1.2.h1', '1.2.h2', '1.2.h3',
+    ]);
+    expect(result.current.telegrams.map(t => t.source_address)).not.toContain('1.2.liveA');
+    expect(result.current.telegrams.map(t => t.source_address)).not.toContain('1.2.liveB');
+  });
+
+  it('Load History keeps newer-pill backlog out even when a fetched row sorts above it', async () => {
+    // publishFromBuffer(hidden) must not assume the backlog is the newest N
+    // buffer rows — a history/gap row can sort above a paused live arrival.
+    localStorage.setItem(COVERAGE_STORAGE_KEY, JSON.stringify([[9001, 9001]]));
+    telegramResponses.push({ telegrams: [] });
+    const { result } = renderHook(() => useTelegramCache(1000));
+    await settle(result);
+
+    act(() => {
+      result.current.setPaused(true);
+    });
+    await act(async () => {
+      await result.current.clear();
+    });
+
+    act(() => {
+      result.current.addLive(tg(7000, 'liveA'));
+      result.current.addLive(tg(7100, 'liveB'));
+    });
+    expect(result.current.pausedCount).toBe(2);
+
+    // Gap after the live coverage window returns a row newer than the backlog.
+    telegramResponses.push({ telegrams: [tg(8000, 'gapNewer'), tg(5000, 'h1')] });
+    await act(async () => {
+      await result.current.loadRange(0, 9000);
+    });
+
+    expect(result.current.pausedCount).toBe(2);
+    expect(result.current.pausedTelegrams.map(t => t.source_address)).toEqual([
+      '1.2.liveB', '1.2.liveA',
+    ]);
+    expect(result.current.telegrams.map(t => t.source_address)).toEqual([
+      '1.2.gapNewer', '1.2.h1',
+    ]);
+    expect(result.current.telegrams.map(t => t.source_address)).not.toContain('1.2.liveA');
+    expect(result.current.telegrams.map(t => t.source_address)).not.toContain('1.2.liveB');
+  });
+
   it('evicts the oldest telegrams when shrinking the buffer limit', async () => {
     const { result, rerender } = renderHook(({ limit }) => useTelegramCache(limit), {
       initialProps: { limit: 3 },

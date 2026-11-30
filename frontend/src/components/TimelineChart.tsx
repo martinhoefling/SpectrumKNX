@@ -5,8 +5,15 @@ import 'uplot/dist/uPlot.min.css';
 import type { ChartBucket } from '../hooks/useChartData';
 import { useThemeTick } from '../hooks/useTheme';
 import { useRightSideHover } from '../hooks/useRightSideHover';
+import { ChartCollapseHeader } from './ChartCollapseHeader';
+import { ChartLockButton } from './ChartLockButton';
+import { ChartGroupSelect } from './ChartGroupSelect';
+import { ChartGroupedShell } from './ChartGroupedShell';
 import { ChartLegendRow } from './ChartLegendRow';
 import { ChartBusValue } from './ChartBusValue';
+import { useChartSections } from '../hooks/useChartSections';
+import type { ChartGroupBy, ChartGroupIndex } from '../utils/chartGrouping';
+import type { GroupFoldOpts } from './ChartSectionLabel';
 import {
   ChartHoverTimeStrip,
   hoverTimeFromCursor,
@@ -17,10 +24,14 @@ import { allocateChartSeriesColors, seriesColorWash } from '../utils/seriesColor
 import { useTargetColors } from '../utils/targetColors';
 import { spansMultipleDays, formatAxisTime, formatFullTime } from '../utils/timeFormat';
 import { labelGutterWidth } from '../utils/chartGutter';
+import {
+  readChartCollapsed,
+  writeChartCollapsed,
+} from '../utils/chartCollapsed';
 import { floorDataIdx } from '../utils/chartCursor';
 import { getChartLive, subscribeChartScale } from '../utils/chartLiveScale';
 import { isRightSideHoverActive } from '../utils/rightSideHoverSync';
-import { RIGHT_VALUE_BAND, attachChartPointer, pickDotTime, selectedTimeRange } from '../utils/chartPointer';
+import { RIGHT_VALUE_BAND, attachChartPointer, chartCursorSyncKey, pickDotTime, selectedTimeRange } from '../utils/chartPointer';
 import { thinPlotVlineXs, VLINE_MIN_GAP_CSS } from '../utils/chartVlines';
 import { formatBusValueForDpt } from '../utils/dptValues';
 import type { ChartValueView } from '../hooks/useChartData';
@@ -68,9 +79,23 @@ interface TimelineChartProps {
   markedKeys?: readonly string[];
   markedDots?: readonly MarkedDotSpec[];
   markColorIndices?: MarkColorIndexMap;
+  /** Pref key for fold state. */
+  collapseKey?: string;
+  /** Locked against further GAs of this metric (#349). */
+  locked?: boolean;
+  onToggleLock?: () => void;
+  /** Ctrl+fold: apply the new folded state to peer charts in the same outer group. */
+  onFoldPeers?: (collapsed: boolean) => void;
+  /** Bumped when a peer Ctrl-folds; re-read fold prefs. */
+  foldSync?: number;
+  groupBy?: ChartGroupBy;
+  onGroupByChange?: (next: ChartGroupBy, opts?: GroupFoldOpts) => void;
+  groupIndex?: ChartGroupIndex | null;
+  /** Section plot inside {@link ChartGroupedShell}. */
+  embedded?: boolean;
+  /** Bottom Trenner between grouped sections (same line as MixedChart drag handle). */
+  sectionSep?: boolean;
 }
-
-const syncCursor = uPlot.sync('knx-time-axis');
 
 /** CSS height of one legend row (GA name + value). Bars and h-grid use this pitch. */
 const ROW_HEIGHT = 40;
@@ -78,14 +103,72 @@ const ROW_GAP = 4;
 /** Vertical pitch of one bar lane (= legend row height + gap). */
 const ROW_PITCH = ROW_HEIGHT + ROW_GAP;
 const PLOT_TOP = 10;
-/** Height of the time axis below the plot. */
-const X_AXIS_SIZE = 50;
+/** Height of the time axis below the plot (tick + single-line label). */
+const X_AXIS_SIZE = 30;
 
-export const TimelineChart: React.FC<TimelineChartProps> = ({
+export const TimelineChart: React.FC<TimelineChartProps> = (props) => {
+  const {
+    bucket, groupBy = 'none', groupIndex, embedded, collapseKey,
+    locked, onToggleLock, onGroupByChange, onFoldPeers, foldSync,
+  } = props;
+  const { sections } = useChartSections(bucket, groupBy, groupIndex);
+  if (!embedded && groupBy !== 'none') {
+    return (
+      <ChartGroupedShell
+        title="Binary States Timeline"
+        collapseKey={collapseKey}
+        groupBy={groupBy}
+        onGroupByChange={onGroupByChange}
+        locked={locked}
+        onToggleLock={onToggleLock}
+        onFoldPeers={onFoldPeers}
+        foldSync={foldSync}
+        sections={sections}
+        renderSection={(sec, { isLast }) => (
+          <TimelineChartPlot
+            {...props}
+            bucket={{ ...bucket, series: sec.series }}
+            groupBy="none"
+            onGroupByChange={undefined}
+            onToggleLock={undefined}
+            onFoldPeers={undefined}
+            embedded
+            sectionSep={!isLast}
+            collapseKey={undefined}
+          />
+        )}
+      />
+    );
+  }
+  return <TimelineChartPlot {...props} />;
+};
+
+const TimelineChartPlot: React.FC<TimelineChartProps> = ({
   bucket, minTime, maxTime, showDots, showVlines = true, autoFollow = false, onZoomRangeChange, onTimeClick, onMarkedDotClick,
   leftGutter, onGaClick, showCurrentValueBand = false,
-  markedKeys, markedDots, markColorIndices,
+  markedKeys, markedDots, markColorIndices, collapseKey, locked, onToggleLock, onFoldPeers, foldSync,
+  groupBy = 'none', onGroupByChange, embedded = false, sectionSep = false,
 }) => {
+  const [collapsed, setCollapsed] = useState(() => (
+    !embedded && collapseKey ? readChartCollapsed(collapseKey) : false
+  ));
+  useEffect(() => {
+    if (foldSync == null || embedded || !collapseKey) return;
+    setCollapsed(readChartCollapsed(collapseKey));
+  }, [foldSync, collapseKey, embedded]);
+  const toggleCollapsed = (opts?: GroupFoldOpts) => {
+    if (embedded) return;
+    if (opts?.exclusive) {
+      setCollapsed(false);
+      if (collapseKey) writeChartCollapsed(collapseKey, false);
+      onFoldPeers?.(true);
+      return;
+    }
+    const next = !collapsed;
+    setCollapsed(next);
+    if (collapseKey) writeChartCollapsed(collapseKey, next);
+    if (opts?.all) onFoldPeers?.(next);
+  };
   const containerRef = useRef<HTMLDivElement>(null);
   const plotRef = useRef<uPlot | null>(null);
   const detachPointerRef = useRef<(() => void) | null>(null);
@@ -160,6 +243,9 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({
   const dptRef = useRef<(string | undefined)[]>([]);
   // eslint-disable-next-line react-hooks/refs
   dptRef.current = bucket.series.map(s => s.dpt);
+  const bitWidthRef = useRef<(1 | 2)[]>([]);
+  // eslint-disable-next-line react-hooks/refs
+  bitWidthRef.current = bucket.series.map(s => s.bitWidth === 2 ? 2 : 1);
   const colorOfRef = useRef(colorOf);
   // eslint-disable-next-line react-hooks/refs
   colorOfRef.current = colorOf;
@@ -167,16 +253,23 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({
   // eslint-disable-next-line react-hooks/refs
   addressesRef.current = seriesAddresses;
 
+  // Re-bind when expanding: the plot root unmounts while folded.
   useLayoutEffect(() => {
-    if (!containerRef.current) return;
+    if (collapsed) return;
+    const el = containerRef.current;
+    if (!el) return;
+    const apply = (w: number) => {
+      if (w > 0) setWidth(w);
+    };
+    apply(el.getBoundingClientRect().width);
     const obs = new ResizeObserver(entries => {
-      setWidth(entries[0].contentRect.width);
+      apply(entries[0]!.contentRect.width);
     });
-    obs.observe(containerRef.current);
+    obs.observe(el);
     return () => obs.disconnect();
-  }, []);
+  }, [collapsed]);
 
-  const { series, timestamps } = bucket;
+  const { timestamps, series } = bucket;
   // Memoized so a render without new telegrams — the right edge moving on
   // with the clock — hands uPlot no new data.
   const data: uPlot.AlignedData = useMemo(
@@ -204,7 +297,8 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({
   // setScale below, so a right edge that follows the clock does not rebuild
   // the chart every second.
   const structureKey = [
-    width, themeTick, showDots, showVlines, LEFT_GUTTER, multiDay, fixedRange, series.map(s => s.name).join('|'),
+    width, themeTick, showDots, showVlines, LEFT_GUTTER, multiDay, fixedRange,
+    series.map(s => s.name).join('|'),
   ].join('§');
 
   // Hover column for BusValueText (null = latest / not hovering the plot).
@@ -355,6 +449,7 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({
             let runVal: number | null = null;
             const rowEventXs: number[] = [];
             const dotXs: number[] = [];
+            const bitWidth = bitWidthRef.current[sIdx] ?? 1;
             const flushRun = (endIdx: number) => {
               if (runStart < 0 || runVal === null) return;
               const xStart = u.valToPos(xs[runStart], 'x', true);
@@ -362,24 +457,38 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({
                 ? u.valToPos(xs[endIdx], 'x', true)
                 : left + width;
               if (xEnd <= xStart) return;
-              const isOn = runVal === 1;
-              // On = full legend colour; 0x00 / off = the same colour as a wash.
-              ctx.fillStyle = isOn ? base : seriesColorWash(base);
-              ctx.fillRect(xStart, yTop, xEnd - xStart, rowHeight);
               const visStart = Math.max(xStart, left);
               const visEnd = Math.min(xEnd, left + width);
               const view = rowViews?.[runStart];
-              const label = view
-                ? formatBusValueForDpt(view, rowDpt).text
-                : (isOn ? 'on' : 'off');
-              if (label && visEnd - visStart > 40 * px) {
-                ctx.fillStyle = 'white';
-                ctx.font = `bold ${11 * px}px sans-serif`;
-                ctx.textAlign = 'center';
-                ctx.textBaseline = 'middle';
-                // Only paint when the run is wide enough for this DPT word.
-                if (ctx.measureText(label).width + 8 * px < visEnd - visStart) {
-                  ctx.fillText(label, visStart + (visEnd - visStart) / 2, yTop + rowHeight / 2);
+              const decoded = view ? formatBusValueForDpt(view, rowDpt).text : '';
+              // DPT2: two half-height bars (top = control bit1, bottom = value bit0).
+              const laneH = rowHeight / bitWidth;
+              for (let lane = 0; lane < bitWidth; lane++) {
+                // lane 0 drawn at top for bitWidth 2 → control (bit1); value at bottom.
+                const bitIndex = bitWidth === 2 ? (1 - lane) : 0;
+                const bitOn = bitWidth === 1
+                  ? runVal === 1
+                  : ((runVal >> bitIndex) & 1) === 1;
+                const yLane = yTop + lane * laneH;
+                ctx.fillStyle = bitOn ? base : seriesColorWash(base);
+                ctx.fillRect(xStart, yLane, xEnd - xStart, laneH);
+                let label = '';
+                if (bitWidth === 1) {
+                  label = decoded || (bitOn ? 'on' : 'off');
+                } else if (bitIndex === 1) {
+                  label = bitOn ? 'control' : '';
+                } else {
+                  label = (decoded || (bitOn ? 'on' : 'off')).replace(/\s*\(control\)\s*$/i, '');
+                  if (!bitOn && !decoded) label = 'off';
+                }
+                if (label && visEnd - visStart > 40 * px) {
+                  ctx.fillStyle = 'white';
+                  ctx.font = `bold ${Math.max(9, 11 - (bitWidth - 1) * 2) * px}px sans-serif`;
+                  ctx.textAlign = 'center';
+                  ctx.textBaseline = 'middle';
+                  if (ctx.measureText(label).width + 8 * px < visEnd - visStart) {
+                    ctx.fillText(label, visStart + (visEnd - visStart) / 2, yLane + laneH / 2);
+                  }
                 }
               }
             };
@@ -475,7 +584,7 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({
       // the nearest telegram's instead of the preceding one's.
       legend: { show: false },
       cursor: {
-        sync: { key: syncCursor.key },
+        sync: { key: uPlot.sync(chartCursorSyncKey('binary')).key },
         drag: { x: true, y: false, setScale: false }
       },
       hooks: {
@@ -572,19 +681,8 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({
     plotRef.current?.redraw();
   }, [colorMap, markedKeys, markedDots, markColorIndices]);
 
-  return (
-    <div
-      style={{ marginBottom: '2rem', background: 'var(--bg-inset)', border: '1px solid var(--border-color)', overflow: 'visible' }}
-      onMouseEnter={() => { pointerOverRef.current = true; }}
-      onMouseLeave={() => {
-        pointerOverRef.current = false;
-        clearGaHighlight();
-        setHoverTime(null);
-      }}
-    >
-      <h4 style={{ margin: 0, padding: '1rem 1rem 0.75rem', fontSize: '0.9rem', color: 'var(--text-main)' }}>
-        Binary States Timeline
-      </h4>
+  const body = (
+        <>
       <ChartHoverTimeStrip hover={hoverTime} />
       <div style={{ position: 'relative', width: '100%' }}>
         {/* Legend left of the rows. It ignores the mouse, except for the GA names (#521). */}
@@ -640,10 +738,53 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({
               // Band shows the state at the right TB handle / live edge.
               const edgeIdx = maxTime != null ? floorDataIdx(timestamps, maxTime) : s.data.length - 1;
               const lastVal = edgeIdx >= 0 ? s.data[Math.min(edgeIdx, s.data.length - 1)] : null;
-              const known = lastVal === 1 || lastVal === 0;
+              const bitWidth = s.bitWidth === 2 ? 2 : 1;
+              const known = lastVal != null
+                && (bitWidth === 1
+                  ? (lastVal === 0 || lastVal === 1)
+                  : lastVal >= 0 && lastVal <= 3);
               const lastView = edgeIdx >= 0
                 ? s.views[Math.min(edgeIdx, s.views.length - 1)] ?? null
                 : null;
+              const color = colorOf(s.address);
+              if (bitWidth === 2 && known && lastVal != null) {
+                const controlOn = (lastVal & 2) !== 0;
+                const valueOn = (lastVal & 1) !== 0;
+                return (
+                  <div
+                    key={s.address}
+                    style={{
+                      height: `${ROW_HEIGHT}px`,
+                      marginBottom: `${ROW_GAP}px`,
+                      boxSizing: 'border-box',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      pointerEvents: 'auto',
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <div style={{
+                      flex: 1,
+                      minHeight: 0,
+                      background: controlOn ? color : seriesColorWash(color),
+                    }}
+                    />
+                    <div style={{
+                      flex: 1,
+                      minHeight: 0,
+                      background: valueOn ? color : seriesColorWash(color),
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      overflow: 'hidden',
+                      whiteSpace: 'nowrap',
+                    }}
+                    >
+                      <ChartBusValue value={lastView} dpt={s.dpt} color="white" />
+                    </div>
+                  </div>
+                );
+              }
               return (
                 <div
                   key={s.address}
@@ -652,9 +793,9 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({
                     marginBottom: `${ROW_GAP}px`,
                     boxSizing: 'border-box',
                     background: lastVal === 1
-                      ? colorOf(s.address)
+                      ? color
                       : lastVal === 0
-                        ? seriesColorWash(colorOf(s.address))
+                        ? seriesColorWash(color)
                         : 'transparent',
                     border: known ? 'none' : '1px solid var(--border-color)',
                     display: 'flex',
@@ -680,12 +821,74 @@ export const TimelineChart: React.FC<TimelineChartProps> = ({
         <div ref={containerRef} data-chart-root style={{ width: '100%', overflow: 'visible' }}>
            {/* Re-fit to new data only while not zoomed (#340): keeps a new telegram
                visible instead of dropping off a frozen scale. When the user has
-               zoomed, autoFollow is false so the range is preserved (#281). */}
-           <UplotReact options={options} data={data} resetScales={autoFollow} onCreate={handleCreate} onDelete={handleDelete} />
+               zoomed, autoFollow is false so the range is preserved (#281).
+               key=series list: uplot-react recreates on options change using a
+               stale data ref when series count grows in the same commit — leaving
+               a blank plot until the next setData. Remount with matching refs. */}
+           <UplotReact key={seriesAddresses.join('|')} options={options} data={data} resetScales={autoFollow} onCreate={handleCreate} onDelete={handleDelete} />
         </div>
         {/* Right edge of the plot; the current-value band lies beyond it. */}
         <div style={{ position: 'absolute', top: 0, bottom: 0, right: RIGHT_VALUE_BAND, width: 1, background: 'var(--border-subtle)', pointerEvents: 'none' }} />
       </div>
+        </>
+  );
+
+  if (embedded) {
+    return (
+      <div
+        style={{
+          overflow: 'visible',
+          position: 'relative',
+          paddingBottom: sectionSep ? 7 : 0,
+        }}
+        onMouseEnter={() => { pointerOverRef.current = true; }}
+        onMouseLeave={() => {
+          pointerOverRef.current = false;
+          clearGaHighlight();
+          setHoverTime(null);
+        }}
+      >
+        {body}
+        {sectionSep && (
+          <div
+            aria-hidden
+            style={{
+              position: 'absolute',
+              left: 0,
+              right: 0,
+              bottom: 0,
+              height: 2,
+              background: 'var(--border-color)',
+              pointerEvents: 'none',
+            }}
+          />
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      style={{ marginBottom: collapsed ? '0.35rem' : '0.5rem', background: 'var(--bg-inset)', border: '1px solid var(--border-color)', overflow: 'visible' }}
+      onMouseEnter={() => { pointerOverRef.current = true; }}
+      onMouseLeave={() => {
+        pointerOverRef.current = false;
+        clearGaHighlight();
+        setHoverTime(null);
+      }}
+    >
+      <ChartCollapseHeader
+        title="Binary States Timeline"
+        collapsed={collapsed}
+        onToggle={toggleCollapsed}
+        trailing={(onGroupByChange || onToggleLock) ? (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+            {onGroupByChange && <ChartGroupSelect value={groupBy} onChange={onGroupByChange} />}
+            {onToggleLock && <ChartLockButton locked={!!locked} onToggle={onToggleLock} />}
+          </div>
+        ) : undefined}
+      />
+      {!collapsed && body}
     </div>
   );
 };

@@ -235,6 +235,26 @@ test('clicking the FF button jumps to now', () => {
   expect(onChangeMock).not.toHaveBeenCalled();
 });
 
+test('FF stays clickable when the brush track is disabled (empty buffer after Clear)', () => {
+  const onJumpToNow = vi.fn();
+  render(
+    <TimeBrush
+      minTime={minTime}
+      maxTime={maxTime}
+      value={[minTime, maxTime]}
+      onChange={vi.fn()}
+      onJumpToNow={onJumpToNow}
+      following={false}
+      disabled
+      telegrams={[]}
+    />,
+  );
+  const ff = screen.getByRole('button', { name: /Jump to now/i });
+  expect(ff).not.toBeDisabled();
+  fireEvent.click(ff);
+  expect(onJumpToNow).toHaveBeenCalledTimes(1);
+});
+
 test('Ctrl-click on blue FF requests go-live', () => {
   const onJumpToNow = vi.fn();
 
@@ -459,6 +479,25 @@ test('left-edge mode icon: blue pause when fixed, grey pause when following now'
   const follow = screen.getByRole('button', { name: /Left edge following now/i });
   expect(follow.style.color).toBe('var(--text-dim)');
   expect(follow.querySelector('svg.lucide-pause')).toBeTruthy();
+});
+
+test('left-edge mode icon stays clickable when the brush track is disabled', () => {
+  const onToggle = vi.fn();
+  render(
+    <TimeBrush
+      minTime={minTime}
+      maxTime={maxTime}
+      value={[minTime, maxTime]}
+      onChange={vi.fn()}
+      onToggleLeftFollow={onToggle}
+      disabled
+      telegrams={[]}
+    />,
+  );
+  const mode = screen.getByRole('button', { name: /Left edge fixed in time/i });
+  expect(mode).not.toBeDisabled();
+  fireEvent.click(mode);
+  expect(onToggle).toHaveBeenCalledTimes(1);
 });
 
 test('clicking the left-edge mode icon toggles fixed ↔ follow-now', () => {

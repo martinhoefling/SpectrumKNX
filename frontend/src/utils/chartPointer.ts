@@ -13,6 +13,16 @@ import type { MarkedDotSpec } from './chartMarkedDots';
  */
 export const RIGHT_VALUE_BAND = 160;
 
+export type ChartCursorKind = 'binary' | 'scenes' | 'events' | 'metrics';
+
+/**
+ * uPlot cursor group. Each chart type keeps its own crosshair: Scenes does not
+ * follow Events, and neither follows Binary or a Metrics unit.
+ */
+export function chartCursorSyncKey(kind: ChartCursorKind, unit?: string): string {
+  return kind === 'metrics' ? `knx-cursor:metrics:${unit ?? ''}` : `knx-cursor:${kind}`;
+}
+
 /** Pointer travel in px below which a press and release count as a click. */
 export const CLICK_SLOP = 5;
 /** A click on the time ruler waits this long, so a double-click can cancel it. */

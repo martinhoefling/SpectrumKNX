@@ -113,30 +113,46 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
         ...style,
       }}
     >
-      <div
-        style={{
-          width: LEGEND_DOT_SLOT,
-          height: LEGEND_DOT_SLOT,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          // Nudge with the name line so the Focus-sized dot doesn't sit high.
-          marginTop: 0,
-        }}
-      >
-        {onToggle ? (
-          <button
-            type="button"
-            onClick={onToggle}
-            aria-pressed={!hidden}
-            aria-label={`${hidden ? 'Show' : 'Hide'} ${name}`}
-            title={toggleTitle ?? (hidden ? 'Show this series in the chart' : 'Hide this series in the chart')}
-            style={{ ...dotStyle, cursor: 'pointer', pointerEvents: 'auto' }}
-          />
-        ) : (
+      {onToggle ? (
+        <button
+          type="button"
+          onClick={e => {
+            e.stopPropagation();
+            onToggle(e);
+          }}
+          aria-pressed={!hidden}
+          aria-label={`${hidden ? 'Show' : 'Hide'} ${name}`}
+          title={toggleTitle ?? (hidden ? 'Show this series in the chart' : 'Hide this series in the chart')}
+          style={{
+            width: LEGEND_DOT_SLOT,
+            height: LEGEND_DOT_SLOT,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            marginTop: 0,
+            padding: 0,
+            border: 'none',
+            background: 'transparent',
+            cursor: 'pointer',
+            pointerEvents: 'auto',
+          }}
+        >
           <span aria-hidden style={dotStyle} />
-        )}
-      </div>
+        </button>
+      ) : (
+        <div
+          style={{
+            width: LEGEND_DOT_SLOT,
+            height: LEGEND_DOT_SLOT,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            marginTop: 0,
+          }}
+        >
+          <span aria-hidden style={dotStyle} />
+        </div>
+      )}
       <div style={{ minWidth: 0, overflow: 'hidden' }}>
         <div
           style={{

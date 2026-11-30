@@ -1,9 +1,10 @@
 /**
  * Git-diff style overview of the telegram buffer: four vertical stripes
  * under the list scrollbar. One pixel row stands for a slice of the buffer.
- * Stripes (left→right): mark, row colour, device (PA) wash, GA / row wash.
- * Table cells keep PA/GA on their address cells; the overview still shows both.
- * Zebra is not a wash and never appears here.
+ * Stripes (left→right): mark, row colour, device (PA) wash, GA cell wash.
+ * The GA stripe matches the target cell: own GA colour when set, otherwise the
+ * row wash (selection / context / row colour). PA without its own colour
+ * mirrors that same wash. Zebra is not a wash and never appears here.
  */
 
 export interface OverviewInput {
@@ -34,9 +35,9 @@ export interface OverviewSample {
   mark: string | null;
   /** Row-colour stripe: same wash strength as PA / GA cell stripes. */
   rowColor: string | null;
-  /** PA / device wash, or the row wash when the device has none. */
+  /** PA / device wash, or the GA-stripe wash when the device has none. */
   source: string | null;
-  /** Row wash: selection, context, row colour, or GA. Never zebra. */
+  /** GA cell wash: own GA colour, else row wash (selection / context / row colour). Never zebra. */
   wash: string | null;
 }
 
@@ -72,8 +73,9 @@ const contextWashOf = (warning: string, dimmed: boolean) =>
  * One buffer row → the four stripe colours.
  * Mark: undimmed palette colour (else dim grey) — same strength as the rail swatch.
  * Row colour / PA / GA: the same overview wash strength.
- * Device: its wash, or the row wash when the device has none.
- * Row wash: selection, context, or (row colour ?? GA) — never zebra.
+ * Device: its wash, or the GA-stripe wash when the device has none.
+ * GA stripe: own GA colour when set (covers row wash, like the target cell);
+ * otherwise the row wash — selection, context, or row colour — never zebra.
  */
 export function overviewSample(row: OverviewInput, theme: OverviewTheme, out: OverviewSample): void {
   if (row.marked) {
@@ -82,13 +84,13 @@ export function overviewSample(row: OverviewInput, theme: OverviewTheme, out: Ov
     out.mark = null;
   }
   out.rowColor = row.markColor ? colorWash(row.markColor) : null;
-  // Same tint strength as PA / GA cell stripes: row colour wins over GA.
-  const tint = row.markColor || row.targetColor;
-  out.wash = row.selected
+  const rowWash = row.selected
     ? selectionWash(theme.accent, !!row.latest)
     : row.context
       ? contextWashOf(theme.warning, !!row.contextDimmed)
-      : (tint ? colorWash(tint) : null);
+      : (row.markColor ? colorWash(row.markColor) : null);
+  // Same as the target cell: own GA colour covers the row wash; otherwise inherit it.
+  out.wash = row.targetColor ? colorWash(row.targetColor) : rowWash;
   out.source = row.sourceColor ? colorWash(row.sourceColor) : out.wash;
 }
 
@@ -143,7 +145,7 @@ function stripeSizes(size: number): number[] {
 }
 
 /**
- * Paint the overview as four stripes left→right: mark, row colour, device, row wash.
+ * Paint the overview as four stripes left→right: mark, row colour, device, GA cell wash.
  */
 export function paintOverviewColumns(
   ctx: OverviewPainter,
@@ -181,7 +183,7 @@ export function paintOverviewColumns(
 /**
  * Same stripe semantics as `paintOverviewColumns`, rotated for a time axis:
  * columns.length maps left→right (time), the four stripes stack top→bottom
- * (mark / row colour / device / row wash).
+ * (mark / row colour / device / GA cell wash).
  */
 export function paintOverviewHorizontal(
   ctx: OverviewPainter,

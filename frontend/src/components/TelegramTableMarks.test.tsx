@@ -6,13 +6,15 @@ import { anchorKey } from '../utils/anchorKey';
 import type { Telegram } from '../hooks/useWebSocket';
 import { DEFAULT_FILTERS } from '../types/filters';
 import { installVirtualLayout } from '../test/virtualLayout';
-import { CONTEXT_MARK_COLOR_HEX, GOTO_MARK_COLOR, GOTO_MARK_COLOR_HEX, resetLastPaletteColorIndex } from '../utils/markColors';
+import { CONTEXT_MARK_COLOR_HEX, GOTO_MARK_COLOR, GOTO_MARK_COLOR_HEX, MARK_COLOR_PALETTE, resetLastPaletteColorIndex } from '../utils/markColors';
+import { resetTargetColors, setTargetColor } from '../utils/targetColors';
 import { cssValue } from '../test/cssValue';
 
 // jsdom has no layout: give the virtualizer a viewport so it renders rows.
 beforeAll(installVirtualLayout);
 beforeEach(() => {
   resetLastPaletteColorIndex();
+  resetTargetColors();
 });
 
 const visibleColumns = {
@@ -220,11 +222,17 @@ test('the selected row becomes the scroll anchor while it is on screen (#435)', 
   const { container } = renderTable({ listFollow: false, onListFollowChange: vi.fn(), onListAnchorKeyChange });
 
   fireEvent.click(rows(container)[2]);
-  expect(onListAnchorKeyChange).toHaveBeenLastCalledWith(rows(container)[2].getAttribute('data-akey'));
+  expect(onListAnchorKeyChange).toHaveBeenLastCalledWith(
+    rows(container)[2].getAttribute('data-akey'),
+    expect.any(Number),
+  );
 
   // Deselecting it hands the anchor back to the top-most visible row.
   fireEvent.click(rows(container)[2], { ctrlKey: true });
-  expect(onListAnchorKeyChange).toHaveBeenLastCalledWith(rows(container)[0].getAttribute('data-akey'));
+  expect(onListAnchorKeyChange).toHaveBeenLastCalledWith(
+    rows(container)[0].getAttribute('data-akey'),
+    expect.any(Number),
+  );
 });
 
 test('clicking a row at the live edge anchors that row, not the top one (#435)', () => {
@@ -234,7 +242,10 @@ test('clicking a row at the live edge anchors that row, not the top one (#435)',
 
   fireEvent.click(rows(container)[3]);
   expect(onListFollowChange).toHaveBeenLastCalledWith(false);
-  expect(onListAnchorKeyChange).toHaveBeenLastCalledWith(rows(container)[3].getAttribute('data-akey'));
+  expect(onListAnchorKeyChange).toHaveBeenLastCalledWith(
+    rows(container)[3].getAttribute('data-akey'),
+    expect.any(Number),
+  );
 });
 
 test('a goto request rail-marks and paints the exclusive goto colour without changing selection', () => {
@@ -521,6 +532,35 @@ test('existing rail marks keep their tint when the selection moves', () => {
   expect(rail(rows(container)[2]).style.background).toBe(
     'color-mix(in srgb, var(--accent-primary) 34%, transparent)',
   );
+});
+
+test('row-colour wash does not blend into source/target cells that have their own colours', () => {
+  const row = TELEGRAMS[1]!;
+  const sourceHex = MARK_COLOR_PALETTE[1];
+  const targetHex = MARK_COLOR_PALETTE[2];
+  setTargetColor(row.source_address, sourceHex);
+  setTargetColor(row.target_address, targetHex);
+
+  const { container } = renderTable({
+    markedKeys: [anchorKey(row)],
+    markColorIndices: { [anchorKey(row)]: 0 },
+  });
+  const el = rows(container)[1]!;
+  const cells = el.querySelector('[data-row-cells]') as HTMLElement;
+  const source = el.querySelector('[data-source-cell]') as HTMLElement;
+  const target = el.querySelector('[data-target-cell]') as HTMLElement;
+  const rowWash = cssValue('background', `color-mix(in srgb, ${MARK_COLOR_PALETTE[0]} 9%, transparent)`);
+
+  // Strip carries the row colour; address cells cover it with their own wash on the zebra base.
+  expect(cells.style.background).toBe(rowWash);
+  expect(source.style.background).toContain(sourceHex);
+  expect(source.style.background).toMatch(/var\(--bg-(subtle|panel)\)/);
+  expect(source.style.background).not.toContain('transparent');
+  expect(source.style.background).not.toContain(MARK_COLOR_PALETTE[0]);
+  expect(target.style.background).toContain(targetHex);
+  expect(target.style.background).toMatch(/var\(--bg-(subtle|panel)\)/);
+  expect(target.style.background).not.toContain('transparent');
+  expect(target.style.background).not.toContain(MARK_COLOR_PALETTE[0]);
 });
 
 test('explicit mark tint wins over the selection wash', () => {

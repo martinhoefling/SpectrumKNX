@@ -1,4 +1,9 @@
-import React, { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  isEditableKeyboardTarget,
+  isPlainEscape,
+  isSelectAllChord,
+} from '../utils/listSelectionKeys';
 import { Filter, FoldVertical, ListChecks, X } from 'lucide-react';
 import type { FilterOption } from '../types/filters';
 import { compareKnxAddress } from '../utils/knxAddress';
@@ -462,6 +467,9 @@ export const FocusList: React.FC<FocusListProps> = ({
   const selectedRef = useRef(selected);
   // eslint-disable-next-line react-hooks/refs -- click handlers read the current selection
   selectedRef.current = selected;
+  const lastSelectedRef = useRef(lastSelected);
+  // eslint-disable-next-line react-hooks/refs -- key handlers read the current selection
+  lastSelectedRef.current = lastSelected;
 
   /** If the clicked row is in the mouse selection, act on every selected row. */
   const targetsFor = (address: string): string[] => {
@@ -600,8 +608,57 @@ export const FocusList: React.FC<FocusListProps> = ({
     ? (mode === 'ga' ? 'No group addresses.' : 'No devices.')
     : 'No matches.';
 
+  const listRootRef = useRef<HTMLDivElement>(null);
+
+  // Capture-phase: preventDefault before the browser paints a page-wide HTML
+  // selection for Ctrl+A. React onKeyDown is too late for that default.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const root = listRootRef.current;
+      if (!root) return;
+      const ae = document.activeElement;
+      if (!ae || !root.contains(ae)) return;
+      if (isEditableKeyboardTarget(ae)) return;
+
+      if (isPlainEscape(e)) {
+        window.getSelection()?.removeAllRanges();
+        if (selectedRef.current.length === 0 && lastSelectedRef.current == null) return;
+        e.preventDefault();
+        setSelected([]);
+        setLastSelected(null);
+        return;
+      }
+      if (!isSelectAllChord(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      window.getSelection()?.removeAllRanges();
+      const keys = shownAddressesRef.current;
+      setSelected(keys);
+      setLastSelected(keys.length > 0 ? keys[keys.length - 1]! : null);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, []);
+
   return (
-    <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+    <div
+      ref={listRootRef}
+      tabIndex={-1}
+      onMouseDownCapture={e => {
+        if (e.button !== 0) return;
+        const t = e.target;
+        if (!(t instanceof Element)) return;
+        // Search / other editables keep caret focus; row clicks claim list focus
+        // so Ctrl+A selects addresses rather than the page.
+        if (t.closest('input, textarea, select, [contenteditable="true"]')) return;
+        window.getSelection()?.removeAllRanges();
+        listRootRef.current?.focus({ preventScroll: true });
+      }}
+      style={{
+        flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', outline: 'none',
+        userSelect: 'none',
+      }}
+    >
       <div
         data-search-rule={search.length === 0 ? 'idle' : searchNarrows ? 'narrows' : 'typed'}
         style={{
@@ -634,7 +691,7 @@ export const FocusList: React.FC<FocusListProps> = ({
             style={{
               background: 'transparent', border: 'none', outline: 'none',
               color: 'var(--text-main)', fontSize: '0.8125rem', flex: 1, minWidth: 0,
-              fontFamily: 'inherit',
+              fontFamily: 'inherit', userSelect: 'text',
             }}
           />
           {search && (
@@ -695,7 +752,11 @@ export const FocusList: React.FC<FocusListProps> = ({
       </div>
       {/* No `custom-scrollbar` here: that class hides the native bar for the telegram
           list's overlay thumb. This list scrolls with the regular bar, like the filter pane. */}
-      <div ref={scrollerRef} data-panel-scroll={scrollKey} style={{ flex: 1, overflowY: 'auto' }}>
+      <div
+        ref={scrollerRef}
+        data-panel-scroll={scrollKey}
+        style={{ flex: 1, overflowY: 'auto', userSelect: 'none' }}
+      >
         {pinned.length + rest.length === 0 ? (
           <div style={{ padding: '1rem 0.75rem', fontSize: '0.75rem', color: 'var(--text-dim)' }}>{emptyCopy}</div>
         ) : (

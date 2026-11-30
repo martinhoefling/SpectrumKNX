@@ -1,5 +1,5 @@
 import { type ComponentProps, useState } from 'react';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { FocusList } from './FocusList';
 import { badgeColumnWidth } from './BadgeColumn';
@@ -672,6 +672,60 @@ test('hovering a row highlights it the way filter rows do', () => {
   expect(row('0/1/2').style.background).toBe('var(--bg-hover)');
   fireEvent.mouseLeave(row('0/1/2'));
   expect(['transparent', 'none']).toContain(row('0/1/2').style.background);
+});
+
+test('Ctrl+A selects every visible row when the list has focus', () => {
+  renderList();
+  fireEvent.click(row('0/1/2'));
+  const list = row('0/1/2').closest('[tabindex="-1"]') as HTMLElement;
+  expect(list).toBeTruthy();
+  list.focus();
+  // Leftover HTML selection must be cleared — Ctrl+A is row selection only.
+  const range = document.createRange();
+  range.selectNodeContents(row('0/1/2'));
+  window.getSelection()?.removeAllRanges();
+  window.getSelection()?.addRange(range);
+  expect(window.getSelection()?.rangeCount).toBeGreaterThan(0);
+  // Native capture listener (not React onKeyDown) — dispatch on window.
+  act(() => {
+    window.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'a', code: 'KeyA', ctrlKey: true, bubbles: true, cancelable: true,
+    }));
+  });
+  expect(ENTRIES.map(e => row(e.address).getAttribute('aria-selected'))).toEqual([
+    'true', 'true', 'true', 'true',
+  ]);
+  expect(window.getSelection()?.rangeCount ?? 0).toBe(0);
+});
+
+test('Ctrl+A in the search field does not select rows', () => {
+  renderList();
+  fireEvent.click(row('0/1/2'));
+  const search = screen.getByLabelText('Search group addresses');
+  search.focus();
+  act(() => {
+    window.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'a', code: 'KeyA', ctrlKey: true, bubbles: true, cancelable: true,
+    }));
+  });
+  expect(row('0/1/2')).toHaveAttribute('aria-selected', 'true');
+  expect(row('1/0/1')).toHaveAttribute('aria-selected', 'false');
+});
+
+test('Escape clears the mouse selection', () => {
+  renderList();
+  fireEvent.click(row('0/1/2'));
+  fireEvent.click(row('2/0/1'), { ctrlKey: true });
+  const list = row('0/1/2').closest('[tabindex="-1"]') as HTMLElement;
+  list.focus();
+  act(() => {
+    window.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Escape', bubbles: true, cancelable: true,
+    }));
+  });
+  expect(ENTRIES.map(e => row(e.address).getAttribute('aria-selected'))).toEqual([
+    'false', 'false', 'false', 'false',
+  ]);
 });
 
 test('row click selects; Ctrl adds; Shift ranges; icon on a selected row fans out', () => {

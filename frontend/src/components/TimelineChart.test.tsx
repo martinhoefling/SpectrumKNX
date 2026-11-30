@@ -14,7 +14,7 @@ vi.mock('uplot-react', () => ({
 
 function bucket(rows: number): ChartBucket {
   return {
-    unit: 'binary', isBinary: true, isEvents: false,
+    unit: 'binary', isBinary: true, isEvents: false, isScenes: false,
     timestamps: [1_000, 2_000],
     series: Array.from({ length: rows }, (_, i) => ({
       name: `GA ${i}`, address: `1/1/${i}`, data: [1, 0], real: [true, true], views: [null, null],

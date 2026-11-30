@@ -2378,10 +2378,52 @@ test('filter-set name input renames; Power toggles set.enabled', () => {
   const setHeader = within(setEl).getByRole('button', { name: 'Licht' });
   expect(setHeader.style.background).toContain('accent-primary');
   expect(setHeader.style.borderBottom).toBe('1px solid var(--border-color)');
+  // Press drops the accent frame; release starts the collapse.
+  fireEvent.mouseDown(setHeader);
+  expect(setHeader).toHaveAttribute('aria-expanded', 'true');
+  expect(setEl.style.borderTop).toBe('1px solid transparent');
+  expect(setEl.style.borderBottom).toBe('1px solid var(--border-color)');
+  expect(setEl.style.borderLeft).toBe('1px solid transparent');
+  expect(setHeader.style.background).toContain('accent-primary');
+  fireEvent.mouseUp(setHeader);
+  expect(setHeader).toHaveAttribute('aria-expanded', 'false');
+  expect(setEl.style.borderTop).toBe('1px solid transparent');
+  expect(setEl.style.borderBottom).toBe('1px solid var(--border-color)');
+  expect(setEl.style.borderLeft).toBe('1px solid transparent');
+  fireEvent.click(within(setEl).getByRole('button', { name: 'Licht' }));
+  expect(setEl.style.borderTop).toBe('1px solid var(--accent-primary)');
+  expect(setEl.style.borderBottom).toBe('1px solid var(--accent-primary)');
+  expect(setEl.style.borderLeft).toBe('1px solid var(--accent-primary)');
+  // Real clicks deliver the click in a later task, after release re-rendered.
+  // That click must not undo the fold.
+  fireEvent.pointerDown(setHeader, { button: 0 });
+  fireEvent.pointerUp(setHeader, { button: 0 });
+  expect(setHeader).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(setHeader, { detail: 1 });
+  expect(setHeader).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(setHeader);
+  expect(setHeader).toHaveAttribute('aria-expanded', 'true');
+  const hvacEl = document.querySelector(`[data-filter-set="${b.id}"]`) as HTMLElement;
+  const hvacHeader = within(hvacEl).getByRole('button', { name: 'HVAC' });
+  fireEvent.mouseDown(hvacHeader);
+  expect(setHeader).toHaveAttribute('aria-expanded', 'true');
+  expect(hvacHeader).toHaveAttribute('aria-expanded', 'false');
+  expect(setEl.style.borderLeft).toBe('1px solid transparent');
+  expect(hvacEl.style.borderTop).toBe('1px solid var(--accent-primary)');
+  expect(hvacEl.style.borderLeft).toBe('1px solid var(--accent-primary)');
+  fireEvent.mouseUp(hvacHeader);
+  expect(hvacHeader).toHaveAttribute('aria-expanded', 'true');
+  expect(setHeader).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(setHeader);
+  expect(setHeader).toHaveAttribute('aria-expanded', 'true');
   const name = within(setEl).getByPlaceholderText('Set 1');
   expect(name.style.border).toBe('1px solid var(--border-color)');
+  // Field hugs the name so the header background stays a chevron-sized toggle.
+  expect(name).toHaveAttribute('size', '1');
+  expect(name.style.minWidth).toBe('0px');
   // Sizer wraps the input: content-wide, shrinks before ± disappear.
   const nameWrap = setEl.querySelector('[data-filter-set-name]') as HTMLElement;
+  expect(nameWrap.style.gridTemplateColumns).toBe('max-content');
   expect(nameWrap.style.flexGrow).toBe('0');
   expect(nameWrap.style.flexShrink).toBe('1');
   expect(nameWrap.style.minWidth).toBe('0px');
@@ -3033,6 +3075,32 @@ test('accordion: open category highlights header, leading chevron, body scrolls'
   const sourceBtn = screen.getByRole('button', { name: 'Source' });
   expect(sourceBtn).toHaveAttribute('aria-expanded', 'true');
   expect(sourceBtn.style.background).toBe('var(--bg-tag)');
+  // Open category: gray inset frame. Layout borders stay the closed size.
+  const source = document.querySelector('[data-filter-category="source"]') as HTMLElement;
+  expect(source.style.position).toBe('relative');
+  expect(source.style.borderTop).toBe('');
+  expect(source.style.borderRight).toBe('');
+  expect(source.style.borderBottom).toBe('1px solid var(--border-color)');
+  const sourceFrame = source.querySelector('[data-filter-category-frame]') as HTMLElement;
+  expect(sourceFrame.style.position).toBe('absolute');
+  expect(sourceFrame.style.pointerEvents).toBe('none');
+  expect(sourceFrame.style.top).toBe('0px');
+  expect(sourceFrame.style.right).toBe('0px');
+  expect(sourceFrame.style.bottom).toBe('-1px');
+  expect(sourceFrame.style.left).toBe('0px');
+  expect(sourceFrame.style.borderTop).toBe('2px solid var(--border-hover)');
+  expect(sourceFrame.style.borderRight).toBe('2px solid var(--border-hover)');
+  expect(sourceFrame.style.borderBottom).toBe('2px solid var(--border-hover)');
+  expect(sourceFrame.style.borderLeft).toBe('');
+  const closedTarget = document.querySelector('[data-filter-category="target"]') as HTMLElement;
+  expect(closedTarget.style.borderTop).toBe('');
+  expect(closedTarget.style.borderRight).toBe('');
+  expect(closedTarget.style.borderBottom).toBe('1px solid var(--border-color)');
+  expect(closedTarget.querySelector('[data-filter-category-frame]')).toBeNull();
+  const deltaSection = document.querySelector('[data-filter-category="delta"]') as HTMLElement;
+  expect(deltaSection.style.borderTop).toBe('1px solid var(--border-color)');
+  expect(deltaSection.style.borderRight).toBe('');
+  expect(deltaSection.style.borderBottom).not.toContain('border-hover');
 
   // Chevron leftmost (filter-set column); count slot immediately after the title column.
   const titleEl = sourceBtn.querySelector('[data-category-title]') as HTMLElement | null;
@@ -3046,6 +3114,11 @@ test('accordion: open category highlights header, leading chevron, body scrolls'
   expect(sourceBtn.firstElementChild).toBe(chevronSlot);
   expect(titleEl!.nextElementSibling).toBe(countSlot);
   expect(chevronSlot!.style.width).toBe('18px');
+  // Title / row background toggles the same way as the chevron.
+  fireEvent.click(titleEl!);
+  expect(sourceBtn).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(sourceBtn);
+  expect(sourceBtn).toHaveAttribute('aria-expanded', 'true');
 
   const chrome = document.querySelector('[data-filter-category-chrome="source"]') as HTMLElement | null;
   const body = document.querySelector('[data-filter-category-body="source"]') as HTMLElement | null;
@@ -3085,11 +3158,21 @@ test('accordion: open category highlights header, leading chevron, body scrolls'
   fireEvent.click(deltaBtn);
   expect(deltaBtn).toHaveAttribute('aria-expanded', 'true');
 
-  fireEvent.click(sourceBtn);
+  fireEvent.mouseDown(sourceBtn);
+  // Frame leaves on press; the fold waits for release.
+  expect(sourceBtn).toHaveAttribute('aria-expanded', 'true');
+  expect(source.querySelector('[data-filter-category-frame]')).toBeNull();
+  expect(document.querySelector('[data-filter-category-fold="source"]')).not.toHaveAttribute('data-collapse-phase', 'closing');
+  fireEvent.mouseUp(sourceBtn);
   expect(sourceBtn).toHaveAttribute('aria-expanded', 'false');
   expect(sourceBtn.style.background).not.toBe('var(--bg-tag)');
+  expect(source.style.borderBottom).toBe('1px solid var(--border-color)');
+  expect(source.querySelector('[data-filter-category-frame]')).toBeNull();
   expect(document.querySelector('[data-filter-category-fold="source"]')).toHaveAttribute('data-collapsed');
   settleCategoryFold('source');
+  expect(source.style.borderTop).toBe('');
+  expect(source.style.borderRight).toBe('');
+  expect(source.style.borderBottom).toBe('1px solid var(--border-color)');
   expect(document.querySelector('[data-filter-category-body="source"]')).toBeNull();
   expect(document.querySelector('[data-filter-category-chrome="source"]')).toBeNull();
   const closedChevron = sourceBtn.querySelector('[data-category-chevron] svg');
@@ -3100,12 +3183,26 @@ test('accordion: open category highlights header, leading chevron, body scrolls'
   expect(screen.getByRole('button', { name: 'Type' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Time-Delta Context' })).toBeInTheDocument();
 
+  fireEvent.pointerDown(sourceBtn, { button: 0 });
+  fireEvent.pointerUp(sourceBtn, { button: 0 });
+  expect(sourceBtn).toHaveAttribute('aria-expanded', 'true');
+  fireEvent.click(sourceBtn, { detail: 1 });
+  expect(sourceBtn).toHaveAttribute('aria-expanded', 'true');
+  fireEvent.click(sourceBtn);
+  expect(sourceBtn).toHaveAttribute('aria-expanded', 'false');
   fireEvent.click(sourceBtn);
   expect(sourceBtn).toHaveAttribute('aria-expanded', 'true');
   expect(document.querySelector('[data-filter-category-body="source"]')).toBeTruthy();
 
-  // Exclusive: opening Target closes Source (fold settles in openCategory).
-  fireEvent.click(screen.getByRole('button', { name: 'Target' }));
+  // Exclusive: mousedown moves the frame, mouseup starts both folds.
+  const targetBtn = screen.getByRole('button', { name: 'Target' });
+  fireEvent.mouseDown(targetBtn);
+  expect(sourceBtn).toHaveAttribute('aria-expanded', 'true');
+  expect(targetBtn).toHaveAttribute('aria-expanded', 'false');
+  expect(source.querySelector('[data-filter-category-frame]')).toBeNull();
+  expect(document.querySelector('[data-filter-category="target"] [data-filter-category-frame]')).toBeTruthy();
+  expect(document.querySelector('[data-filter-category-fold="source"]')).not.toHaveAttribute('data-collapse-phase', 'closing');
+  fireEvent.mouseUp(targetBtn);
   expect(screen.getByRole('button', { name: 'Source' })).toHaveAttribute('aria-expanded', 'false');
   expect(document.querySelector('[data-filter-category-fold="source"]')).toHaveAttribute('data-collapse-phase', 'closing');
   expect(document.querySelector('[data-filter-category-fold="target"]')).toHaveAttribute('data-collapse-phase', 'opening');

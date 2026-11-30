@@ -7,7 +7,8 @@ import { makeTelegram } from '../test/telegramFactory';
 import type { Telegram } from '../hooks/useWebSocket';
 import { DEFAULT_FILTERS, type ActiveFilters } from '../types/filters';
 import { anchorKey } from '../utils/anchorKey';
-import { formatTimeFacet } from '../utils/timeFormat';
+import { formatTelegramWhen } from './TelegramWhenJump';
+import { setPref } from '../utils/prefs';
 
 /** Phase index for table tests (replace mode, same rows as paint/jump source). */
 const withReadPhase = (table: ReactElement, rows: Telegram[]) => (
@@ -1054,6 +1055,29 @@ test('ctrl-click on the newer pill flushes a manual pause and lands on the merge
   }
 });
 
+test('goto to the topmost telegram settles at the live edge, not into the fill spacer', async () => {
+  const list = makeList(20, 19);
+  const { container } = render(
+    <TelegramTable
+      telegrams={list}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={DEFAULT_FILTERS}
+      onQuickFilter={vi.fn()}
+      onQuickVisualize={vi.fn()}
+      listFollow={false}
+      onListFollowChange={vi.fn()}
+      gotoRequest={{ id: 1, telegram: list[0]! }}
+    />,
+  );
+  const port = container.querySelector('.custom-scrollbar') as HTMLElement;
+  await frames(4);
+  // Centering index 0 would leave scrollTop in the fill rubber (0). The jump
+  // must clamp to the settled live edge so the spacer is not left open.
+  expect(port.scrollTop).toBe(LIVE_EDGE_TOP);
+});
+
 test('Play-style unpause keeps the scroll viewport pinned after flush publish', () => {
   const ROW = 85;
   scrollBlockSize = ROW * 2;
@@ -1738,6 +1762,7 @@ test('delta-sort exclusive mode (#311): activates on click, pauses live-follow, 
 });
 
 test('quick info bar (#311): toggled via the header button and summarizes the visible rows', () => {
+  setPref('rateMode', 'm');
   render(
     <TelegramTable
       telegrams={makeList(4, 3)}
@@ -1753,15 +1778,16 @@ test('quick info bar (#311): toggled via the header button and summarizes the vi
   expect(screen.queryByText(/4 telegrams/)).not.toBeInTheDocument();
   fireEvent.click(screen.getByTitle('Show info bar'));
   expect(screen.getByText(/4 telegrams/)).toBeInTheDocument();
-  expect(screen.getByText(/Min Δt:/)).toBeInTheDocument();
-  expect(screen.getByText(/Oldest:/)).toBeInTheDocument();
-  expect(screen.getByText(/Newest:/)).toBeInTheDocument();
+  expect(screen.getByLabelText('Jump to oldest telegram in the current view')).toBeInTheDocument();
+  expect(screen.getByLabelText('Jump to newest telegram in the current view')).toBeInTheDocument();
+  expect(screen.getByTitle(/Most telegrams within one minute/)).toBeInTheDocument();
 });
 
-test('quick info bar time edges follow the buffer, not the filtered view', () => {
+test('quick info bar time edges follow the filtered view, not the full buffer', () => {
   const visible = makeList(4, 3);
   const older = makeTelegram({ timestamp: '2024-01-01T08:00:00.000Z', raw_hex: '0xolder' });
   const newer = makeTelegram({ timestamp: '2024-01-01T12:00:00.000Z', raw_hex: '0xnewer' });
+  // Newest-first visible list: visible[0] newest, visible[3] oldest.
   render(
     <TelegramTable
       telegrams={visible}
@@ -1775,21 +1801,26 @@ test('quick info bar time edges follow the buffer, not the filtered view', () =>
     />,
   );
   fireEvent.click(screen.getByTitle('Show info bar'));
-  expect(screen.getByText(/Oldest:/).textContent).toContain(formatTimeFacet(older.timestamp));
-  expect(screen.getByText(/Newest:/).textContent).toContain(formatTimeFacet(newer.timestamp));
+  const whenAttr = (label: string) =>
+    screen.getByLabelText(label).closest('span')!
+      .querySelector('[data-telegram-when]')!
+      .getAttribute('data-telegram-when');
+  expect(whenAttr('Jump to oldest telegram in the current view')).toBe(formatTelegramWhen(visible[3].timestamp));
+  expect(whenAttr('Jump to newest telegram in the current view')).toBe(formatTelegramWhen(visible[0].timestamp));
   expect(screen.getByText(/4 telegrams/)).toBeInTheDocument();
 });
 
-test('quick info bar shows the busiest second as a max rate (#441)', () => {
+test('quick info bar shows per-minute peak and trough rates in the delta column', () => {
+  setPref('rateMode', 'm');
   const at = (ts: string) => makeTelegram({ timestamp: ts, raw_hex: ts });
+  // Lone telegram, then a 3-burst a minute later — peak 3/min, trough 1/min.
   render(
     <TelegramTable
       telegrams={[
-        at('2024-01-01T10:00:09.000Z'),
-        at('2024-01-01T10:00:05.900Z'),
-        at('2024-01-01T10:00:05.300Z'),
-        at('2024-01-01T10:00:05.000Z'),
-        at('2024-01-01T10:00:01.000Z'),
+        at('2024-01-01T10:01:20.000Z'),
+        at('2024-01-01T10:01:10.000Z'),
+        at('2024-01-01T10:01:00.000Z'),
+        at('2024-01-01T10:00:00.000Z'),
       ]}
       visibleColumns={visibleColumns}
       sortConfig={sortConfig}
@@ -1800,7 +1831,93 @@ test('quick info bar shows the busiest second as a max rate (#441)', () => {
     />,
   );
   fireEvent.click(screen.getByTitle('Show info bar'));
-  expect(screen.getByText('Max rate: 3/s')).toBeInTheDocument();
+  expect(screen.getByText('Ø 3.0/m')).toBeInTheDocument();
+  expect(screen.getByText('Ø 1.0/m')).toBeInTheDocument();
+  expect(screen.getByTitle(/Most telegrams within one minute/)).toBeInTheDocument();
+  expect(screen.getByTitle(/Fewest telegrams within one minute/)).toBeInTheDocument();
+  // The figure cycles the shared unit; the clock beside it jumps.
+  fireEvent.click(screen.getByText('Ø 3.0/m'));
+  expect(screen.getByText('Ø 4.0/h')).toBeInTheDocument();
+  expect(screen.getByTitle(/Most telegrams within one hour/)).toBeInTheDocument();
+  // Δt facet: one clock per row. Lowest gap on top, highest below.
+  fireEvent.click(screen.getByText('Ø 4.0/h'));
+  expect(screen.getAllByText('Δ 00:10.000')).toHaveLength(1);
+  expect(screen.getAllByText('Δ 01:00.000')).toHaveLength(1);
+  expect(screen.getByTitle(/Lowest Δt in the current view/)).toBeInTheDocument();
+  expect(screen.getByTitle(/Highest Δt in the current view/)).toBeInTheDocument();
+});
+
+test('quick info bar shows buffer / project / filtered source and target counts', () => {
+  const visible = [
+    makeTelegram({ source_address: '1.1.1', target_address: '1/1/1', raw_hex: '0xa' }),
+    makeTelegram({ source_address: '1.1.1', target_address: '1/1/2', raw_hex: '0xb' }),
+  ];
+  const bufferOnly = makeTelegram({
+    source_address: '1.1.2',
+    target_address: '1/1/3',
+    timestamp: '2024-01-01T09:00:00.000Z',
+    raw_hex: '0xc',
+  });
+  render(
+    <TelegramTable
+      telegrams={visible}
+      readPhaseTelegrams={[bufferOnly, ...visible]}
+      projectLoaded
+      projectSources={[
+        { address: '1.1.1', name: 'A' },
+        { address: '1.1.2', name: 'B' },
+        { address: '1.1.3', name: 'C' },
+      ]}
+      projectTargets={[
+        { address: '1/1/1', name: 'g1' },
+        { address: '1/1/2', name: 'g2' },
+      ]}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={DEFAULT_FILTERS}
+      onQuickFilter={vi.fn()}
+      onQuickVisualize={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByTitle('Show info bar'));
+  // Buffer 2 sources / 3 in project; filtered view keeps 1 source.
+  expect(screen.getByTitle('2 sources in the buffer / 3 sources in the loaded project')).toHaveTextContent('2 / 3');
+  expect(screen.getByTitle('1 source after SP/QF filters')).toHaveTextContent('1');
+  // Buffer 3 GAs / 2 in project; filtered view keeps 2 GAs.
+  expect(screen.getByTitle('3 group addresses in the buffer / 2 group addresses in the loaded project')).toHaveTextContent('3 / 2');
+  expect(screen.getByTitle('2 group addresses after SP/QF filters')).toHaveTextContent('2');
+});
+
+test('quick info bar jumps flash the landing row outline', () => {
+  setPref('rateMode', 'm');
+  const at = (ts: string) => makeTelegram({ timestamp: ts, raw_hex: ts });
+  const rows = [
+    at('2024-01-01T10:01:20.000Z'),
+    at('2024-01-01T10:01:10.000Z'),
+    at('2024-01-01T10:01:00.000Z'),
+    at('2024-01-01T10:00:00.000Z'),
+  ];
+  const { container } = render(
+    <TelegramTable
+      telegrams={rows}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={DEFAULT_FILTERS}
+      onQuickFilter={vi.fn()}
+      onQuickVisualize={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByTitle('Show info bar'));
+  fireEvent.click(screen.getByTitle(/Most telegrams within one minute/));
+  // Peak minute starts at 10:01:00 — index 2 in newest-first order.
+  const target = container.querySelector(`[data-akey="${CSS.escape(anchorKey(rows[2]))}"]`);
+  expect(target?.querySelector('[data-pin-outline]')).toBeTruthy();
+
+  fireEvent.click(screen.getByLabelText('Jump to oldest telegram in the current view'));
+  const oldest = container.querySelector(`[data-akey="${CSS.escape(anchorKey(rows[3]))}"]`);
+  expect(oldest?.querySelector('[data-pin-outline]')).toBeTruthy();
 });
 
 test('context ± click keeps the row pinned through a flag-only render before reshape', () => {
@@ -4132,7 +4249,7 @@ test('cleared list: the first live telegram while following lands on the edge ro
   }
 });
 
-test('cleared list: first rows while detached from the edge leave the viewport alone', () => {
+test('cleared list: first rows while detached settle out of the fill spacer', () => {
   scrollBlockSize = 800;
   const h = meteredHandlers();
   try {
@@ -4145,11 +4262,13 @@ test('cleared list: first rows while detached from the edge leave the viewport a
     port.scrollTop = ROW * 5;
     fireEvent.scroll(port);
 
+    // Clear → empty list clamps to scrollTop 0 (inside fill rubber).
     rerender(holdProps([], { paused: true, manual: true, pausedN: 2, handlers: h }));
     port.scrollTop = 0;
     fireEvent.scroll(port);
+    // History / first rows while still detached: leave the spacer, stay unfollowed.
     rerender(holdProps(makeList(2, 1), { paused: true, manual: true, pausedN: 0, handlers: h }));
-    expect(port.scrollTop).toBe(0);
+    expect(port.scrollTop).toBe(LIVE_EDGE_TOP);
   } finally {
     scrollBlockSize = 800;
   }

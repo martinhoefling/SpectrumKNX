@@ -1,0 +1,171 @@
+import { useEffect, useState, type ReactNode } from 'react';
+import { ChartCollapseHeader } from './ChartCollapseHeader';
+import { ChartGroupSelect } from './ChartGroupSelect';
+import { ChartLockButton } from './ChartLockButton';
+import { ChartSectionLabel, type GroupFoldOpts } from './ChartSectionLabel';
+import {
+  readChartCollapsed,
+  writeChartCollapsed,
+} from '../utils/chartCollapsed';
+import {
+  NONE_FUNCTION_SECTION_LABEL,
+  UNKNOWN_SECTION_KEY,
+  UNKNOWN_SECTION_LABEL,
+  type ChartGroupBy,
+  type ChartSection,
+} from '../utils/chartGrouping';
+
+function sectionCollapsePrefKey(collapseKey: string | undefined, secKey: string): string | undefined {
+  return collapseKey ? `${collapseKey}::sec:${secKey}` : undefined;
+}
+
+/**
+ * Card chrome for a grouped metric: one header (this chart's group dropdown
+ * and lock), then each section as its own chart area with a right-aligned
+ * attribute label under the grouping dropdown. Non-last sections are
+ * separated at the chart drag-handle line.
+ */
+export function ChartGroupedShell({
+  title,
+  groupLabel,
+  collapseKey,
+  groupBy,
+  onGroupByChange,
+  locked,
+  onToggleLock,
+  onFoldPeers,
+  foldSync,
+  sections,
+  renderSection,
+}: {
+  title: string;
+  groupLabel?: string;
+  collapseKey?: string;
+  groupBy: ChartGroupBy;
+  onGroupByChange?: (next: ChartGroupBy, opts?: GroupFoldOpts) => void;
+  locked?: boolean;
+  onToggleLock?: () => void;
+  onFoldPeers?: (collapsed: boolean) => void;
+  foldSync?: number;
+  sections: ChartSection[];
+  renderSection: (section: ChartSection, opts: { isLast: boolean }) => ReactNode;
+}) {
+  const [collapsed, setCollapsed] = useState(() => (
+    collapseKey ? readChartCollapsed(collapseKey) : false
+  ));
+  const [secCollapsed, setSecCollapsed] = useState<Record<string, boolean>>(() => {
+    const m: Record<string, boolean> = {};
+    for (const sec of sections) {
+      const pref = sectionCollapsePrefKey(collapseKey, sec.key);
+      m[sec.key] = pref ? readChartCollapsed(pref) : false;
+    }
+    return m;
+  });
+
+  const sectionKeys = sections.map(s => s.key).join('\0');
+  useEffect(() => {
+    setSecCollapsed(prev => {
+      let changed = false;
+      const next = { ...prev };
+      for (const sec of sections) {
+        if (sec.key in next) continue;
+        const pref = sectionCollapsePrefKey(collapseKey, sec.key);
+        next[sec.key] = pref ? readChartCollapsed(pref) : false;
+        changed = true;
+      }
+      return changed ? next : prev;
+    });
+  // sections identity via keys; collapseKey included.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sectionKeys, collapseKey]);
+
+  useEffect(() => {
+    if (foldSync == null || !collapseKey) return;
+    setCollapsed(readChartCollapsed(collapseKey));
+  }, [foldSync, collapseKey]);
+
+  const toggleCollapsed = (opts?: GroupFoldOpts) => {
+    if (opts?.exclusive) {
+      setCollapsed(false);
+      if (collapseKey) writeChartCollapsed(collapseKey, false);
+      onFoldPeers?.(true);
+      return;
+    }
+    const next = !collapsed;
+    setCollapsed(next);
+    if (collapseKey) writeChartCollapsed(collapseKey, next);
+    if (opts?.all) onFoldPeers?.(next);
+  };
+  const toggleSection = (secKey: string, opts?: GroupFoldOpts) => {
+    if (opts?.exclusive) {
+      const m: Record<string, boolean> = {};
+      for (const sec of sections) {
+        const folded = sec.key !== secKey;
+        m[sec.key] = folded;
+        const pref = sectionCollapsePrefKey(collapseKey, sec.key);
+        if (pref) writeChartCollapsed(pref, folded);
+      }
+      setSecCollapsed(m);
+      return;
+    }
+    const cur = secCollapsed[secKey] ?? false;
+    const next = !cur;
+    if (opts?.all) {
+      const m: Record<string, boolean> = {};
+      for (const sec of sections) {
+        m[sec.key] = next;
+        const pref = sectionCollapsePrefKey(collapseKey, sec.key);
+        if (pref) writeChartCollapsed(pref, next);
+      }
+      setSecCollapsed(m);
+      return;
+    }
+    setSecCollapsed(prev => ({ ...prev, [secKey]: next }));
+    const pref = sectionCollapsePrefKey(collapseKey, secKey);
+    if (pref) writeChartCollapsed(pref, next);
+  };
+
+  return (
+    <div
+      style={{
+        marginBottom: collapsed ? '0.35rem' : '0.5rem',
+        background: 'var(--bg-inset)',
+        border: '1px solid var(--border-color)',
+      }}
+    >
+      <div style={{ borderBottom: '2px solid var(--border-color)' }}>
+        <ChartCollapseHeader
+          title={title}
+          groupLabel={groupLabel}
+          collapsed={collapsed}
+          onToggle={toggleCollapsed}
+          trailing={(onGroupByChange || onToggleLock) ? (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+              {onGroupByChange && (
+                <ChartGroupSelect value={groupBy} onChange={onGroupByChange} />
+              )}
+              {onToggleLock && <ChartLockButton locked={!!locked} onToggle={onToggleLock} />}
+            </div>
+          ) : undefined}
+        />
+      </div>
+      {!collapsed && sections.map((sec, i) => {
+        const label = sec.label
+          || (groupBy === 'function' ? NONE_FUNCTION_SECTION_LABEL : UNKNOWN_SECTION_LABEL);
+        const folded = secCollapsed[sec.key] ?? false;
+        return (
+          <div key={sec.key}>
+            <ChartSectionLabel
+              label={label}
+              unknown={sec.key === UNKNOWN_SECTION_KEY || !sec.label}
+              reserveLock={!!onToggleLock}
+              collapsed={folded}
+              onToggle={opts => toggleSection(sec.key, opts)}
+            />
+            {!folded && renderSection(sec, { isLast: i === sections.length - 1 })}
+          </div>
+        );
+      })}
+    </div>
+  );
+}

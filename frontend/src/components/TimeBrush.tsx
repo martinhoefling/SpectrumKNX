@@ -565,17 +565,18 @@ export const TimeBrush: React.FC<TimeBrushProps> = ({
             aria-label={leftFollow
               ? 'Left edge following now'
               : 'Left edge fixed in time'}
-            title={disabled ? undefined : leftFollow
+            title={leftFollow
               ? 'Following now — window width stays fixed. Click to fix the left edge in time.'
               : 'Fixed in time — charts compress as live extends. Click to follow now with a constant window width.'}
-            disabled={disabled}
+            // Stay clickable on an empty/disabled track (after Clear) so the
+            // fixed ↔ follow-now mode can be set before telegrams return.
             onMouseDown={(e) => {
               // Don't start a left-handle drag from the mode icon.
               e.stopPropagation();
             }}
             onClick={(e) => {
               e.stopPropagation();
-              if (!disabled) onToggleLeftFollow?.();
+              onToggleLeftFollow?.();
             }}
             style={{
               position: 'absolute',
@@ -592,7 +593,7 @@ export const TimeBrush: React.FC<TimeBrushProps> = ({
               border: 'none',
               background: 'transparent',
               color: leftModeColor,
-              cursor: disabled ? 'not-allowed' : 'pointer',
+              cursor: 'pointer',
               lineHeight: 0,
             }}
           >
@@ -694,17 +695,17 @@ export const TimeBrush: React.FC<TimeBrushProps> = ({
               type="button"
               className="icon-button"
               aria-label="Jump to now"
-              title={disabled ? undefined : isManualPause
+              title={isManualPause
                 ? 'Jump to now — mix in pause-buffer telegrams, stay paused. Ctrl-click also goes live.'
                 : 'Jump to now and go live'}
-              disabled={disabled}
+              // Stay clickable after Clear (track disabled on the placeholder
+              // domain) so FF can mix the pause backlog / go live.
               onMouseDown={(e) => {
                 // Don't start a right-handle drag from the FF button.
                 e.stopPropagation();
               }}
               onClick={(e) => {
                 e.stopPropagation();
-                if (disabled) return;
                 const goLive = isManualPause && (e.ctrlKey || e.metaKey);
                 onJumpToNow?.(goLive ? { goLive: true } : undefined);
               }}
@@ -723,7 +724,7 @@ export const TimeBrush: React.FC<TimeBrushProps> = ({
                 border: 'none',
                 background: 'transparent',
                 color: rightFfColor,
-                cursor: disabled ? 'not-allowed' : 'pointer',
+                cursor: 'pointer',
                 lineHeight: 0,
               }}
             >

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type uPlot from 'uplot';
-import { attachChartPointer, pickDotTime, selectedTimeRange } from './chartPointer';
+import { attachChartPointer, chartCursorSyncKey, pickDotTime, selectedTimeRange } from './chartPointer';
 
 // A chart 600 x 200 px whose plot area spans x 100..440 and y 10..170. One
 // pixel is one second, the plot's left edge is t = 1000 s.
@@ -35,6 +35,19 @@ const click = (el: Element, clientX: number, clientY: number, upX = clientX) => 
   el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX, clientY }));
   el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: upX, clientY }));
 };
+
+describe('chartCursorSyncKey', () => {
+  it('keeps each chart type on its own crosshair', () => {
+    const keys = [
+      chartCursorSyncKey('scenes'),
+      chartCursorSyncKey('events'),
+      chartCursorSyncKey('binary'),
+      chartCursorSyncKey('metrics', '°C'),
+      chartCursorSyncKey('metrics', 'lx'),
+    ];
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+});
 
 describe('selectedTimeRange', () => {
   it('is null without a selection', () => {

@@ -2,14 +2,21 @@ import React, { useEffect, useRef, useLayoutEffect, useState, useMemo } from 're
 import UplotReact from 'uplot-react';
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
-import { Lock, LockOpen } from 'lucide-react';
 import type { ChartBucket } from '../hooks/useChartData';
 import { useThemeTick } from '../hooks/useTheme';
 import { useRightSideHover } from '../hooks/useRightSideHover';
+import { ChartCollapseHeader } from './ChartCollapseHeader';
+import { ChartLockButton } from './ChartLockButton';
+import { ChartGroupSelect } from './ChartGroupSelect';
+import { ChartGroupedShell } from './ChartGroupedShell';
 import { ChartLegendRow } from './ChartLegendRow';
 import { ChartBusValue } from './ChartBusValue';
+import { useChartSections } from '../hooks/useChartSections';
+import type { ChartGroupBy, ChartGroupIndex } from '../utils/chartGrouping';
+import type { GroupFoldOpts } from './ChartSectionLabel';
 import { MetricYFacetLabel } from './MetricYFacetLabel';
 import {
+  ChartHoverPill,
   ChartHoverTimeStrip,
   hoverTimeFromCursor,
   sameHoverTime,
@@ -26,6 +33,10 @@ import {
 } from '../utils/chartColorGroups';
 import { spansMultipleDays, formatAxisTime, formatFullTime } from '../utils/timeFormat';
 import { metricAxisWidth, metricLegendWidth } from '../utils/chartGutter';
+import {
+  readChartCollapsed,
+  writeChartCollapsed,
+} from '../utils/chartCollapsed';
 import { clampChartHeight, readChartHeight, writeChartHeight } from '../utils/chartHeight';
 import { floorDataIdx } from '../utils/chartCursor';
 import { getChartLive, isChartScaleLive, subscribeChartScale } from '../utils/chartLiveScale';
@@ -41,7 +52,7 @@ import {
 } from '../utils/chartMarkedDots';
 import type { MarkColorIndexMap } from '../utils/markColors';
 import { isRightSideHoverActive } from '../utils/rightSideHoverSync';
-import { RIGHT_VALUE_BAND, attachChartPointer, pickDotTime, selectedTimeRange } from '../utils/chartPointer';
+import { RIGHT_VALUE_BAND, attachChartPointer, chartCursorSyncKey, pickDotTime, selectedTimeRange } from '../utils/chartPointer';
 import { thinPlotVlineXs, VLINE_MIN_GAP_CSS } from '../utils/chartVlines';
 import { paintHoldToPlotRightEdge } from '../utils/chartHoldToEdge';
 import {
@@ -76,9 +87,23 @@ interface MixedChartProps {
   onZoomRangeChange?: (value: [number, number] | null) => void;
   /** "2/3" when this is one of several charts split off this metric by locking (#349). */
   groupLabel?: string;
-  /** Whether this (the unit's currently-open) chart is locked against further GAs (#349). */
+  /** Locked against further GAs of this metric (#349). */
   locked?: boolean;
   onToggleLock?: () => void;
+  /** Ctrl+fold: apply the new folded state to peer charts in the same outer group. */
+  onFoldPeers?: (collapsed: boolean) => void;
+  /** Bumped when a peer Ctrl-folds; re-read fold prefs. */
+  foldSync?: number;
+  /** Series grouping into labeled sections. */
+  groupBy?: ChartGroupBy;
+  onGroupByChange?: (next: ChartGroupBy, opts?: GroupFoldOpts) => void;
+  groupIndex?: ChartGroupIndex | null;
+  /**
+   * Section plot inside {@link ChartGroupedShell}: no card chrome / header.
+   */
+  embedded?: boolean;
+  /** Permanent Trenner on the bottom drag handle (between grouped sections). */
+  sectionSep?: boolean;
   /** Click on a telegram dot or on the time ruler below the plot: navigate to
    * the telegram list around this timestamp (#308). */
   onTimeClick?: (ms: number) => void;
@@ -90,6 +115,8 @@ interface MixedChartProps {
   leftGutter?: number;
   /** Identifies this chart for remembering the height the user dragged it to (#185). */
   heightKey?: string;
+  /** Pref key for fold state; defaults to `heightKey`. */
+  collapseKey?: string;
   /** Mark each series' current value in the band right of the plot. On while
    * the view follows live data. */
   showCurrentValueBand?: boolean;
@@ -98,22 +125,109 @@ interface MixedChartProps {
   /** Precomputed mark overlays (from telegrams ∩ marks); preferred over keys alone. */
   markedDots?: readonly MarkedDotSpec[];
   markColorIndices?: MarkColorIndexMap;
+  /**
+   * Shared colour map for every Untergruppe of a grouped card (unique palette
+   * across sections). Same-colour radio still uses only this plot's series.
+   */
+  sharedColorMap?: Record<string, string>;
+  /** Isolates legend hide / colour-group state per plot / Untergruppe. */
+  visibilityScope?: string;
 }
 
-// Ensure we have a shared sync cursor across all charts
-const syncCursor = uPlot.sync('knx-time-axis');
-
 const PLOT_TOP = 8;
-const PLOT_BOTTOM = 8;
-/** Height of the time axis below the plot. */
-const X_AXIS_SIZE = 50;
+const PLOT_BOTTOM = 4;
+/** Height of the time axis below the plot (tick + single-line label). */
+const X_AXIS_SIZE = 30;
 
-export const MixedChart: React.FC<MixedChartProps> = ({
+/** One card; when grouped, each section is its own plot area. */
+export const MixedChart: React.FC<MixedChartProps> = (props) => {
+  const {
+    bucket, groupBy = 'none', groupIndex, embedded, groupLabel,
+    locked, onToggleLock, onGroupByChange, onFoldPeers, foldSync, collapseKey, heightKey,
+  } = props;
+  const targetColors = useTargetColors();
+  const { sections } = useChartSections(bucket, groupBy, groupIndex);
+  const groupedColorMap = useMemo(() => {
+    if (embedded || groupBy === 'none') return undefined;
+    const addresses = sections.flatMap(sec => sec.series.map(s => s.address));
+    return allocateChartSeriesColors(addresses, targetColors);
+  }, [embedded, groupBy, sections, targetColors]);
+  if (!embedded && groupBy !== 'none') {
+    const title = bucket.isBinary ? 'Binary States (Ein/Aus)' : `Metrics (${bucket.unit})`;
+    const cardKey = collapseKey ?? heightKey ?? `mixed:${bucket.unit}`;
+    return (
+      <ChartGroupedShell
+        title={title}
+        groupLabel={groupLabel}
+        collapseKey={collapseKey ?? heightKey}
+        groupBy={groupBy}
+        onGroupByChange={onGroupByChange}
+        locked={locked}
+        onToggleLock={onToggleLock}
+        onFoldPeers={onFoldPeers}
+        foldSync={foldSync}
+        sections={sections}
+        renderSection={(sec, { isLast }) => {
+          const sectionScope = `${cardKey}::${sec.key}`;
+          return (
+            <MixedChartPlot
+              {...props}
+              bucket={{ ...bucket, series: sec.series }}
+              groupBy="none"
+              onGroupByChange={undefined}
+              onToggleLock={undefined}
+              onFoldPeers={undefined}
+              embedded
+              sectionSep={!isLast}
+              collapseKey={undefined}
+              heightKey={heightKey ? `${heightKey}::${sec.key}` : sectionScope}
+              sharedColorMap={groupedColorMap}
+              visibilityScope={sectionScope}
+            />
+          );
+        }}
+      />
+    );
+  }
+  return (
+    <MixedChartPlot
+      {...props}
+      visibilityScope={props.visibilityScope ?? collapseKey ?? heightKey ?? `mixed:${bucket.unit}`}
+    />
+  );
+};
+
+const MixedChartPlot: React.FC<MixedChartProps> = ({
   bucket, minTime, maxTime, stepped, showDots, showVlines = true, autoFollow = false, onZoomRangeChange,
-  groupLabel, locked, onToggleLock, onTimeClick, onMarkedDotClick, leftGutter: sharedGutter, heightKey,
+  groupLabel, locked, onToggleLock, onFoldPeers, foldSync, groupBy = 'none', onGroupByChange,
+  onTimeClick, onMarkedDotClick, leftGutter: sharedGutter, heightKey,
+  collapseKey,
+  embedded = false,
+  sectionSep = false,
   showCurrentValueBand = false,
   markedKeys, markedDots, markColorIndices,
+  sharedColorMap,
+  visibilityScope,
 }) => {
+  const foldKey = embedded ? undefined : (collapseKey ?? heightKey);
+  const hideScope = visibilityScope ?? foldKey ?? heightKey ?? `mixed:${bucket.unit}`;
+  const [collapsed, setCollapsed] = useState(() => (foldKey ? readChartCollapsed(foldKey) : false));
+  useEffect(() => {
+    if (foldSync == null || !foldKey) return;
+    setCollapsed(readChartCollapsed(foldKey));
+  }, [foldSync, foldKey]);
+  const toggleCollapsed = (opts?: GroupFoldOpts) => {
+    if (opts?.exclusive) {
+      setCollapsed(false);
+      if (foldKey) writeChartCollapsed(foldKey, false);
+      onFoldPeers?.(true);
+      return;
+    }
+    const next = !collapsed;
+    setCollapsed(next);
+    if (foldKey) writeChartCollapsed(foldKey, next);
+    if (opts?.all) onFoldPeers?.(next);
+  };
   const containerRef = useRef<HTMLDivElement>(null);
   const plotRef = useRef<uPlot | null>(null);
   const detachPointerRef = useRef<(() => void) | null>(null);
@@ -124,21 +238,28 @@ export const MixedChart: React.FC<MixedChartProps> = ({
   const themeTick = useThemeTick();
   const targetColors = useTargetColors();
 
-  // Resize observer to keep chart fluid
+  // Resize observer to keep chart fluid. Re-bind when expanding: the plot
+  // root unmounts while folded, so a mount-only observer stays on a detached node.
   useLayoutEffect(() => {
-    if (!containerRef.current) return;
+    if (collapsed) return;
+    const el = containerRef.current;
+    if (!el) return;
+    const apply = (w: number) => {
+      if (w > 0) setWidth(w);
+    };
+    apply(el.getBoundingClientRect().width);
     const obs = new ResizeObserver(entries => {
-      setWidth(entries[0].contentRect.width);
+      apply(entries[0]!.contentRect.width);
     });
-    obs.observe(containerRef.current);
+    obs.observe(el);
     return () => obs.disconnect();
-  }, []);
+  }, [collapsed]);
 
   const { unit, isBinary, timestamps, series } = bucket;
   const seriesAddresses = useMemo(() => series.map(s => s.address), [series]);
   const colorMap = useMemo(
-    () => allocateChartSeriesColors(seriesAddresses, targetColors),
-    [seriesAddresses, targetColors],
+    () => sharedColorMap ?? allocateChartSeriesColors(seriesAddresses, targetColors),
+    [sharedColorMap, seriesAddresses, targetColors],
   );
   const colorOf = useMemo(
     () => (address: string) => colorMap[address] ?? '#3b82f6',
@@ -219,13 +340,13 @@ export const MixedChart: React.FC<MixedChartProps> = ({
     colorKey,
   ].join('§');
 
-  // Same-colour GAs in this chart: plot one by default (Ctrl can add extras).
+  // Same-colour GAs in this plot / Untergruppe only (Ctrl can add extras).
   useLayoutEffect(() => {
-    if (!enforceColorGroupVisibility(seriesAddresses, colorOf)) return;
+    if (!enforceColorGroupVisibility(seriesAddresses, colorOf, hideScope)) return;
     const u = plotRef.current;
     let changed = false;
     seriesAddresses.forEach((address, sIdx) => {
-      const show = !isSeriesHidden(address);
+      const show = !isSeriesHidden(address, hideScope);
       if (u && u.series[sIdx + 1] && u.series[sIdx + 1].show !== show) {
         u.setSeries(sIdx + 1, { show });
         changed = true;
@@ -242,7 +363,7 @@ export const MixedChart: React.FC<MixedChartProps> = ({
     }
     // eslint-disable-next-line react-hooks/set-state-in-effect -- redraw the legend after uPlot took the new colours
     setLegendVersion(v => v + 1);
-  }, [seriesAddresses, colorOf, colorKey, isBinary, minTime, maxTime]);
+  }, [seriesAddresses, colorOf, colorKey, hideScope, isBinary, minTime, maxTime]);
 
   // Indices (per series) where an actual telegram was received, so dots mark
   // real receipts rather than every forward-filled column (#195). Held in a ref
@@ -306,7 +427,7 @@ export const MixedChart: React.FC<MixedChartProps> = ({
   /** HTML overlays sharing {@link MetricYFacetLabel} with the legend facet. */
   const [yFacetOverlay, setYFacetOverlay] = useState<{
     ticks: { value: number; topCss: number }[];
-    guide: { value: number; topCss: number } | null;
+    guide: { value: number; topCss: number; place: 'above' | 'below' } | null;
     overLeft: number;
     overTop: number;
     overWidth: number;
@@ -355,7 +476,7 @@ export const MixedChart: React.FC<MixedChartProps> = ({
     // the series object and redrawn (stroke is a fn after init via fnOrSelf).
     for (let sIdx = 0; sIdx < series.length; sIdx++) {
       const address = series[sIdx]?.address;
-      if (!address || isSeriesHidden(address)) continue;
+      if (!address || isSeriesHidden(address, hideScope)) continue;
       const s = u.series[sIdx + 1] as (uPlot.Series & { _paths?: unknown; _stroke?: unknown }) | undefined;
       if (!s) continue;
       const base = colorOf(address);
@@ -398,11 +519,12 @@ export const MixedChart: React.FC<MixedChartProps> = ({
     syncLegendEmphasis();
   };
 
-  // Show or hide a series (plain = colour-group radio; Ctrl/Cmd = force extra).
+  // Show or hide a series (plain = colour-group radio; Ctrl/Cmd = force extra;
+  // Alt = this GA only).
   const toggleSeries = (sIdx: number, e: React.MouseEvent) => {
     const address = series[sIdx]?.address;
     if (!address) return;
-    const { visibility } = colorGroupLegendClick(address, seriesAddresses, colorOf, e);
+    const { visibility } = colorGroupLegendClick(address, seriesAddresses, colorOf, e, hideScope);
     const u = plotRef.current;
     const indexByAddress = new Map(seriesAddresses.map((a, i) => [a, i]));
     for (const [addr, show] of visibility) {
@@ -478,7 +600,7 @@ export const MixedChart: React.FC<MixedChartProps> = ({
       for (let sIdx = 0; sIdx < u.data.length - 1; sIdx++) {
         const ys = u.data[sIdx + 1] as (number | null)[];
         const val = idx >= 0 ? ys[idx] : null;
-        if (val == null || isSeriesHidden(series[sIdx]?.address ?? '')) continue;
+        if (val == null || isSeriesHidden(series[sIdx]?.address ?? '', hideScope)) continue;
         const dist = Math.abs(u.valToPos(val, 'y') - cursorY);
         dists.push({ sIdx, dist });
         if (dist < nearestDist) nearestDist = dist;
@@ -511,7 +633,7 @@ export const MixedChart: React.FC<MixedChartProps> = ({
     const xs = u.data[0] as number[];
     return pickDotTime(u, x, y, (sIdx, idx) => {
       const s = seriesRef.current[sIdx];
-      if (!s || isSeriesHidden(s.address) || !s.real[idx]) return null;
+      if (!s || isSeriesHidden(s.address, hideScope) || !s.real[idx]) return null;
       if (columnHidesNormalDot(
         s.address, idx, xs, timestampsMsRef.current, s.keys[idx],
         markedKeySetRef.current, markTimesByAddrRef.current, markedDotsRef.current,
@@ -556,10 +678,15 @@ export const MixedChart: React.FC<MixedChartProps> = ({
       .map(value => ({ value, topCss: u.valToPos(value, 'y') }))
       .filter(t => Number.isFinite(t.topCss));
     const topCss = u.cursor?.top ?? -1;
-    let guide: { value: number; topCss: number } | null = null;
+    let guide: { value: number; topCss: number; place: 'above' | 'below' } | null = null;
     if (topCss >= 0) {
       const value = u.posToVal(topCss, 'y');
-      if (Number.isFinite(value)) guide = { value, topCss };
+      if (Number.isFinite(value)) {
+        // Keep the pill off the h-crosshair: below in the upper half, above
+        // in the lower half so it also stays inside the plot at the edges.
+        const place = topCss < u.over.offsetHeight * 0.5 ? 'below' : 'above';
+        guide = { value, topCss, place };
+      }
     }
     const next = {
       ticks,
@@ -580,7 +707,8 @@ export const MixedChart: React.FC<MixedChartProps> = ({
         && ((prev.guide == null && next.guide == null)
           || (prev.guide != null && next.guide != null
             && prev.guide.value === next.guide.value
-            && prev.guide.topCss === next.guide.topCss))
+            && prev.guide.topCss === next.guide.topCss
+            && prev.guide.place === next.guide.place))
       ) {
         return prev;
       }
@@ -609,7 +737,7 @@ export const MixedChart: React.FC<MixedChartProps> = ({
             maxTimeMs: right,
             timestampsMs: ts,
             seriesValues: ss.map(s => s.data),
-            includeSeries: sIdx => !isSeriesHidden(ss[sIdx]?.address ?? ''),
+            includeSeries: sIdx => !isSeriesHidden(ss[sIdx]?.address ?? '', hideScope),
           });
           const lo = windowed?.[0] ?? dataMin;
           const hi = windowed?.[1] ?? dataMax;
@@ -634,7 +762,7 @@ export const MixedChart: React.FC<MixedChartProps> = ({
               return {
                 stroke: colorOf(s.address),
                 widthCss: (typeof up?.width === 'number' ? up.width : CHART_SERIES_WIDTH_CSS),
-                show: up?.show !== false && !isSeriesHidden(s.address),
+                show: up?.show !== false && !isSeriesHidden(s.address, hideScope),
               };
             }),
           );
@@ -644,49 +772,62 @@ export const MixedChart: React.FC<MixedChartProps> = ({
 
     // Marks each series' value at the right edge (TB handle / live) in the band
     // right of the plot, at the height of its line. Also extends the cursor's
-    // horizontal crosshair into that band with a y-value label for scale reading.
+    // horizontal crosshair through the y-scale and into the value band.
     const currentValueMarkers: uPlot.Plugin = {
       hooks: {
         draw: [(u) => {
-          if (isBinary || !latestRef.current.showCurrentValueBand) return;
+          if (isBinary) return;
           const { ctx } = u;
           const { left, top, width: plotWidth, height: plotHeight } = u.bbox;
           const px = uPlot.pxRatio;
-          const x1 = left + plotWidth + 14 * px;
-          const x2 = ctx.canvas.width - 8 * px;
-          if (x2 <= x1) return;
-          const xs = u.data[0] as number[];
-          const edgeMs = latestRef.current.maxTime;
-          const atEdge = edgeMs != null ? floorDataIdx(xs, edgeMs / 1000) : xs.length - 1;
-          ctx.save();
-          ctx.lineWidth = CHART_SERIES_WIDTH_EMPHASIS_CSS * px;
-          series.forEach((s, sIdx) => {
-            if (isSeriesHidden(s.address)) return;
-            const ys = u.data[sIdx + 1] as (number | null)[] | undefined;
-            const val = atEdge >= 0 ? ys?.[atEdge] : null;
-            if (val == null) return;
-            const yRaw = u.valToPos(val, 'y', true);
-            if (!Number.isFinite(yRaw)) return;
-            const y = Math.max(top + 1, Math.min(top + plotHeight - 1, yRaw));
-            ctx.beginPath();
-            ctx.moveTo(x1, y);
-            ctx.lineTo(x2, y);
-            ctx.strokeStyle = colorOf(s.address);
-            ctx.stroke();
-          });
+          const bandX1 = left + plotWidth + 14 * px;
+          const bandX2 = ctx.canvas.width - 8 * px;
+          const showBand = latestRef.current.showCurrentValueBand && bandX2 > bandX1;
 
-          // Hover y-guide in the band (plot already has uPlot's h-cursor).
+          if (showBand) {
+            const xs = u.data[0] as number[];
+            const edgeMs = latestRef.current.maxTime;
+            const atEdge = edgeMs != null ? floorDataIdx(xs, edgeMs / 1000) : xs.length - 1;
+            ctx.save();
+            ctx.lineWidth = CHART_SERIES_WIDTH_EMPHASIS_CSS * px;
+            series.forEach((s, sIdx) => {
+              if (isSeriesHidden(s.address, hideScope)) return;
+              const ys = u.data[sIdx + 1] as (number | null)[] | undefined;
+              const val = atEdge >= 0 ? ys?.[atEdge] : null;
+              if (val == null) return;
+              const yRaw = u.valToPos(val, 'y', true);
+              if (!Number.isFinite(yRaw)) return;
+              const y = Math.max(top + 1, Math.min(top + plotHeight - 1, yRaw));
+              ctx.beginPath();
+              ctx.moveTo(bandX1, y);
+              ctx.lineTo(bandX2, y);
+              ctx.strokeStyle = colorOf(s.address);
+              ctx.stroke();
+            });
+            ctx.restore();
+          }
+
+          // Hover h-crosshair: plot has uPlot's segment; extend through the
+          // y-scale ticks only (not the legend) and into the value band.
           const topCss = u.cursor?.top ?? -1;
-          if (topCss >= 0) {
-            const yCan = Math.max(top, Math.min(top + plotHeight - 1, top + topCss * px));
-            ctx.strokeStyle = axisStroke || 'rgba(148, 163, 184, 0.85)';
-            ctx.lineWidth = px;
-            ctx.setLineDash([4 * px, 3 * px]);
+          if (topCss < 0) return;
+          const yCan = Math.max(top, Math.min(top + plotHeight - 1, top + topCss * px));
+          const scaleLeft = Math.max(0, left - axisWidth * px);
+          ctx.save();
+          ctx.strokeStyle = axisStroke || 'rgba(148, 163, 184, 0.85)';
+          ctx.lineWidth = px;
+          ctx.setLineDash([4 * px, 3 * px]);
+          if (left > scaleLeft + 1) {
+            ctx.beginPath();
+            ctx.moveTo(scaleLeft, yCan);
+            ctx.lineTo(left, yCan);
+            ctx.stroke();
+          }
+          if (showBand) {
             ctx.beginPath();
             ctx.moveTo(left + plotWidth, yCan);
-            ctx.lineTo(x2, yCan);
+            ctx.lineTo(bandX2, yCan);
             ctx.stroke();
-            ctx.setLineDash([]);
           }
           ctx.restore();
         }],
@@ -760,7 +901,7 @@ export const MixedChart: React.FC<MixedChartProps> = ({
       padding: [PLOT_TOP, RIGHT_VALUE_BAND, PLOT_BOTTOM, 0],
       legend: { show: false }, // replaced by the fixed legend left of the plot (#349)
       cursor: {
-        sync: { key: syncCursor.key },
+        sync: { key: uPlot.sync(chartCursorSyncKey(isBinary ? 'binary' : 'metrics', unit)).key },
         // Horizontal crosshair: read y against the scale (also driven from the
         // right value band via chartPointer).
         x: true,
@@ -776,7 +917,7 @@ export const MixedChart: React.FC<MixedChartProps> = ({
               markedDotsRef.current,
               addressToSeriesIdxRef.current,
               markColorIndicesRef.current,
-              { skipSeries: sIdx => isSeriesHidden(addrs[sIdx] ?? '') },
+              { skipSeries: sIdx => isSeriesHidden(addrs[sIdx] ?? '', hideScope) },
             );
           }],
         },
@@ -790,7 +931,7 @@ export const MixedChart: React.FC<MixedChartProps> = ({
         setSeries: [(_u, idx, opts) => {
           if (idx == null || idx === 0 || !('show' in opts)) return;
           const addr = series[idx - 1]?.address;
-          if (addr) setSeriesHidden(addr, !opts.show);
+          if (addr) setSeriesHidden(addr, !opts.show, hideScope);
           setLegendVersion(v => v + 1);
         }],
         setCursor: [(u) => {
@@ -842,7 +983,7 @@ export const MixedChart: React.FC<MixedChartProps> = ({
         },
         ...series.map((s, sIdx) => ({
           label: s.name,
-          show: !isSeriesHidden(s.address),
+          show: !isSeriesHidden(s.address, hideScope),
           stroke: colorOf(s.address),
           width: CHART_SERIES_WIDTH_CSS,
           spanGaps: true,
@@ -888,7 +1029,7 @@ export const MixedChart: React.FC<MixedChartProps> = ({
       pickDot: (x, y) => latestRef.current.pickDot(u, x, y),
       pickMarkedDot: (x, y) => pickMarkedDot(
         u, x, y, markedDotsRef.current, addressToSeriesIdxRef.current,
-        { skipSeries: sIdx => isSeriesHidden(series[sIdx]?.address ?? '') },
+        { skipSeries: sIdx => isSeriesHidden(series[sIdx]?.address ?? '', hideScope) },
       ),
       onMarkedDotClick: dot => latestRef.current.onMarkedDotClick?.(dot),
       onTimeClick: ms => latestRef.current.onTimeClick?.(ms),
@@ -938,43 +1079,16 @@ export const MixedChart: React.FC<MixedChartProps> = ({
     syncYFacetOverlayRef.current(u);
   }, [showCurrentValueBand, legendFacet, data, markedKeys, markedDots, markColorIndices]);
 
-  return (
-    <div
-      style={{ marginBottom: '2rem', background: 'var(--bg-inset)', border: '1px solid var(--border-color)' }}
-      onMouseEnter={() => { pointerOverRef.current = true; }}
-      onMouseLeave={() => {
-        pointerOverRef.current = false;
-        legendHoverIdxRef.current = -1;
-        plotHoverIdxsRef.current = [];
-        syncLegendEmphasis();
-        setHoverTime(null);
-      }}
-    >
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '1rem 1rem 0.75rem' }}>
-        <h4 style={{ margin: 0, fontSize: '0.9rem', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-          {isBinary ? 'Binary States (Ein/Aus)' : `Metrics (${unit})`}
-          {groupLabel && (
-            <span style={{ fontSize: '0.7rem', fontWeight: 400, color: 'var(--text-dim)' }}>{groupLabel}</span>
-          )}
-        </h4>
-        {onToggleLock && (
-          <button
-            onClick={onToggleLock}
-            title={locked
-              ? 'Unlock: further selected GAs of this metric will join this chart again'
-              : 'Lock: prevent further selected GAs of this metric from crowding this chart — they start a new one instead'}
-            style={{
-              display: 'flex', alignItems: 'center', gap: '0.3rem', background: 'transparent',
-              border: '1px solid var(--border-color)', borderRadius: '6px', padding: '0.25rem 0.5rem',
-              fontSize: '0.7rem', cursor: 'pointer',
-              color: locked ? 'var(--accent-primary)' : 'var(--text-dim)',
-            }}
-          >
-            {locked ? <Lock size={12} /> : <LockOpen size={12} />}
-            {locked ? 'Locked' : 'Lock'}
-          </button>
-        )}
-      </div>
+  const title = isBinary ? 'Binary States (Ein/Aus)' : `Metrics (${unit})`;
+  const headerTrailing = (!embedded && (onGroupByChange || onToggleLock)) ? (
+    <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+      {onGroupByChange && <ChartGroupSelect value={groupBy} onChange={onGroupByChange} />}
+      {onToggleLock && <ChartLockButton locked={!!locked} onToggle={onToggleLock} />}
+    </div>
+  ) : undefined;
+
+  const body = (
+        <>
       <ChartHoverTimeStrip hover={hoverTime} />
       <div style={{ position: 'relative' }}>
       {/* Fixed legend (#349) in the gutter, left of the y-axis tick labels:
@@ -1021,14 +1135,22 @@ export const MixedChart: React.FC<MixedChartProps> = ({
               onToggle={(e) => toggleSeries(sIdx, e)}
               onHoverChange={(hovering) => setLegendRowHover(sIdx, hovering)}
               onSelectToggle={() => toggleLegendPin(sIdx)}
-              hidden={isSeriesHidden(s.address)}
-              toggleTitle={
-                (colorGroupSizes.get(s.address) ?? 1) > 1
-                  ? (isSeriesHidden(s.address)
-                    ? 'Show this series (Ctrl/Cmd-click to show alongside the same colour)'
-                    : 'Hide all series of this colour (Ctrl/Cmd-click toggles only this one)')
-                  : undefined
-              }
+              hidden={isSeriesHidden(s.address, hideScope)}
+              toggleTitle={(() => {
+                const hidden = isSeriesHidden(s.address, hideScope);
+                const alt = 'Alt-click: only this GA';
+                if ((colorGroupSizes.get(s.address) ?? 1) > 1) {
+                  return hidden
+                    ? `Show this series (Ctrl/Cmd-click to show alongside the same colour · ${alt})`
+                    : `Hide all series of this colour (Ctrl/Cmd-click toggles only this one · ${alt})`;
+                }
+                if (series.length > 1) {
+                  return hidden
+                    ? `Show this series (${alt})`
+                    : `Hide this series (${alt})`;
+                }
+                return undefined;
+              })()}
               style={{ flexShrink: 0, padding: '0.1rem 0.25rem', borderRadius: 4, transition: 'background 0.1s' }}
             />
           );
@@ -1037,12 +1159,15 @@ export const MixedChart: React.FC<MixedChartProps> = ({
       <div ref={containerRef} data-chart-root style={{ width: '100%', overflow: 'hidden', position: 'relative' }}>
          {/* Re-fit to new data only while not zoomed (#340): keeps a new telegram
              visible instead of dropping off a frozen scale. When the user has
-             zoomed, autoFollow is false so the range is preserved (#281). */}
-         <UplotReact options={options} data={data} resetScales={autoFollow} onCreate={handleCreate} onDelete={handleDelete} />
+             zoomed, autoFollow is false so the range is preserved (#281).
+             key=series list: uplot-react recreates on options change using a
+             stale data ref when series count grows in the same commit — leaving
+             a blank plot until the next setData. Remount with matching refs. */}
+         <UplotReact key={seriesAddresses.join('|')} options={options} data={data} resetScales={autoFollow} onCreate={handleCreate} onDelete={handleDelete} />
 
          {/* Y-scale ticks + right-band guide: same MetricYFacetLabel as each other. */}
          {!isBinary && yFacetOverlay && (() => {
-           const guideDpt = series.find(s => !isSeriesHidden(s.address))?.dpt ?? series[0]?.dpt;
+           const guideDpt = series.find(s => !isSeriesHidden(s.address, hideScope))?.dpt ?? series[0]?.dpt;
            const formattedValues = series.flatMap(s => s.views.map(v => v?.value_formatted));
            // Real telegram view so tick clicks can cycle into hex/bin (synthetic ticks lack raw_hex).
            const facetSeed = series.flatMap(s => s.views).find(v => v != null) ?? null;
@@ -1091,18 +1216,26 @@ export const MixedChart: React.FC<MixedChartProps> = ({
                {yFacetOverlay.guide && (() => {
                  const view = resolveMetricYView(yFacetOverlay.guide.value, viewOpts);
                  if (!view) return null;
+                 // Offset off the h-crosshair; flip above/below at mid-plot so
+                 // the pill stays inside and does not cover the dashed line.
+                 const above = yFacetOverlay.guide.place === 'above';
                  return (
-                   <div
+                   <ChartHoverPill
                      style={{
                        position: 'absolute',
                        left: yFacetOverlay.overLeft + yFacetOverlay.overWidth + 6,
                        top: yFacetOverlay.overTop + yFacetOverlay.guide.topCss,
-                       // Sit just below the h-crosshair so the dashed guide stays visible.
-                       transform: 'translateY(2px)',
+                       transform: above ? 'translateY(calc(-100% - 6px))' : 'translateY(6px)',
+                       zIndex: 7,
                      }}
                    >
-                     <MetricYFacetLabel value={view} dpt={guideDpt} mode={legendFacet} />
-                   </div>
+                     <MetricYFacetLabel
+                       value={view}
+                       dpt={guideDpt}
+                       mode={legendFacet}
+                       style={{ fontSize: '0.72rem' }}
+                     />
+                   </ChartHoverPill>
                  );
                })()}
              </div>
@@ -1114,7 +1247,7 @@ export const MixedChart: React.FC<MixedChartProps> = ({
 
          {/* Drag the bottom edge to change the chart's height (#185). */}
          <div
-           className={`chart-resize-handle${resizing ? ' dragging' : ''}`}
+           className={`chart-resize-handle${resizing ? ' dragging' : ''}${sectionSep ? ' section-sep' : ''}`}
            role="separator"
            aria-orientation="horizontal"
            aria-label="Chart height"
@@ -1127,34 +1260,82 @@ export const MixedChart: React.FC<MixedChartProps> = ({
          />
       </div>
       </div>
-      <style>{`
-        .chart-resize-handle {
-          position: absolute;
-          left: 0;
-          bottom: 0;
-          width: 100%;
-          height: 7px;
-          cursor: row-resize;
-          z-index: 11;
-          user-select: none;
-          touch-action: none;
-        }
-        .chart-resize-handle::after {
-          content: '';
-          position: absolute;
-          left: 0;
-          bottom: 0;
-          width: 100%;
-          height: 2px;
-          background: var(--accent-primary);
-          opacity: 0;
-          transition: opacity 0.15s;
-        }
-        .chart-resize-handle:hover::after,
-        .chart-resize-handle.dragging::after {
-          opacity: 0.7;
-        }
-      `}</style>
+        </>
+  );
+
+  const resizeHandleCss = `
+          .chart-resize-handle {
+            position: absolute;
+            left: 0;
+            bottom: 0;
+            width: 100%;
+            height: 7px;
+            cursor: row-resize;
+            z-index: 11;
+            user-select: none;
+            touch-action: none;
+          }
+          .chart-resize-handle::after {
+            content: '';
+            position: absolute;
+            left: 0;
+            bottom: 0;
+            width: 100%;
+            height: 2px;
+            background: var(--accent-primary);
+            opacity: 0;
+            transition: opacity 0.15s, background 0.15s;
+          }
+          .chart-resize-handle.section-sep::after {
+            background: var(--border-color);
+            opacity: 1;
+          }
+          .chart-resize-handle:hover::after,
+          .chart-resize-handle.dragging::after {
+            background: var(--accent-primary);
+            opacity: 0.7;
+          }
+        `;
+
+  if (embedded) {
+    return (
+      <div
+        onMouseEnter={() => { pointerOverRef.current = true; }}
+        onMouseLeave={() => {
+          pointerOverRef.current = false;
+          legendHoverIdxRef.current = -1;
+          plotHoverIdxsRef.current = [];
+          syncLegendEmphasis();
+          setHoverTime(null);
+        }}
+      >
+        {body}
+        <style>{resizeHandleCss}</style>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      style={{ marginBottom: collapsed ? '0.35rem' : '0.5rem', background: 'var(--bg-inset)', border: '1px solid var(--border-color)' }}
+      onMouseEnter={() => { pointerOverRef.current = true; }}
+      onMouseLeave={() => {
+        pointerOverRef.current = false;
+        legendHoverIdxRef.current = -1;
+        plotHoverIdxsRef.current = [];
+        syncLegendEmphasis();
+        setHoverTime(null);
+      }}
+    >
+      <ChartCollapseHeader
+        title={title}
+        groupLabel={groupLabel}
+        collapsed={collapsed}
+        onToggle={toggleCollapsed}
+        trailing={headerTrailing}
+      />
+      {!collapsed && body}
+      <style>{resizeHandleCss}</style>
     </div>
   );
 };

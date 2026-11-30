@@ -385,6 +385,13 @@ interface SectionProps {
    * Ignored when `collapsible={false}`.
    */
   open?: boolean;
+  /**
+   * Gray inset frame, independent of `open` so it can move on mousedown
+   * before the fold starts on mouseup. Source/Target/Type/DPT only.
+   */
+  framed?: boolean;
+  /** Preview the frame for the pending open state (mousedown). */
+  onFrameIntent?: (nextOpen: boolean) => void;
   /** Parent closes siblings when this opens; also handles nested-tree collapse. */
   onOpenChange?: (open: boolean) => void;
   /**
@@ -545,7 +552,7 @@ const Section: React.FC<SectionProps> = ({
   hasSelections = false, selectionCount = 0,
   markedTelegramY,
   enabledLabel, disabledLabel,
-  collapsible = true, open: openProp = false, onOpenChange, toolbar, searchRule = 'idle',
+  collapsible = true, open: openProp = false, framed = false, onFrameIntent, onOpenChange, toolbar, searchRule = 'idle',
   leadingChevron = false, growWhenOpen = true,
   appearanceDimmed = false,
 }) => {
@@ -575,6 +582,46 @@ const Section: React.FC<SectionProps> = ({
       return;
     }
     if (collapsible) toggle();
+  };
+  // Frame leads the fold: mousedown draws or removes it, mouseup starts the
+  // height animation. Pointer events cover a release outside the header;
+  // mouse events cover tests and browsers that do not emit a pointer first.
+  const headerPress = useRef(false);
+  const committedByPress = useRef(false);
+  const frameLeadsFold = collapsible && id !== 'delta' && !!onFrameIntent;
+  const armHeaderPress = (e: React.MouseEvent) => {
+    if (!frameLeadsFold || e.button !== 0 || headerPress.current) return;
+    if ((e.target as Element | null)?.closest?.('[role="checkbox"]')) return;
+    headerPress.current = true;
+    const clear = (e.ctrlKey || e.metaKey) && !!onClearSelections;
+    if (clear) {
+      if (open) onFrameIntent?.(false);
+    } else {
+      onFrameIntent?.(!open);
+    }
+    const pointerId = (e.nativeEvent as Partial<PointerEvent>).pointerId;
+    const headerEl = e.currentTarget as HTMLElement;
+    if (typeof pointerId === 'number' && headerEl.setPointerCapture) {
+      try { headerEl.setPointerCapture(pointerId); } catch { /* already released */ }
+    }
+  };
+  const commitHeaderPress = (e: React.MouseEvent) => {
+    if (!headerPress.current || e.button !== 0) return;
+    headerPress.current = false;
+    // The click is a later task (after React has re-rendered). Keep the flag
+    // until that click, or it toggles back with the new open state.
+    committedByPress.current = true;
+    titleClick(e);
+  };
+  const onHeaderClick = (e: React.MouseEvent) => {
+    // Release already started the fold. A real click (detail > 0) follows in
+    // a later task; a bare click() in tests has detail 0 and still toggles.
+    if (committedByPress.current && e.detail > 0) {
+      committedByPress.current = false;
+      return;
+    }
+    committedByPress.current = false;
+    titleClick(e);
   };
   const titleHint = onClearSelections
     ? (collapsible
@@ -646,21 +693,20 @@ const Section: React.FC<SectionProps> = ({
       {selectionCount}
     </span>
   ) : null;
-  // Stronger bottom rule only while a Source/Target/Type/DPT category is open
-  // (kept through the close fold), so its end reads clearly against the next
-  // header. Closed rows stay thin; Time-Delta keeps a single top rule only.
-  const categoryEndBorder = deltaTop
-    ? undefined
-    : ((open || closing)
-      ? '2px solid var(--border-hover)'
-      : '1px solid var(--border-color)');
+  // Open Source/Target/Type/DPT: gray frame on top, right, and bottom.
+  // `framed` updates on mousedown; the fold waits for mouseup. Drawn as an
+  // inset overlay so the box size stays put. Distinct from an open set's
+  // accent edges. Time-Delta keeps a single top rule only.
+  const categoryFrame = !deltaTop && framed;
+  const frameStroke = '2px solid var(--border-hover)';
   const wrapperStyle: React.CSSProperties = fills
     ? {
         flex: '0 1 auto',
         minHeight: 0,
         display: 'flex',
         flexDirection: 'column',
-        borderBottom: categoryEndBorder,
+        position: 'relative',
+        borderBottom: '1px solid var(--border-color)',
         // Whole category (header + Power + body) when SP context is inactive.
         opacity: appearanceDimmed ? 0.55 : 1,
       }
@@ -668,8 +714,9 @@ const Section: React.FC<SectionProps> = ({
         flexShrink: 0,
         display: 'flex',
         flexDirection: 'column',
+        position: 'relative',
         borderTop: deltaTop ? '1px solid var(--border-color)' : undefined,
-        borderBottom: categoryEndBorder ?? 'none',
+        borderBottom: deltaTop ? 'none' : '1px solid var(--border-color)',
         opacity: appearanceDimmed ? 0.55 : 1,
       };
   return (
@@ -680,7 +727,11 @@ const Section: React.FC<SectionProps> = ({
         aria-expanded={collapsible ? open : undefined}
         aria-label={collapsible ? title : undefined}
         title={titleHint}
-        onClick={titleClick}
+        onClick={frameLeadsFold ? onHeaderClick : titleClick}
+        onMouseDown={frameLeadsFold ? armHeaderPress : undefined}
+        onMouseUp={frameLeadsFold ? commitHeaderPress : undefined}
+        onPointerDown={frameLeadsFold ? armHeaderPress : undefined}
+        onPointerUp={frameLeadsFold ? commitHeaderPress : undefined}
         onKeyDown={collapsible ? (e => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
@@ -689,6 +740,8 @@ const Section: React.FC<SectionProps> = ({
         }) : undefined}
         style={{
           display: 'flex', alignItems: 'center', gap: leadingChevron ? '0.5rem' : '0.45rem',
+          width: '100%',
+          boxSizing: 'border-box',
           // Same left pad / vertical rhythm as the filter-set header row.
           padding: leadingChevron ? '0.6rem 0.75rem' : '0.55rem 0.75rem',
           flexShrink: 0,
@@ -831,6 +884,26 @@ const Section: React.FC<SectionProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {categoryFrame && (
+        <div
+          aria-hidden
+          data-filter-category-frame=""
+          style={{
+            position: 'absolute',
+            // Cover the static 1px bottom rule so the stroke stays one line
+            // without growing the category.
+            top: 0,
+            right: 0,
+            bottom: -1,
+            left: 0,
+            pointerEvents: 'none',
+            zIndex: 1,
+            borderTop: frameStroke,
+            borderRight: frameStroke,
+            borderBottom: frameStroke,
+          }}
+        />
       )}
     </div>
   );
@@ -1266,6 +1339,18 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
   const [openSectionId, setOpenSectionId] = useState<CollapsibleFilterSectionId | null>(
     () => resolveExclusiveOpenSection(initialUi.sections),
   );
+  // Gray category frame. Tracks the open section, except between mousedown
+  // (frame moves) and mouseup (fold starts).
+  const [framedSectionId, setFramedSectionId] = useState<CollapsibleFilterSectionId | null>(
+    () => resolveExclusiveOpenSection(initialUi.sections),
+  );
+  useEffect(() => {
+    setFramedSectionId(openSectionId);
+  }, [openSectionId]);
+  const categoryFrameProps = (id: CollapsibleFilterSectionId) => ({
+    framed: framedSectionId === id,
+    onFrameIntent: (nextOpen: boolean) => setFramedSectionId(nextOpen ? id : null),
+  });
   // Time-Delta is independent of the exclusive category accordion (filter-set style).
   const [openDelta, setOpenDelta] = useState(() => initialUi.sections.delta !== false);
   const [categories, setCategories] = useState<CategoryChromeMap>(initialUi.categories);
@@ -1347,6 +1432,15 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
   const [openFilterSetId, setOpenFilterSetId] = useState<string | null>(
     () => filterSets?.[0]?.id ?? null,
   );
+  // Accent frame can move on mousedown, before the fold starts on mouseup.
+  const [framedFilterSetId, setFramedFilterSetId] = useState<string | null>(
+    () => filterSets?.[0]?.id ?? null,
+  );
+  useEffect(() => {
+    setFramedFilterSetId(openFilterSetId);
+  }, [openFilterSetId]);
+  const setHeaderPress = useRef<string | null>(null);
+  const setCommittedByPress = useRef(false);
   const prevFilterSetIdsRef = useRef<string[]>(filterSets?.map(s => s.id) ?? []);
   const patchCategory = (id: FilterChromeCategory, patch: Partial<CategoryFilterChrome>) => {
     setCategories(prev => {
@@ -1381,6 +1475,36 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
       return;
     }
     setOpenFilterSetId(cur => (cur === id ? null : cur));
+  };
+  const armSetPress = (id: string, open: boolean, e: React.MouseEvent) => {
+    if (e.button !== 0 || setHeaderPress.current) return;
+    const target = e.target as Element | null;
+    if (target?.closest?.('[role="checkbox"], input, button, [data-filter-set-actions]')) return;
+    setHeaderPress.current = id;
+    setFramedFilterSetId(open ? null : id);
+    const pointerId = (e.nativeEvent as Partial<PointerEvent>).pointerId;
+    const headerEl = e.currentTarget as HTMLElement;
+    if (typeof pointerId === 'number' && headerEl.setPointerCapture) {
+      try { headerEl.setPointerCapture(pointerId); } catch { /* already released */ }
+    }
+  };
+  const commitSetPress = (id: string, open: boolean, e: React.MouseEvent) => {
+    if (setHeaderPress.current !== id || e.button !== 0) return;
+    setHeaderPress.current = null;
+    // The click is a later task (after React has re-rendered). Keep the flag
+    // until that click, or it toggles back with the new open state.
+    setCommittedByPress.current = true;
+    openFilterSet(id, !open);
+  };
+  const onSetHeaderClick = (id: string, open: boolean, e: React.MouseEvent) => {
+    // Release already started the fold. A real click (detail > 0) follows in
+    // a later task; a bare click() in tests has detail 0 and still toggles.
+    if (setCommittedByPress.current && e.detail > 0) {
+      setCommittedByPress.current = false;
+      return;
+    }
+    setCommittedByPress.current = false;
+    openFilterSet(id, !open);
   };
   /** Select + expand a set even when it was already active but collapsed. */
   const revealFilterSet = useCallback((id: string) => {
@@ -2742,6 +2866,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
             {filterSets.map(set => {
               // Set header always shown (even for a sole set); accordion open state.
               const open = openFilterSetId === set.id;
+              const framed = framedFilterSetId === set.id;
               // While a category is open the set may shrink for scrolling, but stays
               // content-sized (no flex-grow) so the next set / Time-Delta sits on its
               // bottom edge instead of being pushed to the pane floor.
@@ -2764,15 +2889,16 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
                     ...(setFills
                       ? { flex: '0 1 auto', minHeight: 0 }
                       : { flexShrink: 0 }),
-                    // Collapsed: bottom separator. Open: accent frame on top, bottom
-                    // and the left edge down to the last category.
-                    borderTop: open
+                    // Collapsed: bottom separator. Framed: accent on top, bottom
+                    // and the left edge. The frame follows mousedown; the fold
+                    // waits for mouseup. Transparent edges keep the row put.
+                    borderTop: framed
                       ? '1px solid var(--accent-primary)'
                       : '1px solid transparent',
-                    borderBottom: open
+                    borderBottom: framed
                       ? '1px solid var(--accent-primary)'
                       : '1px solid var(--border-color)',
-                    borderLeft: open
+                    borderLeft: framed
                       ? '1px solid var(--accent-primary)'
                       : '1px solid transparent',
                   }}
@@ -2783,7 +2909,11 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
                     aria-expanded={open}
                     aria-label={label}
                     title={label}
-                    onClick={() => openFilterSet(set.id, !open)}
+                    onClick={e => onSetHeaderClick(set.id, open, e)}
+                    onMouseDown={e => armSetPress(set.id, open, e)}
+                    onMouseUp={e => commitSetPress(set.id, open, e)}
+                    onPointerDown={e => armSetPress(set.id, open, e)}
+                    onPointerUp={e => commitSetPress(set.id, open, e)}
                     onKeyDown={e => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
@@ -2797,6 +2927,8 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
                       // Never dim the set row or its controls (check / name / ±).
                       // Empty row space (beside the compact name) toggles open/closed like the chevron.
                       display: 'flex', alignItems: 'center', gap: '0.5rem',
+                      width: '100%',
+                      boxSizing: 'border-box',
                       padding: '0.6rem 0.75rem',
                       flexShrink: 0,
                       cursor: 'pointer',
@@ -2839,6 +2971,10 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
                       data-filter-set-name=""
                       style={{
                         display: 'inline-grid',
+                        // Column is the name text. The field must not use the
+                        // input's default width, or it covers the header and
+                        // clicks there no longer toggle like the chevron.
+                        gridTemplateColumns: 'max-content',
                         flex: '0 1 auto',
                         minWidth: 0,
                         maxWidth: '100%',
@@ -2865,6 +3001,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
                       </span>
                       <input
                         type="text"
+                        size={1}
                         placeholder={FILTER_SET_NAME_PLACEHOLDER}
                         value={set.name}
                         aria-label={`Filter set name ${label}`}
@@ -3023,6 +3160,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
             id="source"
             title="Source"
             open={openSectionId === 'source'}
+            {...categoryFrameProps('source')}
             onOpenChange={open => setSectionOpen('source', open)}
             onClearSelections={() => clearSection('sources')}
             hasSelections={categoryHasSelections(set.filters, 'sources')}
@@ -3042,6 +3180,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
             id="target"
             title="Target"
             open={openSectionId === 'target'}
+            {...categoryFrameProps('target')}
             onOpenChange={open => setSectionOpen('target', open)}
             onClearSelections={() => clearSection('targets')}
             hasSelections={categoryHasSelections(set.filters, 'targets')}
@@ -3061,6 +3200,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
             id="type"
             title="Type"
             open={openSectionId === 'type'}
+            {...categoryFrameProps('type')}
             onOpenChange={open => setSectionOpen('type', open)}
             onClearSelections={() => clearSection('types')}
             hasSelections={categoryHasSelections(set.filters, 'types')}
@@ -3188,6 +3328,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
             id="dpt"
             title="DPT"
             open={openSectionId === 'dpt'}
+            {...categoryFrameProps('dpt')}
             onOpenChange={open => setSectionOpen('dpt', open)}
             onClearSelections={() => clearSection('dpts')}
             hasSelections={categoryHasSelections(set.filters, 'dpts')}
@@ -3266,6 +3407,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
             id="source"
             title="Source"
             open={openSectionId === 'source'}
+            {...categoryFrameProps('source')}
             onOpenChange={open => setSectionOpen('source', open)}
             onClearSelections={() => clearSection('sources')}
             hasSelections={categoryHasSelections(activeFilters, 'sources')}
@@ -3285,6 +3427,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
             id="target"
             title="Target"
             open={openSectionId === 'target'}
+            {...categoryFrameProps('target')}
             onOpenChange={open => setSectionOpen('target', open)}
             onClearSelections={() => clearSection('targets')}
             hasSelections={categoryHasSelections(activeFilters, 'targets')}
@@ -3304,6 +3447,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
             id="type"
             title="Type"
             open={openSectionId === 'type'}
+            {...categoryFrameProps('type')}
             onOpenChange={open => setSectionOpen('type', open)}
             onClearSelections={() => clearSection('types')}
             hasSelections={categoryHasSelections(activeFilters, 'types')}
@@ -3431,6 +3575,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
             id="dpt"
             title="DPT"
             open={openSectionId === 'dpt'}
+            {...categoryFrameProps('dpt')}
             onOpenChange={open => setSectionOpen('dpt', open)}
             onClearSelections={() => clearSection('dpts')}
             hasSelections={categoryHasSelections(activeFilters, 'dpts')}

@@ -80,7 +80,7 @@ export function metricAxisWidth(series: ChartBucket['series'], unit: string, mea
 
 /** Gutter one chart needs on its own. A metric chart's holds its legend and its tick labels side by side. */
 export function gutterWidthFor(bucket: ChartBucket, measure?: Measure): number {
-  return bucket.isBinary || bucket.isEvents
+  return bucket.isBinary || bucket.isEvents || bucket.isScenes
     ? labelGutterWidth(bucket.series, measure)
     : metricLegendWidth(bucket.series, measure) + metricAxisWidth(bucket.series, bucket.unit, measure);
 }

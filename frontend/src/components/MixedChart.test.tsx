@@ -38,7 +38,7 @@ vi.mock('uplot', () => ({
 const bucket: ChartBucket = {
   unit: '°C',
   isBinary: false,
-  isEvents: false,
+  isEvents: false, isScenes: false,
   timestamps: [1000, 2000, 3000],
   series: [{
     address: '1/1/1',
@@ -351,7 +351,7 @@ describe('MixedChart', () => {
 
   it('reserves the current-value band right of the plot', () => {
     renderChart();
-    expect(latest().options.padding).toEqual([8, 160, 8, 0]);
+    expect(latest().options.padding).toEqual([8, 160, 4, 0]);
   });
 
   it('y-scale includes the held value from before the visible window', () => {

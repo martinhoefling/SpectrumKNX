@@ -53,9 +53,9 @@ describe('overviewSample', () => {
     });
   });
 
-  it('uses row colour for the wash ahead of the GA colour', () => {
+  it('GA stripe shows the GA cell wash, covering row colour when GA is set', () => {
     expect(sample(row({ markColor: '#row', targetColor: '#ga' }))).toEqual({
-      mark: null, rowColor: wash('#row'), source: wash('#row'), wash: wash('#row'),
+      mark: null, rowColor: wash('#row'), source: wash('#ga'), wash: wash('#ga'),
     });
   });
 
@@ -71,40 +71,52 @@ describe('overviewSample', () => {
     });
   });
 
-  it('marks with the solid palette colour; row wash uses row colour ahead of GA', () => {
+  it('marks with the solid palette colour; GA stripe keeps the GA cell wash', () => {
     expect(sample(row({
       marked: true, markColor: '#row', targetColor: '#ga', sourceColor: '#src',
     }))).toEqual({
       mark: '#row',
       rowColor: wash('#row'),
       source: wash('#src'),
-      wash: wash('#row'),
+      wash: wash('#ga'),
     });
   });
 
-  it('uses the selection wash for the row wash and not the mark stripe', () => {
-    expect(sample(row({ selected: true, targetColor: '#ga' }))).toEqual({
+  it('uses the selection wash when the GA cell has no own colour', () => {
+    expect(sample(row({ selected: true }))).toEqual({
       mark: null, rowColor: null, source: wash('#accent', 55), wash: wash('#accent', 55),
     });
     expect(sample(row({ selected: true, latest: true, markColor: '#row' })).mark).toBeNull();
     expect(sample(row({ selected: true, latest: true })).wash).toBe(wash('#accent', 80));
   });
 
+  it('GA own colour covers selection on the GA stripe', () => {
+    expect(sample(row({ selected: true, targetColor: '#ga' }))).toEqual({
+      mark: null, rowColor: null, source: wash('#ga'), wash: wash('#ga'),
+    });
+  });
+
   it('uses the context wash and mirrors it onto a device without its own colour', () => {
-    const sampled = sample(row({ context: true, targetColor: '#ga' }));
+    const sampled = sample(row({ context: true, markColor: '#row' }));
     expect(sampled.wash).toBe(wash('#warn', 60));
     expect(sampled.source).toBe(wash('#warn', 60));
-    expect(sampled.rowColor).toBeNull();
+    expect(sampled.rowColor).toBe(wash('#row'));
     expect(sampled.mark).toBeNull();
   });
 
+  it('GA own colour covers context on the GA stripe', () => {
+    const sampled = sample(row({ context: true, targetColor: '#ga' }));
+    expect(sampled.wash).toBe(wash('#ga'));
+    expect(sampled.source).toBe(wash('#ga'));
+  });
+
   it('dims the side-panel context wash', () => {
-    const sampled = sample(row({ context: true, contextDimmed: true, targetColor: '#ga' }));
+    const sampled = sample(row({ context: true, contextDimmed: true, markColor: '#row' }));
     expect(sampled.wash).toBe(wash('#warn', 35));
     expect(sampled.source).toBe(sampled.wash);
   });
 
-  it('keeps a marked tick light while the context wash stays dimmed', () => {
+  it('keeps a marked tick light while GA own colour covers a dimmed context wash', () => {
     expect(sample(row({
       context: true,
       contextDimmed: true,
@@ -116,7 +128,7 @@ describe('overviewSample', () => {
       mark: '#row',
       rowColor: wash('#row'),
       source: wash('#src'),
-      wash: wash('#warn', 35),
+      wash: wash('#ga'),
     });
   });
 });

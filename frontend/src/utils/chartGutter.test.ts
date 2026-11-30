@@ -9,7 +9,7 @@ import type { ChartBucket } from '../hooks/useChartData';
 const measure = (text: string) => text.length * 7;
 
 const bucket = (over: Partial<ChartBucket>, values: (number | null)[] = [1]): ChartBucket => ({
-  unit: '°C', isBinary: false, isEvents: false, timestamps: values.map((_, i) => i),
+  unit: '°C', isBinary: false, isEvents: false, isScenes: false, timestamps: values.map((_, i) => i),
   series: [{ address: '1/2/3', name: 'A', data: values } as ChartBucket['series'][number]],
   ...over,
 });
@@ -51,9 +51,10 @@ test('a metric chart needs its legend and its tick labels side by side', () => {
   expect(gutterWidthFor(bucket({ series: named('Wohnzimmer Temperatur') }), measure)).toBe(187 + 60);
 });
 
-test('binary and event charts need their label gutter', () => {
+test('binary, event and scene charts need their label gutter', () => {
   expect(gutterWidthFor(bucket({ isBinary: true }), measure)).toBe(LABEL_GUTTER);
   expect(gutterWidthFor(bucket({ isEvents: true }), measure)).toBe(LABEL_GUTTER);
+  expect(gutterWidthFor(bucket({ isScenes: true }), measure)).toBe(LABEL_GUTTER);
 });
 
 test('all charts on screen share the widest gutter any of them needs', () => {

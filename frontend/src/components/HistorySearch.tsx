@@ -559,6 +559,9 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
                 mouseSelectedKeys={mouseSelectedKeys}
                 onMouseSelectedKeysChange={setMouseSelectedKeys}
                 contextKeys={contextTelegramKeys}
+                projectTargets={filterOptions.targets}
+                projectSources={filterOptions.sources}
+                projectLoaded={projectLoaded === true}
                 infoBarOpen={infoBarOpen}
                 onInfoBarOpenChange={setInfoBarOpen}
                 onFilterStatusSeamTopChange={setListFilterSeamTop}

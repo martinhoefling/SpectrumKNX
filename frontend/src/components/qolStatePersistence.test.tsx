@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import { expect, test, vi, beforeAll } from 'vitest';
 import { useState } from 'react';
 import { TelegramTable } from './TelegramTable';
@@ -9,6 +9,7 @@ import { LastSeenOverlay } from './LastSeenOverlay';
 import { makeTelegram } from '../test/telegramFactory';
 import { DEFAULT_FILTERS } from '../types/filters';
 import { installVirtualLayout } from '../test/virtualLayout';
+import { anchorKey } from '../utils/anchorKey';
 
 // ── Mock heavy/chart components to avoid uPlot/canvas errors in JSDOM ──
 vi.mock('./TimelineChart', () => ({
@@ -101,6 +102,123 @@ test('TelegramTable quick-filter and follow/anchor survive unmount/remount', () 
   // Remount
   fireEvent.click(screen.getByText('Toggle Table'));
   expect(screen.getByLabelText('Quick filter Target pattern')).toHaveValue('1/1/1');
+});
+
+test('TelegramTable viewport offset survives unmount/remount', () => {
+  const telegrams = Array.from({ length: 8 }, (_, i) =>
+    makeTelegram({
+      timestamp: new Date(Date.UTC(2024, 0, 1, 10, 0, 8 - i)).toISOString(),
+      raw_hex: `0x${8 - i}`,
+    }),
+  );
+
+  function TestWrapper() {
+    const [show, setShow] = useState(true);
+    const [follow, setFollow] = useState(false);
+    const [anchor, setAnchor] = useState<string | null>(anchorKey(telegrams[3]!));
+    const [offset, setOffset] = useState(28);
+
+    return (
+      <div>
+        <button onClick={() => setShow(s => !s)}>Toggle Table</button>
+        <span data-testid="saved-offset">{offset}</span>
+        <span data-testid="saved-anchor">{anchor}</span>
+        {show && (
+          <TelegramTable
+            telegrams={telegrams}
+            visibleColumns={visibleColumns}
+            sortConfig={[{ key: 'timestamp', direction: 'desc' }]}
+            onSort={vi.fn()}
+            activeFilters={DEFAULT_FILTERS}
+            onQuickFilter={vi.fn()}
+            onQuickVisualize={vi.fn()}
+            listFollow={follow}
+            onListFollowChange={setFollow}
+            listAnchorKey={anchor}
+            listAnchorOffset={offset}
+            onListAnchorKeyChange={(key, nextOffset) => {
+              setAnchor(key);
+              if (nextOffset !== undefined) setOffset(nextOffset);
+            }}
+          />
+        )}
+      </div>
+    );
+  }
+
+  render(<TestWrapper />);
+  expect(screen.getByTestId('saved-offset')).toHaveTextContent('28');
+
+  fireEvent.click(screen.getByText('Toggle Table'));
+  // Unmount flushes the live anchor; flat jsdom rects report offset 0.
+  expect(screen.getByTestId('saved-anchor')).toHaveTextContent(anchorKey(telegrams[3]!));
+
+  fireEvent.click(screen.getByText('Toggle Table'));
+  // Remount keeps the lifted key so the same row is re-pinned.
+  expect(screen.getByTestId('saved-anchor')).toHaveTextContent(anchorKey(telegrams[3]!));
+});
+
+test('TelegramTable remount falls back to last selection when anchor row is gone', async () => {
+  const all = Array.from({ length: 6 }, (_, i) =>
+    makeTelegram({
+      timestamp: new Date(Date.UTC(2024, 0, 1, 10, 0, 6 - i)).toISOString(),
+      target_address: `1/1/${6 - i}`,
+      raw_hex: `0x${6 - i}`,
+    }),
+  );
+  const gone = all[2]!;
+  const selected = all[4]!;
+  const remaining = all.filter(t => t !== gone);
+
+  function TestWrapper() {
+    const [show, setShow] = useState(true);
+    const [rows, setRows] = useState(all);
+    const [follow, setFollow] = useState(false);
+    const [anchor, setAnchor] = useState<string | null>(anchorKey(gone));
+    const [offset, setOffset] = useState(12);
+    const [lastSelected] = useState(anchorKey(selected));
+    const [mouseKeys] = useState([anchorKey(selected)]);
+
+    return (
+      <div>
+        <button onClick={() => setShow(s => !s)}>Toggle Table</button>
+        <button onClick={() => setRows(remaining)}>Drop anchor row</button>
+        <span data-testid="saved-anchor">{anchor ?? ''}</span>
+        {show && (
+          <TelegramTable
+            telegrams={rows}
+            visibleColumns={visibleColumns}
+            sortConfig={[{ key: 'timestamp', direction: 'desc' }]}
+            onSort={vi.fn()}
+            activeFilters={DEFAULT_FILTERS}
+            onQuickFilter={vi.fn()}
+            onQuickVisualize={vi.fn()}
+            listFollow={follow}
+            onListFollowChange={setFollow}
+            listAnchorKey={anchor}
+            listAnchorOffset={offset}
+            onListAnchorKeyChange={(key, nextOffset) => {
+              setAnchor(key);
+              if (nextOffset !== undefined) setOffset(nextOffset);
+            }}
+            lastSelectedKey={lastSelected}
+            mouseSelectedKeys={mouseKeys}
+          />
+        )}
+      </div>
+    );
+  }
+
+  render(<TestWrapper />);
+  fireEvent.click(screen.getByText('Toggle Table'));
+  fireEvent.click(screen.getByText('Drop anchor row'));
+  fireEvent.click(screen.getByText('Toggle Table'));
+  await act(async () => {
+    for (let i = 0; i < 3; i++) await new Promise<void>(r => requestAnimationFrame(() => r()));
+  });
+
+  // Anchor key was filtered out while away; remount pins last selection instead.
+  expect(screen.getByTestId('saved-anchor')).toHaveTextContent(anchorKey(selected));
 });
 
 test('TelegramTable column-header Focus-filter power survives unmount/remount (incl. armed)', () => {

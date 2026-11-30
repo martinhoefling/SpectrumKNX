@@ -63,18 +63,24 @@ const MODE_TITLE: Record<ValueDisplayMode, string> = {
   none: 'Hide',
 };
 
-/** Plain `0x`, then one span per byte. Even bytes carry the zebra stripe. */
-function HexBytes({ label }: { label: string }) {
-  const match = /^(0x)([0-9a-fA-F]*)$/i.exec(label.trim());
+/**
+ * `0x` / `0b`, then one span per byte (2 hex digits or 8 bits).
+ * The prefix takes the stripe so the wash alternates from the first glyph:
+ * prefix, second byte, fourth byte, …
+ */
+function RadixBytes({ label }: { label: string }) {
+  const match = /^(0x)([0-9a-fA-F]*)$/i.exec(label.trim())
+    ?? /^(0b)([01]*)$/i.exec(label.trim());
   if (!match) return <>{label}</>;
   const digits = match[2];
-  const bytes: string[] = [];
-  for (let i = 0; i < digits.length; i += 2) bytes.push(digits.slice(i, i + 2));
+  const size = match[1].toLowerCase() === '0x' ? 2 : 8;
+  const groups: string[] = [];
+  for (let i = 0; i < digits.length; i += size) groups.push(digits.slice(i, i + size));
   return (
     <>
-      {match[1]}
-      {bytes.map((byte, i) => (
-        <span key={i} className={i % 2 === 1 ? 'tt-hex-byte' : 'tt-hex-byte tt-hex-byte-alt'}>{byte}</span>
+      <span className="tt-radix-prefix">{match[1]}</span>
+      {groups.map((group, i) => (
+        <span key={i} className={i % 2 === 0 ? 'tt-hex-byte' : 'tt-hex-byte tt-hex-byte-alt'}>{group}</span>
       ))}
     </>
   );
@@ -127,7 +133,7 @@ export function BusValueText({
           {preview.label}
           <span className={TT.valueUnit}>{` ${preview.unit}`}</span>
         </>
-      ) : preview.mode === 'hex' ? <HexBytes label={preview.label} /> : preview.label)
+      ) : preview.mode === 'hex' || preview.mode === 'bin' ? <RadixBytes label={preview.label} /> : preview.label)
       : '\u00a0';
     const previewClass = preview?.mode === 'decoded' ? decodedClass : rawClass;
     return (
@@ -200,7 +206,7 @@ export function BusValueText({
         {opt.label}
         <span className={TT.valueUnit}>{` ${opt.unit}`}</span>
       </>
-    ) : opt.mode === 'hex' ? <HexBytes label={opt.label} /> : opt.label;
+    ) : opt.mode === 'hex' || opt.mode === 'bin' ? <RadixBytes label={opt.label} /> : opt.label;
 
     return (
       <span
@@ -222,8 +228,8 @@ export function BusValueText({
   if (!canCycle || !active) {
     const opt = active ?? modes[0] ?? { mode: 'decoded' as const, label: '', unit: undefined };
     const isDecoded = opt.mode === 'decoded';
-    const body = opt.mode === 'hex'
-      ? <HexBytes label={opt.label} />
+    const body = opt.mode === 'hex' || opt.mode === 'bin'
+      ? <RadixBytes label={opt.label} />
       : isDecoded && opt.unit ? (
         <>
           {opt.label}

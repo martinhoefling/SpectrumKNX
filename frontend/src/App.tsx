@@ -40,6 +40,7 @@ import { useFrameBatcher } from './hooks/useFrameBatcher';
 import { useThrottledValue } from './hooks/useThrottledValue';
 import { createTelegramFeed, TelegramFeedContext } from './hooks/telegramFeed';
 import { LatestTelegram } from './components/LatestTelegram';
+import { RateReadout, noteLastArrival, useRateMode } from './components/RateReadout';
 import {
   type PauseMode,
   pauseModeForListFollow,
@@ -268,28 +269,41 @@ function App() {
   // The list reports its anchor row with every scroll step; nothing on screen
   // depends on it, so the report waits here until the scrolling has stopped
   // instead of rendering the app once per step.
+  // `listAnchorOffset` is session-only (not uiState): pixel offset within the
+  // viewport is fragile across reload/layout, but must survive panel unmount
+  // so the same telegram excerpt comes back.
   const [listAnchorKey, setListAnchorKey] = useState<string | null>(initialUiState.listAnchorKey);
-  const listAnchorReportRef = useRef<{ key: string | null; timer: number }>({
+  const [listAnchorOffset, setListAnchorOffset] = useState(0);
+  const listAnchorReportRef = useRef<{ key: string | null; offset: number; timer: number }>({
     key: initialUiState.listAnchorKey,
+    offset: 0,
     timer: 0,
   });
-  const handleListAnchorKeyChange = useCallback((key: string | null) => {
+  const commitListAnchorReport = useCallback(() => {
     const report = listAnchorReportRef.current;
-    if (report.key === key) return;
-    report.key = key;
     window.clearTimeout(report.timer);
-    report.timer = window.setTimeout(() => {
-      report.timer = 0;
-      setListAnchorKey(report.key);
-    }, LIST_ANCHOR_SETTLE_MS);
+    report.timer = 0;
+    setListAnchorKey(report.key);
+    setListAnchorOffset(report.offset);
   }, []);
+  const handleListAnchorKeyChange = useCallback((key: string | null, offset?: number) => {
+    const report = listAnchorReportRef.current;
+    const nextOffset = offset ?? report.offset;
+    if (report.key === key && Math.abs(report.offset - nextOffset) < 0.5) return;
+    report.key = key;
+    report.offset = nextOffset;
+    window.clearTimeout(report.timer);
+    report.timer = window.setTimeout(commitListAnchorReport, LIST_ANCHOR_SETTLE_MS);
+  }, [commitListAnchorReport]);
   /** The app itself moves the anchor (chart click, go-to): at once, over any pending report. */
   const applyListAnchorKey = useCallback((key: string | null) => {
     const report = listAnchorReportRef.current;
     window.clearTimeout(report.timer);
     report.timer = 0;
     report.key = key;
+    report.offset = 0;
     setListAnchorKey(key);
+    setListAnchorOffset(0);
   }, []);
   useEffect(() => {
     const report = listAnchorReportRef.current;
@@ -475,7 +489,7 @@ function App() {
       target: true, targetName: true, type: true, dpt: true, data: true, value: true,
     };
   });
-  const [rateMode, setRateMode] = useState<'s' | 'm' | 'h'>((getPref('rateMode') as 's' | 'm' | 'h') || 's');
+  const [rateMode, cycleRateMode] = useRateMode();
   // Restore the browser telegram cache (and fill the gap from the backend) on
   // startup. On by default; when off the view starts empty and shows only live
   // telegrams and manual history loads (#246).
@@ -515,6 +529,7 @@ function App() {
     revealPaused,
     flushPauseBacklog,
     loadRange,
+    cancelLoad,
     isLoading: isHistoryLoading,
     loadError: historyLoadError,
     clear: clearTelegrams,
@@ -765,7 +780,10 @@ function App() {
     // the rest of the app render.
     telegramFeed.emit(t);
     const now = Date.now();
-    arrivalTimesRef.current.push(now);
+    const arrivals = arrivalTimesRef.current;
+    const prev = arrivals.length > 0 ? arrivals[arrivals.length - 1] : undefined;
+    arrivals.push(now);
+    noteLastArrival(now, prev == null ? null : now - prev);
     const oneHourAgo = now - 3_600_000;
     while (arrivalTimesRef.current.length > 0 && arrivalTimesRef.current[0] < oneHourAgo) {
       arrivalTimesRef.current.shift();
@@ -818,9 +836,8 @@ function App() {
   useEffect(() => {
     setPref('loadLimit', loadLimit.toString());
     setPref('visibleColumns', JSON.stringify(visibleColumns));
-    setPref('rateMode', rateMode);
     setPref('restoreOnStartup', String(restoreOnStartup));
-  }, [loadLimit, visibleColumns, rateMode, restoreOnStartup]);
+  }, [loadLimit, visibleColumns, restoreOnStartup]);
 
   // ── Persist workspace (#211) ────────────────────────────────────────────────
   // What the address bar currently says, in normalised form, and how the next
@@ -984,7 +1001,16 @@ function App() {
   ]);
 
   // ── Rate Calculation Loop ───────────────────────────────────────────────────
+  // The Δt facet starts from the newest arrival already in the rate window.
   useEffect(() => {
+    const times = arrivalTimesRef.current;
+    if (times.length === 0) return;
+    const at = times[times.length - 1];
+    const gap = times.length > 1 ? at - times[times.length - 2] : null;
+    noteLastArrival(at, gap);
+  }, []);
+  useEffect(() => {
+    if (rateMode === 'dt') return;
     const interval = setInterval(() => {
       const now = Date.now();
       let windowMs = 5000;
@@ -1111,8 +1137,13 @@ function App() {
   // again does not re-run the jump.
   const listViewOpen = isMonitorOpen && activePanel === 'list';
   useEffect(() => {
-    if (!listViewOpen) setListGoto(null);
-  }, [listViewOpen]);
+    if (!listViewOpen) {
+      // Commit the pending scroll anchor before the table unmounts loses it,
+      // so returning restores the same excerpt (key + viewport offset).
+      commitListAnchorReport();
+      setListGoto(null);
+    }
+  }, [listViewOpen, commitListAnchorReport]);
 
   // ── Per-message Time-Delta-Context flags (#319) ─────────────────────────────
   // Same lifting rationale as marks; each flagged telegram always anchors a
@@ -1625,17 +1656,6 @@ function App() {
   // capacity there is no room to load older history (#313).
   const bufferFull = liveTelegrams.length >= loadLimit;
 
-  // Inline "buffer full" marker shown next to the count in the stats pill (#284).
-  const bufferLimitWarning = filteredLiveTelegrams.length >= loadLimit ? (
-    <span
-      onClick={() => openWorkspaceSettings('settings')}
-      title={`Buffer full (${loadLimit.toLocaleString()}). Click to adjust in settings.`}
-      style={{ display: 'inline-flex', alignItems: 'center', color: 'var(--warning-text)', cursor: 'pointer' }}
-    >
-      <AlertTriangle size={13} />
-    </span>
-  ) : null;
-
   // Buffer controls + fill sit in the list header band with Filter (not the
   // global chrome). WebSocket status is the LED on the Settings tab.
   const bufferStatusPill = (
@@ -1644,21 +1664,20 @@ function App() {
       style={{
         display: 'flex',
         alignItems: 'center',
-        gap: '0.65rem',
+        gap: '0.35rem',
         background: 'var(--bg-subtle)',
-        padding: '0.15rem 0.7rem',
-        borderRadius: '8px',
+        padding: '4px 0.45rem',
+        borderRadius: '6px',
         border: '1px solid var(--border-color)',
         fontSize: '0.875rem',
-        fontWeight: 700,
+        fontWeight: 600,
         lineHeight: 1,
         color: 'var(--text-dim)',
         maxWidth: '100%',
         flexWrap: 'wrap',
       }}
     >
-      <span style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-        Buffer:
+      <span style={{ display: 'flex', alignItems: 'center', gap: '0.15rem' }}>
         {/* Buffer-related actions live with the count (#284): clear + load history */}
         <button
           className="icon-button"
@@ -1669,29 +1688,45 @@ function App() {
             void clearTelegrams();
           }}
           title="Clear (also wipes the local telegram cache)"
-          style={{ color: 'var(--text-dim)', padding: '0.15rem' }}
+          style={{ color: 'var(--text-dim)', padding: 0, display: 'inline-flex' }}
         >
           <Trash2 size={15} />
         </button>
         <button
           className="icon-button"
-          onClick={() => setIsHistoryLoaderOpen(true)}
-          disabled={bufferFull}
+          onClick={() => {
+            if (isHistoryLoading) {
+              cancelLoad();
+              return;
+            }
+            if (bufferFull) {
+              openWorkspaceSettings('settings');
+              return;
+            }
+            setIsHistoryLoaderOpen(true);
+          }}
           title={
-            bufferFull
-              ? `Buffer full (${loadLimit.toLocaleString()}); clear it or raise the limit to load more history`
-              : isHistoryLoading
-                ? 'History read in progress…'
+            isHistoryLoading
+              ? 'Stop history load'
+              : bufferFull
+                ? `Buffer full (${loadLimit.toLocaleString()}). Click to adjust in settings.`
                 : 'Load history'
           }
           style={{
-            color: isHistoryLoading ? 'var(--accent-primary)' : 'var(--text-dim)',
-            padding: '0.15rem',
-            opacity: bufferFull ? 0.4 : 1,
-            cursor: bufferFull ? 'not-allowed' : 'pointer',
+            color: isHistoryLoading
+              ? 'var(--accent-primary)'
+              : bufferFull
+                ? 'var(--warning-text)'
+                : 'var(--text-dim)',
+            padding: 0,
+            display: 'inline-flex',
           }}
         >
-          <Download size={15} />
+          {isHistoryLoading
+            ? <span className="chip-spinner" style={{ width: 14, height: 14 }} />
+            : bufferFull
+              ? <AlertTriangle size={15} />
+              : <Download size={15} />}
         </button>
         {/* Pausing holds back the buffer for every panel, not just
             the list, so it sits with the other buffer actions (#374). */}
@@ -1702,7 +1737,8 @@ function App() {
           disabled={bufferEmpty}
           style={{
             color: pauseColor,
-            padding: '0.15rem',
+            padding: 0,
+            display: 'inline-flex',
             opacity: bufferEmpty ? 0.45 : 1,
             cursor: bufferEmpty ? 'not-allowed' : 'pointer',
           }}
@@ -1711,18 +1747,17 @@ function App() {
             ? <Play size={15} fill="currentColor" />
             : <Pause size={15} fill="currentColor" />}
         </button>
-        <span style={{ color: 'var(--text-main)', fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
+        <span style={{ color: 'var(--text-main)', fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: '0.15rem', fontVariantNumeric: 'tabular-nums' }}>
           {listIsFiltered
-            ? <><span data-buffer-shown-count="">{filteredLiveTelegrams.length}</span>{bufferLimitWarning}<span style={{ color: 'var(--text-dim)', fontWeight: 400 }}> / {liveTelegrams.length}</span></>
-            : <>{liveTelegrams.length}{bufferLimitWarning}</>}
+            ? <>
+                <span data-buffer-shown-count="">{filteredLiveTelegrams.length}</span>
+                <span style={{ color: 'var(--text-dim)', fontWeight: 400 }}>
+                  / {liveTelegrams.length}
+                </span>
+              </>
+            : liveTelegrams.length}
         </span>
       </span>
-      {/* Background history reads run without blocking the UI (#222) */}
-      {isHistoryLoading && (
-        <span style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', color: 'var(--accent-primary)' }}>
-          <span className="chip-spinner" /> History: loading…
-        </span>
-      )}
       {!isHistoryLoading && historyLoadError && (
         <span
           title={historyLoadError}
@@ -1731,9 +1766,18 @@ function App() {
           <AlertTriangle size={13} /> History: failed
         </span>
       )}
-      <span style={{ fontSize: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.4rem', color: 'var(--text-dim)' }}>
-        Rate: <span onClick={() => setRateMode(m => m === 's' ? 'm' : m === 'm' ? 'h' : 's')} style={{ color: 'var(--accent-primary)', fontWeight: 600, cursor: 'pointer' }}>{busRate.toFixed(1)}/{rateMode}</span>
-      </span>
+      <RateReadout
+        value={busRate}
+        mode={rateMode}
+        onCycle={cycleRateMode}
+        sinceLast={rateMode === 'dt'}
+        title={rateMode === 'dt' ? 'Δt to the previous telegram. After 5 s, whole seconds since the last one' : undefined}
+        style={{
+          color: 'var(--accent-primary)',
+          fontWeight: 400,
+          fontSize: '0.75rem',
+        }}
+      />
     </div>
   );
 
@@ -2429,6 +2473,8 @@ function App() {
                     contextKeys={contextTelegramKeys}
                     isManualPause={pauseMode === 'manual'}
                     onCatchUp={catchUpVisualization}
+                    pausedTelegrams={pausedTelegrams}
+                    filterOptions={filterOptions}
                   />
                 ) : (
                   <LatestTelegram>{latestTelegram => (
@@ -2560,6 +2606,7 @@ function App() {
                     onPauseReveal={revealPauseBuffer}
                     onJumpToLive={jumpToLiveResume}
                     listAnchorKey={listAnchorKey}
+                    listAnchorOffset={listAnchorOffset}
                     onListAnchorKeyChange={handleListAnchorKeyChange}
                     markedKeys={markedTelegramKeys}
                     onMarkedKeysChange={setMarkedTelegramKeys}
@@ -2576,6 +2623,8 @@ function App() {
                     markColorIndices={markColorIndices}
                     onMarkColorIndicesChange={setMarkColorIndices}
                     projectTargets={filterOptions.targets}
+                    projectSources={filterOptions.sources}
+                    projectLoaded={projectStatus?.project_loaded === true}
                     onFocusCategorySelect={handleFocusCategorySelect}
                     focusSourceAddresses={focusFilterDevices}
                     focusTargetAddresses={focusFilterGas}
@@ -2767,6 +2816,10 @@ function App() {
           font-size: 0.875rem;
           font-weight: 700;
           line-height: 1;
+        }
+        /* Outer header-group frame: charts use flex gap, not their own bottom margin. */
+        .viz-outer-group-body [data-viz-chart] > * {
+          margin-bottom: 0 !important;
         }
         .tt-header-actions {
           display: flex;
