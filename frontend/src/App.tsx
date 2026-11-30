@@ -29,7 +29,7 @@ import { readSortConfigPref, writeSortConfigPref, toggleSortLevel } from './util
 import { deriveLiveTelegramView, type LiveTelegramView } from './utils/liveTelegramView';
 import { filtersVisibleRows } from './utils/selectVisibleTelegrams';
 import type { MarkReasonsMap } from './utils/markReasons';
-import { LayoutDashboard, History, Settings, Play, Pause, Download, Trash2, LineChart, BarChart2, Building2, Database, ChevronDown, ChevronLeft, ChevronRight, AlertTriangle, Sun, Moon, Monitor, FolderInput, Send, Sparkles, Clock, List, Search } from 'lucide-react';
+import { Play, Pause, Download, Trash2, LineChart, ChevronLeft, ChevronRight, AlertTriangle, Sun, Moon, Monitor, Sparkles, Clock, List, Search } from 'lucide-react';
 import { getPref, setPref } from './utils/prefs';
 import { getLabel, getFileName } from './utils/labels';
 import { useTheme } from './hooks/useTheme';
@@ -74,6 +74,13 @@ import {
 } from './utils/sendCorrespondence';
 import type { BusPayload } from './utils/dptValues';
 import { DptCatalogProvider } from './components/DptCatalogContext';
+import {
+  PRIMARY_MONITOR_ID,
+  SETTINGS_SECTIONS,
+  WorkspaceControl,
+  type SettingsSection,
+  type WorkspaceSelection,
+} from './components/WorkspaceControl';
 import { SendGaCtrlProvider } from './components/SendToGaPopover';
 import { GaReadPhaseProvider } from './components/GaReadPhase';
 import { UpdateNotification } from './components/UpdateNotification';
@@ -146,112 +153,14 @@ const CLOSED_FILTER_PANE_INTERVAL_MS = 30_000;
 const NO_ADDRESSES: string[] = [];
 const EMPTY_FILTER_OPTIONS: FilterOptions = { sources: [], targets: [], types: [], dpts: [], ga_group_names: {}, pa_line_names: {} };
 
-const NavDropdown = ({ activeTab, isSettingsOpen, isDatabaseOpen, onChange }: { activeTab: string, isSettingsOpen: boolean, isDatabaseOpen: boolean, onChange: (id: string) => void }) => {
-  const [isOpen, setIsOpen] = useState(false);
-  const dropdownRef = useRef<HTMLDivElement>(null);
+// List / Visualization / Last Seen stay as ears inside a monitor tab.
+// Settings, Building, Statistics and Send are workspace tabs.
+type MainPanel = 'list' | 'visualizer' | 'lastseen';
 
-  useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
-        setIsOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
-
-  const items = [
-    { id: 'live', label: 'Group Monitor', icon: LayoutDashboard },
-    { id: 'history', label: 'History Search', icon: History },
-    { id: 'import', label: 'Import / Export', icon: FolderInput },
-    { id: 'database', label: 'Database Maintenance', icon: Database },
-    { id: 'settings', label: 'Settings', icon: Settings }
-  ];
-
-  const currentSelection = isDatabaseOpen ? 'database' : isSettingsOpen ? 'settings' : activeTab;
-  const activeItem = items.find(i => i.id === currentSelection) || items[0];
-  const ActiveIcon = activeItem.icon;
-
-  return (
-    <div ref={dropdownRef} style={{ position: 'relative' }}>
-      <button
-        onClick={() => setIsOpen(!isOpen)}
-        className="glass-input"
-        style={{
-          display: 'flex', alignItems: 'center', gap: '0.75rem',
-          fontSize: '0.95rem', fontWeight: 600, padding: '0.5rem 1rem',
-          borderRadius: '8px', border: '1px solid var(--border-color)',
-          background: isOpen ? 'var(--bg-hover)' : 'var(--bg-tag)',
-          color: 'var(--text-main)', cursor: 'pointer', outline: 'none',
-          minWidth: '220px', justifyContent: 'space-between',
-          transition: 'all 0.2s ease'
-        }}
-      >
-        <span style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-          <ActiveIcon size={18} className="accent-primary" />
-          {activeItem.label}
-        </span>
-        <ChevronDown size={18} style={{ color: 'var(--text-dim)', transform: isOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }} />
-      </button>
-
-      {isOpen && (
-        <div
-          className="glass"
-          style={{
-            position: 'absolute', top: '100%', left: 0, marginTop: '0.5rem',
-            width: '100%', borderRadius: '8px',
-            border: '1px solid var(--border-color)',
-            padding: '0.5rem', zIndex: 100,
-            display: 'flex', flexDirection: 'column', gap: '0.25rem',
-            boxShadow: 'var(--shadow-lg)'
-          }}
-        >
-          {items.map(item => {
-            const Icon = item.icon;
-            const isActive = item.id === currentSelection;
-            return (
-              <button
-                key={item.id}
-                onClick={() => {
-                  onChange(item.id);
-                  setIsOpen(false);
-                }}
-                className={`nav-item ${isActive ? 'active' : ''}`}
-                style={{
-                   display: 'flex', alignItems: 'center', gap: '0.75rem',
-                   padding: '0.75rem 1rem', borderRadius: '6px', border: 'none',
-                   background: isActive ? 'rgba(99,102,241,0.1)' : 'transparent',
-                   color: isActive ? 'var(--accent-primary)' : 'var(--text-main)',
-                   cursor: 'pointer', fontWeight: 500, width: '100%', textAlign: 'left',
-                   transition: 'all 0.2s ease', fontSize: '0.9rem'
-                }}
-              >
-                <Icon size={18} />
-                {item.label}
-              </button>
-            )
-          })}
-        </div>
-      )}
-    </div>
-  );
-};
-
-// The five main panels inside Group Monitor (#374). One switch selects exactly
-// one; 'list' is the default every panel's close (X) returns to.
-type MainPanel = 'list' | 'visualizer' | 'statistics' | 'building' | 'lastseen';
-
-// List / Visualization / Last Seen are tab ears on the telegram-list header
-// (feature/ui workspace tabs). Statistics and Building stay in the app header.
 const LIST_PANEL_TABS: { id: MainPanel; label: string; icon: typeof List }[] = [
   { id: 'list', label: 'Telegram List', icon: List },
   { id: 'visualizer', label: 'Visualization', icon: LineChart },
   { id: 'lastseen', label: 'Last Seen Values', icon: Clock },
-];
-
-const HEADER_PANELS: { id: MainPanel; label: string; icon: typeof List }[] = [
-  { id: 'building', label: 'Building Structure', icon: Building2 },
-  { id: 'statistics', label: 'Statistics', icon: BarChart2 },
 ];
 
 const ListPanelTabs = ({ active, onChange }: { active: MainPanel; onChange: (p: MainPanel) => void }) => (
@@ -277,35 +186,48 @@ const ListPanelTabs = ({ active, onChange }: { active: MainPanel; onChange: (p: 
   </div>
 );
 
-// Statistics and Building stay in the app header (#374).
-const PanelSwitch = ({ active, onChange }: { active: MainPanel; onChange: (p: MainPanel) => void }) => (
+const SettingsSectionNav = ({
+  section,
+  onSelect,
+}: {
+  section: SettingsSection;
+  onSelect: (section: SettingsSection) => void;
+}) => (
   <div
     role="tablist"
-    aria-label="Main panel"
+    aria-label="Settings sections"
     style={{
-      display: 'flex', alignItems: 'center', gap: '0.15rem',
-      padding: '0.2rem', borderRadius: '8px',
-      background: 'var(--bg-subtle)', border: '1px solid var(--border-color)',
+      width: 220,
+      flexShrink: 0,
+      borderRight: '1px solid var(--border-color)',
+      padding: '0.75rem 0.5rem',
+      display: 'flex',
+      flexDirection: 'column',
+      gap: '0.25rem',
+      background: 'var(--bg-inset)',
+      overflowY: 'auto',
     }}
   >
-    {HEADER_PANELS.map(({ id, label, icon: Icon }) => {
-      const isActive = id === active;
+    {SETTINGS_SECTIONS.map(({ id, label, icon: Icon }) => {
+      const isActive = id === section;
       return (
         <button
           key={id}
+          type="button"
           role="tab"
           aria-selected={isActive}
-          onClick={() => onChange(id)}
-          title={label}
-          className="icon-button"
+          onClick={() => onSelect(id)}
           style={{
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            padding: '0.4rem', borderRadius: '6px',
-            background: isActive ? 'rgba(99,102,241,0.15)' : 'transparent',
-            color: isActive ? 'var(--accent-primary)' : 'var(--text-dim)',
+            display: 'flex', alignItems: 'center', gap: '0.75rem',
+            padding: '0.75rem 1rem', borderRadius: '6px', border: 'none',
+            background: isActive ? 'rgba(99,102,241,0.1)' : 'transparent',
+            color: isActive ? 'var(--accent-primary)' : 'var(--text-main)',
+            cursor: 'pointer', fontWeight: 500, width: '100%', textAlign: 'left',
+            fontSize: '0.9rem',
           }}
         >
           <Icon size={18} />
+          {label}
         </button>
       );
     })}
@@ -390,7 +312,22 @@ function App() {
   const [activeTab, setActiveTab] = useState<'live' | 'history' | 'import'>(
     initialView ? 'history' : initialWorkspace?.tab ?? 'live',
   );
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>(() => {
+    if (initialWorkspace?.tab === 'import') return 'import';
+    if (initialWorkspace?.view === 'database') return 'database';
+    return 'settings';
+  });
+  const [monitorTabs, setMonitorTabs] = useState<{ id: string }[]>([{ id: PRIMARY_MONITOR_ID }]);
+  const monitorSeqRef = useRef(1);
+  const [workspaceSel, setWorkspaceSel] = useState<WorkspaceSelection>(() => {
+    if (initialUiState.sendPanelOpen) return { kind: 'fixed', id: 'send' };
+    if (initialView || initialWorkspace?.tab === 'history') return { kind: 'fixed', id: 'history' };
+    if (initialWorkspace?.tab === 'import') return { kind: 'fixed', id: 'settings' };
+    if (initialWorkspace?.view === 'database') return { kind: 'fixed', id: 'settings' };
+    if (initialWorkspace?.view === 'building') return { kind: 'fixed', id: 'building' };
+    if (initialWorkspace?.view === 'statistics') return { kind: 'fixed', id: 'statistics' };
+    return { kind: 'monitor', id: PRIMARY_MONITOR_ID };
+  });
   const [isFilterOpen, setIsFilterOpen] = useState(initialWorkspace?.filterOpen ?? true);
   const filterPanelRef = useRef<FilterPanelHandle>(null);
   const [isFocusOpen, setIsFocusOpen] = useState(initialUiState.focusOpen);
@@ -430,22 +367,51 @@ function App() {
   // isVisualizerOpen/isLastSeenOpen/isStatisticsOpen/isBuildingOpen booleans with
   // one selector so exactly one panel is active and every close returns to 'list'.
   const [activePanel, setActivePanel] = useState<MainPanel>(
-    initialWorkspace?.view && initialWorkspace.view !== 'none' && initialWorkspace.view !== 'database'
-      ? (initialWorkspace.view as MainPanel)
+    initialWorkspace?.view === 'visualizer' || initialWorkspace?.view === 'lastseen'
+      ? initialWorkspace.view
       : 'list',
   );
   const isVisualizerOpen = activePanel === 'visualizer';
   const isLastSeenOpen = activePanel === 'lastseen';
-  const isStatisticsOpen = activePanel === 'statistics';
-  const isBuildingOpen = activePanel === 'building';
+  const fixedTab = workspaceSel.kind === 'fixed' ? workspaceSel.id : null;
+  const isMonitorOpen = workspaceSel.kind === 'monitor';
+  const isStatisticsOpen = fixedTab === 'statistics';
+  const isBuildingOpen = fixedTab === 'building';
+  const isSettingsOpen = fixedTab === 'settings' && settingsSection === 'settings';
   const [lastSeenAddresses, setLastSeenAddresses] = useState<string[]>(initialWorkspace?.lastSeenAddresses ?? []);
   const [lastSeenMode, setLastSeenMode] = useState<'ga' | 'pa'>(initialWorkspace?.lastSeenMode ?? 'ga');
   const [statusDevice, setStatusDevice] = useState<DeviceNode | null>(null);
   // The newest telegram is not App state: a telegram on the bus must not
   // render the application. Panels that follow the bus read it from the feed.
   const [telegramFeed] = useState(createTelegramFeed);
-  const [isDatabaseOpen, setIsDatabaseOpen] = useState(initialWorkspace?.view === 'database');
-  const [isSendOpen, setIsSendOpen] = useState(initialUiState.sendPanelOpen);
+  const isDatabaseOpen = fixedTab === 'settings' && settingsSection === 'database';
+  const goMonitor = useCallback((id?: string) => {
+    setWorkspaceSel({ kind: 'monitor', id: id ?? PRIMARY_MONITOR_ID });
+  }, []);
+  const addMonitorTab = useCallback(() => {
+    monitorSeqRef.current += 1;
+    const id = `m${monitorSeqRef.current}`;
+    setMonitorTabs(tabs => [...tabs, { id }]);
+    setWorkspaceSel({ kind: 'monitor', id });
+    return id;
+  }, []);
+  const closeMonitorTab = useCallback((id: string) => {
+    setMonitorTabs(tabs => {
+      if (tabs.length <= 1 || tabs[0]?.id === id) return tabs;
+      const next = tabs.filter(t => t.id !== id);
+      setWorkspaceSel(sel => (
+        sel.kind === 'monitor' && sel.id === id
+          ? { kind: 'monitor', id: next[0]?.id ?? PRIMARY_MONITOR_ID }
+          : sel
+      ));
+      return next;
+    });
+  }, []);
+  const openWorkspaceSettings = useCallback((section: SettingsSection = 'settings') => {
+    setSettingsSection(section);
+    setWorkspaceSel({ kind: 'fixed', id: 'settings' });
+    setActiveTab(section === 'import' ? 'import' : 'live');
+  }, []);
   /** GAs currently present in the send panel (TT send-icon opaque/blue; panel visibility irrelevant). */
   const [sendPanelAddresses, setSendPanelAddresses] = useState<ReadonlySet<string>>(() => new Set());
   /** Ctrl-click send-icon request consumed by WriteToBusPanel (clear or insert top row). */
@@ -486,6 +452,14 @@ function App() {
   const [seenUpdateVersion] = useState(() => getPref(DISMISSED_UPDATE_PREF));
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [serverConfig, setServerConfig] = useState<any>(null);
+  const writeEnabled = !!serverConfig?.status?.write_enabled;
+  const isSendOpen = fixedTab === 'send' && writeEnabled;
+  useEffect(() => {
+    if (!writeEnabled && fixedTab === 'send') {
+      goMonitor();
+      setCtrlSendRequest(null);
+    }
+  }, [writeEnabled, fixedTab, goMonitor]);
 
   // ── Settings & Persistence ──────────────────────────────────────────────────
   const [loadLimit, setLoadLimit] = useState(Number(getPref('loadLimit') || 100000));
@@ -856,9 +830,13 @@ function App() {
   const urlWriteModeRef = useRef<'push' | 'replace'>('replace');
   const workspaceView: WorkspaceView = isDatabaseOpen
     ? 'database'
-    : activePanel === 'list'
-      ? 'none'
-      : activePanel;
+    : isBuildingOpen
+      ? 'building'
+      : isStatisticsOpen
+        ? 'statistics'
+        : activePanel === 'list'
+          ? 'none'
+          : activePanel;
   useEffect(() => {
     // A shared viz link owns the URL for this session; don't overwrite it or
     // persist its transient state as the workspace.
@@ -907,8 +885,15 @@ function App() {
       const ws = workspaceFromSearch(window.location.search);
       syncedSearchRef.current = buildMonitorSearch(ws);
       setActiveTab(ws.tab);
-      setIsDatabaseOpen(ws.view === 'database');
-      setActivePanel(ws.view === 'none' || ws.view === 'database' ? 'list' : ws.view);
+      if (ws.tab === 'history') setWorkspaceSel({ kind: 'fixed', id: 'history' });
+      else if (ws.tab === 'import') openWorkspaceSettings('import');
+      else if (ws.view === 'database') openWorkspaceSettings('database');
+      else if (ws.view === 'building') setWorkspaceSel({ kind: 'fixed', id: 'building' });
+      else if (ws.view === 'statistics') setWorkspaceSel({ kind: 'fixed', id: 'statistics' });
+      else {
+        goMonitor();
+        setActivePanel(ws.view === 'visualizer' || ws.view === 'lastseen' ? ws.view : 'list');
+      }
       if (ws.view !== 'building') setStatusDevice(null);
       setIsFilterOpen(ws.filterOpen);
       setFilterSets(ws.filterSets);
@@ -917,8 +902,6 @@ function App() {
       setSelectedVisualizationTargets(ws.plot);
       setLastSeenAddresses(ws.lastSeenAddresses);
       setLastSeenMode(ws.lastSeenMode);
-      // An overlay left open would hide the workspace just navigated to.
-      setIsSettingsOpen(false);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -1126,9 +1109,10 @@ function App() {
   // The table tracks "already applied" in a local ref that resets on remount.
   // Drop a consumed request when leaving Telegram List so selecting that tab
   // again does not re-run the jump.
+  const listViewOpen = isMonitorOpen && activePanel === 'list';
   useEffect(() => {
-    if (activePanel !== 'list') setListGoto(null);
-  }, [activePanel]);
+    if (!listViewOpen) setListGoto(null);
+  }, [listViewOpen]);
 
   // ── Per-message Time-Delta-Context flags (#319) ─────────────────────────────
   // Same lifting rationale as marks; each flagged telegram always anchors a
@@ -1187,9 +1171,9 @@ function App() {
     } else {
       setSelectedVisualizationTargets(prev => toggleAddressList(prev, address));
     }
+    goMonitor();
     setActivePanel('visualizer');
-    setIsDatabaseOpen(false);
-  }, []);
+  }, [goMonitor]);
 
   const handleRowFocus = useCallback((address: string, mode: 'ga' | 'pa') => {
     if (mode === 'pa') setFocusDevices(prev => toggleAddressList(prev, address));
@@ -1203,15 +1187,15 @@ function App() {
     else setFocusFilterGas(prev => toggleAddressList(prev, address));
   }, []);
 
-  const openSettings = useCallback(() => setIsSettingsOpen(true), []);
+  const openSettings = useCallback(() => openWorkspaceSettings('settings'), [openWorkspaceSettings]);
 
   // Add a function's/device's/comm-object's group addresses to the visualization
   // selection (union, like handleFilterGAs) and open the visualizer (#307).
   const handleVisualizeGAs = useCallback((addresses: string[]) => {
     setSelectedVisualizationTargets(prev => [...new Set([...prev, ...addresses])]);
+    goMonitor();
     setActivePanel('visualizer');
-    setIsDatabaseOpen(false);
-  }, []);
+  }, [goMonitor]);
 
   // Last value / chart click / Last Seen / …: open the telegram list and center
   // that telegram. An unmarked row is rail-marked and painted with the goto
@@ -1226,11 +1210,11 @@ function App() {
     const alreadyMarked = markedTelegramKeys.includes(key);
     setMarkedTelegramKeys(prev => (prev.includes(key) ? prev : [...prev, key]));
     if (!alreadyMarked) setMarkColorIndices(prev => assignExclusiveGotoColor(prev, key));
-    setIsDatabaseOpen(false);
+    goMonitor();
     setActivePanel('list');
     listGotoSeq.current += 1;
     setListGoto({ id: listGotoSeq.current, telegram });
-  }, [handleListFollowChange, applyListAnchorKey, markedTelegramKeys]);
+  }, [handleListFollowChange, applyListAnchorKey, markedTelegramKeys, goMonitor]);
 
   // Click a time/dot on a visualization chart: same goto as every other jump
   // (#308). Each visible series contributes its last telegram at or before the
@@ -1245,9 +1229,12 @@ function App() {
   }, [visuTelegrams, plottedTargets, handleGotoTelegram]);
 
   const handleAltSend = useCallback(() => {
-    setIsSendOpen(o => {
-      if (o) setCtrlSendRequest(null);
-      return !o;
+    setWorkspaceSel(sel => {
+      if (sel.kind === 'fixed' && sel.id === 'send') {
+        setCtrlSendRequest(null);
+        return { kind: 'monitor', id: PRIMARY_MONITOR_ID };
+      }
+      return { kind: 'fixed', id: 'send' };
     });
   }, []);
 
@@ -1257,7 +1244,7 @@ function App() {
     dptMain?: number | null;
     dptSub?: number | null;
   }) => {
-    setIsSendOpen(true);
+    setWorkspaceSel({ kind: 'fixed', id: 'send' });
     ctrlSendNonceRef.current += 1;
     setCtrlSendRequest({ ...info, nonce: ctrlSendNonceRef.current });
   }, []);
@@ -1371,9 +1358,9 @@ function App() {
       prev.length === next.length && prev.every((a, i) => a === next[i]) ? prev : next
     ));
     setLastSeenMode(prev => (prev === mode ? prev : mode));
+    goMonitor();
     setActivePanel('lastseen');
-    setIsDatabaseOpen(false);
-  }, []);
+  }, [goMonitor]);
 
   // Add all of a KO's connected group addresses to the target filter (union).
   // Several devices as sources at once, e.g. all devices of a trade (#420).
@@ -1459,9 +1446,8 @@ function App() {
 
   // List, Visualization and Last Seen share the header band (Filter, status
   // pill, Focus) and the side panes. Statistics and Building do not.
-  const isMonitorView = activePanel === 'list' || activePanel === 'visualizer' || activePanel === 'lastseen';
-  const showFilterPane = isMonitorView && isFilterOpen;
-  const showFocusPane = isMonitorView && isFocusOpen;
+  const showFilterPane = isMonitorOpen && isFilterOpen;
+  const showFocusPane = isMonitorOpen && isFocusOpen;
   // The option counts are read by the Filter and the Focus pane only. With both
   // closed the buffer is not tallied at all.
   const needOptionCounts = activeTab === 'live' && (showFilterPane || showFocusPane);
@@ -1523,10 +1509,10 @@ function App() {
   const [listFilterSeamTop, setListFilterSeamTop] = useState(PANE_HEADER_H);
   const filterPaneSeamTop = activePanel === 'list' ? listFilterSeamTop : PANE_HEADER_H;
   const selectMainPanel = useCallback((p: MainPanel) => {
-    if (p !== 'building') setStatusDevice(null);
+    setStatusDevice(null);
+    goMonitor();
     setActivePanel(p);
-    setIsDatabaseOpen(false);
-  }, []);
+  }, [goMonitor]);
 
   // Same metrics as the absolute Filter overlay so Power never jumps when
   // the pane opens or closes (chevron column 18px, gap 0.5rem).
@@ -1618,12 +1604,21 @@ function App() {
   }, []);
   const navigateLastSeen = useCallback((mode: 'ga' | 'pa') => {
     setLastSeenMode(mode);
+    goMonitor();
     setActivePanel('lastseen');
-    setIsDatabaseOpen(false);
-  }, []);
-  const navigateToList = useCallback(() => setActivePanel('list'), []);
-  const navigateToVisualizer = useCallback(() => setActivePanel('visualizer'), []);
-  const navigateToLastSeen = useCallback(() => setActivePanel('lastseen'), []);
+  }, [goMonitor]);
+  const navigateToList = useCallback(() => {
+    goMonitor();
+    setActivePanel('list');
+  }, [goMonitor]);
+  const navigateToVisualizer = useCallback(() => {
+    goMonitor();
+    setActivePanel('visualizer');
+  }, [goMonitor]);
+  const navigateToLastSeen = useCallback(() => {
+    goMonitor();
+    setActivePanel('lastseen');
+  }, [goMonitor]);
   const openFocusPane = useCallback(() => setIsFocusOpen(true), []);
 
   // The buffer holds at most `loadLimit` (newest) telegrams; once it is at
@@ -1633,7 +1628,7 @@ function App() {
   // Inline "buffer full" marker shown next to the count in the stats pill (#284).
   const bufferLimitWarning = filteredLiveTelegrams.length >= loadLimit ? (
     <span
-      onClick={() => setIsSettingsOpen(true)}
+      onClick={() => openWorkspaceSettings('settings')}
       title={`Buffer full (${loadLimit.toLocaleString()}). Click to adjust in settings.`}
       style={{ display: 'inline-flex', alignItems: 'center', color: 'var(--warning-text)', cursor: 'pointer' }}
     >
@@ -1642,7 +1637,7 @@ function App() {
   ) : null;
 
   // Buffer controls + fill sit in the list header band with Filter (not the
-  // global chrome). WebSocket status stays in the app header.
+  // global chrome). WebSocket status is the LED on the Settings tab.
   const bufferStatusPill = (
     <div
       data-buffer-status-pill=""
@@ -1736,6 +1731,9 @@ function App() {
           <AlertTriangle size={13} /> History: failed
         </span>
       )}
+      <span style={{ fontSize: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.4rem', color: 'var(--text-dim)' }}>
+        Rate: <span onClick={() => setRateMode(m => m === 's' ? 'm' : m === 'm' ? 'h' : 's')} style={{ color: 'var(--accent-primary)', fontWeight: 600, cursor: 'pointer' }}>{busRate.toFixed(1)}/{rateMode}</span>
+      </span>
     </div>
   );
 
@@ -1757,96 +1755,86 @@ function App() {
 
         {legacyTimestamps && <LegacyTimestampBanner />}
 
-        {/* === GLOBAL HEADER === */}
-        <div style={{ padding: '1rem 1.25rem', borderBottom: '1px solid var(--border-color)', display: 'flex', alignItems: 'center', flexShrink: 0, background: 'var(--bg-inset)' }}>
-          {/* Left: App Section Dropdown */}
-          <div style={{ display: 'flex', alignItems: 'center', flexShrink: 0, zIndex: 50 }}>
-            <NavDropdown
-              activeTab={activeTab}
-              isSettingsOpen={isSettingsOpen}
-              isDatabaseOpen={isDatabaseOpen}
-              onChange={(id) => {
-                if (id === 'settings') {
-                  setIsSettingsOpen(true);
-                  setIsDatabaseOpen(false);
-                  if (activeTab !== 'live') setActiveTab('live');
-                } else if (id === 'database') {
-                  setIsDatabaseOpen(true);
-                  setIsSettingsOpen(false);
-                  setActivePanel('list');
-                } else {
-                  setIsSettingsOpen(false);
-                  setIsDatabaseOpen(false);
-                  setActiveTab(id as 'live' | 'history' | 'import');
-                }
-              }}
+        <WorkspaceControl
+          active={workspaceSel}
+          showSend={writeEnabled}
+          wsConnected={isConnected}
+          monitorTabs={monitorTabs}
+          onAddMonitor={addMonitorTab}
+          onCloseMonitor={closeMonitorTab}
+          onSelect={(sel) => {
+            setWorkspaceSel(sel);
+            if (!(sel.kind === 'fixed' && sel.id === 'building')) setStatusDevice(null);
+            if (!(sel.kind === 'fixed' && sel.id === 'send')) setCtrlSendRequest(null);
+            if (sel.kind === 'fixed' && sel.id === 'history') {
+              setActiveTab('history');
+            } else if (sel.kind === 'fixed' && sel.id === 'settings') {
+              setActiveTab(settingsSection === 'import' ? 'import' : 'live');
+            } else {
+              setActiveTab('live');
+            }
+          }}
+        >
+        {writeEnabled && (
+          <div
+            style={{
+              display: isSendOpen ? 'flex' : 'none',
+              flex: isSendOpen ? 1 : undefined,
+              minHeight: 0,
+              flexDirection: 'column',
+            }}
+            aria-hidden={!isSendOpen}
+          >
+            <WriteToBusPanel
+              targets={filterOptions.targets}
+              dptCatalog={filterOptions.dpts}
+              onGotoTelegram={handleGotoTelegram}
+              onPanelAddressesChange={handlePanelAddressesChange}
+              ctrlSendRequest={ctrlSendRequest}
+              onCtrlSendHandled={handleCtrlSendHandled}
+              sendPanelCommand={sendPanelCommand}
+              onSendPanelCommandHandled={handleSendPanelCommandHandled}
+              onLinkedRowStatusesChange={handleLinkedRowStatusesChange}
+              onGaJobStatusesChange={handleGaJobStatusesChange}
             />
           </div>
-
-          {/* Center: Brand — flexible middle column, clips gracefully instead of overlapping the actions */}
-          <div style={{ flex: '1 1 0', minWidth: 0, display: 'flex', justifyContent: 'center', alignItems: 'center', overflow: 'hidden', padding: '0 0.75rem', pointerEvents: 'none' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexShrink: 0 }}>
-              <img src={`${import.meta.env.BASE_URL}logo.svg`} alt="Spectrum KNX" style={{ width: 22, height: 22 }} />
-              <h1 style={{ fontSize: '1.25rem', fontWeight: 700, margin: 0, letterSpacing: '-0.02em', whiteSpace: 'nowrap' }}>Spectrum KNX</h1>
+        )}
+        {!isSendOpen && fixedTab === 'history' ? (
+          <HistorySearch
+            visibleColumns={visibleColumns}
+            loadLimit={loadLimit}
+            filterOptions={filterOptions}
+            activeFilters={activeFilters}
+            onFiltersChange={handleFiltersChange}
+            filterSets={filterSets}
+            activeFilterSetId={activeFilterSetId}
+            onActiveFilterSetIdChange={setActiveFilterSetId}
+            onFilterSetsChange={handleFilterSetsChange}
+            onAddFilterSet={handleAddFilterSet}
+            onRemoveFilterSet={handleRemoveFilterSet}
+            onOpenSettings={() => openWorkspaceSettings('settings')}
+            projectLoaded={projectStatus?.project_loaded}
+            selectedVisualizationTargets={selectedVisualizationTargets}
+            onVisualizationTargetsChange={setSelectedVisualizationTargets}
+            initialView={initialView}
+            filtersEnabled={filtersEnabled}
+            onFiltersEnabledChange={setFiltersEnabled}
+          />
+        ) : !isSendOpen && fixedTab === 'settings' && settingsSection !== 'settings' ? (
+          <div style={{ flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' }}>
+            <SettingsSectionNav section={settingsSection} onSelect={openWorkspaceSettings} />
+            <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+              {settingsSection === 'import' ? (
+                <ImportExportView />
+              ) : (
+                <DatabaseOverlay onClose={() => openWorkspaceSettings('settings')} />
+              )}
             </div>
           </div>
-
-          {/* Right: Actions */}
-          <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexShrink: 0 }}>
-            {activeTab === 'live' && !isSettingsOpen && (
-              <>
-                {/* Rate + WebSocket — buffer controls live in the list header. */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', marginRight: '1rem', background: 'var(--bg-subtle)', padding: '0.4rem 0.85rem', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
-                  <span style={{ fontSize: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.4rem', color: 'var(--text-dim)' }}>
-                    WS: <span style={{ color: isConnected ? 'var(--success)' : 'var(--error)', fontWeight: 500 }}>{isConnected ? 'Active' : 'Offline'}</span>
-                  </span>
-                  <span style={{ fontSize: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.4rem', color: 'var(--text-dim)' }}>
-                    Rate: <span onClick={() => setRateMode(m => m === 's' ? 'm' : m === 'm' ? 'h' : 's')} style={{ color: 'var(--accent-primary)', fontWeight: 600, cursor: 'pointer' }}>{busRate.toFixed(1)}/{rateMode}</span>
-                  </span>
-                </div>
-
-                {/* Main-panel switch (#374): the five panels close back to the
-                    list; the Building opener also clears any drilled-in device. */}
-                <PanelSwitch
-                  active={activePanel}
-                  onChange={selectMainPanel}
-                />
-
-                {serverConfig?.status?.write_enabled && (
-                  <div style={{
-                    display: 'flex', alignItems: 'center',
-                    padding: '0.2rem', borderRadius: '8px',
-                    background: 'var(--bg-subtle)', border: '1px solid var(--border-color)',
-                  }}>
-                    <button
-                      className="icon-button"
-                      onClick={() => {
-                        setIsSendOpen(o => {
-                          if (o) setCtrlSendRequest(null);
-                          return !o;
-                        });
-                      }}
-                      title="Send / read telegrams"
-                      aria-pressed={isSendOpen}
-                      style={{
-                        display: 'flex', alignItems: 'center', justifyContent: 'center',
-                        padding: '0.4rem', borderRadius: '6px',
-                        background: isSendOpen ? 'rgba(99,102,241,0.15)' : 'transparent',
-                        color: isSendOpen ? 'var(--accent-primary)' : 'var(--text-dim)',
-                      }}
-                    >
-                      <Send size={18} />
-                    </button>
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-        </div>
-
-        {/* === MAIN CONTENT BODY === */}
-        {isSettingsOpen ? (
-          <div style={{ flex: 1, overflowY: 'auto', padding: '2rem' }}>
+        ) : !isSendOpen && isSettingsOpen ? (
+          <div style={{ flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' }}>
+            <SettingsSectionNav section={settingsSection} onSelect={openWorkspaceSettings} />
+            <div style={{ flex: 1, overflowY: 'auto', padding: '2rem' }}>
             <div className="glass-card" style={{ padding: '1.5rem', maxWidth: 600, margin: '0 auto' }}>
                <h2 style={{ marginBottom: '1.5rem', fontSize: '1.1rem' }}>Application Settings</h2>
 
@@ -2115,30 +2103,45 @@ function App() {
               </div>
             </div>
           </div>
-        ) : activeTab === 'live' ? (
+          </div>
+        ) : !isSendOpen && isBuildingOpen && statusDevice ? (
+          <LatestTelegram>{latestTelegram => (
+            <DeviceStatusOverlay
+              device={statusDevice}
+              latestTelegram={latestTelegram}
+              onClose={() => setStatusDevice(null)}
+              onLastSeen={handleQuickLastSeen}
+            />
+          )}</LatestTelegram>
+        ) : !isSendOpen && isBuildingOpen ? (
+          <LatestTelegram>{latestTelegram => (
+            <BuildingOverlay
+              onClose={() => goMonitor()}
+              onFilterDevice={(pa) => handleQuickFilter('sources', pa)}
+              onFilterDevices={handleFilterDevices}
+              onFilterGAs={handleFilterGAs}
+              onLastSeen={handleQuickLastSeen}
+              onVisualizeGAs={handleVisualizeGAs}
+              onDeviceStatus={setStatusDevice}
+              onGotoTelegram={handleGotoTelegram}
+              writeEnabled={writeEnabled}
+              sendPanelAddresses={sendPanelAddresses}
+              activeSendJobAddresses={activeSendJobAddresses}
+              latestTelegram={latestTelegram}
+              searchQuery={buildingSearch}
+              onSearchQueryChange={setBuildingSearch}
+            />
+          )}</LatestTelegram>
+        ) : !isSendOpen && isStatisticsOpen ? (
+          <StatisticsOverlay
+            filterOptions={filterOptions}
+            onClose={() => goMonitor()}
+            searchQuery={statsSearch}
+            onSearchQueryChange={setStatsSearch}
+          />
+        ) : !isSendOpen ? (
           <SendGaCtrlProvider onCtrlSend={handleCtrlSend}>
           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-            {/* Full width of main, above the filter column so the bar is not
-                inset beside the filter pane. */}
-            {serverConfig?.status?.write_enabled && (
-              <div
-                style={{ display: isSendOpen ? undefined : 'none' }}
-                aria-hidden={!isSendOpen}
-              >
-                <WriteToBusPanel
-                  targets={filterOptions.targets}
-                  dptCatalog={filterOptions.dpts}
-                  onGotoTelegram={handleGotoTelegram}
-                  onPanelAddressesChange={handlePanelAddressesChange}
-                  ctrlSendRequest={ctrlSendRequest}
-                  onCtrlSendHandled={handleCtrlSendHandled}
-                  sendPanelCommand={sendPanelCommand}
-                  onSendPanelCommandHandled={handleSendPanelCommandHandled}
-                  onLinkedRowStatusesChange={handleLinkedRowStatusesChange}
-                  onGaJobStatusesChange={handleGaJobStatusesChange}
-                />
-              </div>
-            )}
             {/* Content row: filter panel + table + focus — send-popover drag bound. */}
             <div
               data-tt-workspace=""
@@ -2148,7 +2151,7 @@ function App() {
               {/* Chevron / master Power / "Filter": fixed metrics open and closed so
                   Power and title never shift. Matches FilterPanel header (0.75rem / 18px);
                   "Filter" uses FILTER_SET_NAME_TEXT_INSET so glyphs line up with set names. */}
-              {isMonitorView && (
+              {isMonitorOpen && (
                 <div style={{
                   position: 'absolute', top: 0, left: 0, height: PANE_HEADER_H, zIndex: 2,
                   padding: '0 0.75rem',
@@ -2199,7 +2202,7 @@ function App() {
 
               {/* Buffer status pill: same header band as Filter, centered across
                   the full content row (filter + table), not only the table strip. */}
-              {isMonitorView && (
+              {isMonitorOpen && (
                 <div
                   data-tt-header-buffer=""
                   style={{
@@ -2226,7 +2229,7 @@ function App() {
                   and an inert gray search mark (same slot as the filter Power button) to its
                   left. Open: FocusPanel header padding (0.75rem); the pane's own header shows
                   "Focus" ahead of the Sources/Targets tabs. */}
-              {isMonitorView && (
+              {isMonitorOpen && (
                 <div style={{
                   position: 'absolute', top: 0, right: 0, height: PANE_HEADER_H, zIndex: 2,
                   padding: isFocusOpen ? '0 0.75rem' : '0 0.85rem 0 0',
@@ -2451,43 +2454,6 @@ function App() {
                 )}
                     </div>
                   </div>
-                ) : isStatisticsOpen ? (
-                  <StatisticsOverlay
-                    filterOptions={filterOptions}
-                    onClose={() => setActivePanel('list')}
-                    searchQuery={statsSearch}
-                    onSearchQueryChange={setStatsSearch}
-                  />
-                ) : isBuildingOpen && statusDevice ? (
-                  <LatestTelegram>{latestTelegram => (
-                  <DeviceStatusOverlay
-                    device={statusDevice}
-                    latestTelegram={latestTelegram}
-                    onClose={() => setStatusDevice(null)}
-                    onLastSeen={handleQuickLastSeen}
-                  />
-                  )}</LatestTelegram>
-                ) : isBuildingOpen ? (
-                  <LatestTelegram>{latestTelegram => (
-                  <BuildingOverlay
-                    onClose={() => setActivePanel('list')}
-                    onFilterDevice={(pa) => handleQuickFilter('sources', pa)}
-                    onFilterDevices={handleFilterDevices}
-                    onFilterGAs={handleFilterGAs}
-                    onLastSeen={handleQuickLastSeen}
-                    onVisualizeGAs={handleVisualizeGAs}
-                    onDeviceStatus={setStatusDevice}
-                    onGotoTelegram={handleGotoTelegram}
-                    writeEnabled={serverConfig?.status?.write_enabled}
-                    sendPanelAddresses={sendPanelAddresses}
-                    activeSendJobAddresses={activeSendJobAddresses}
-                    latestTelegram={latestTelegram}
-                    searchQuery={buildingSearch}
-                    onSearchQueryChange={setBuildingSearch}
-                  />
-                  )}</LatestTelegram>
-                ) : isDatabaseOpen ? (
-                  <DatabaseOverlay onClose={() => setIsDatabaseOpen(false)} />
                 ) : (
                   <div
                     style={{
@@ -2680,30 +2646,8 @@ function App() {
             </div>
           </div>
           </SendGaCtrlProvider>
-        ) : activeTab === 'import' ? (
-          <ImportExportView />
-        ) : (
-          <HistorySearch
-            visibleColumns={visibleColumns}
-            loadLimit={loadLimit}
-            filterOptions={filterOptions}
-            activeFilters={activeFilters}
-            onFiltersChange={handleFiltersChange}
-            filterSets={filterSets}
-            activeFilterSetId={activeFilterSetId}
-            onActiveFilterSetIdChange={setActiveFilterSetId}
-            onFilterSetsChange={handleFilterSetsChange}
-            onAddFilterSet={handleAddFilterSet}
-            onRemoveFilterSet={handleRemoveFilterSet}
-            onOpenSettings={() => setIsSettingsOpen(true)}
-            projectLoaded={projectStatus?.project_loaded}
-            selectedVisualizationTargets={selectedVisualizationTargets}
-            onVisualizationTargetsChange={setSelectedVisualizationTargets}
-            initialView={initialView}
-            filtersEnabled={filtersEnabled}
-            onFiltersEnabledChange={setFiltersEnabled}
-          />
-        )}
+        ) : null}
+        </WorkspaceControl>
       </main>
 
       {isHistoryLoaderOpen && (

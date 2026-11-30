@@ -16,7 +16,7 @@ import { SendToGaHost, SendToGaPopover, type ListScrollSnapshot } from './SendTo
 import { type LinkedRowStatus } from './WriteToBusPanel';
 import type { SendCorrespondenceKey } from '../utils/sendCorrespondence';
 import type { BusPayload, ValueDisplayMode } from '../utils/dptValues';
-import { DATE_TIME_FACETS, type DateTimeFacet } from '../utils/timeFormat';
+import { DATE_TIME_FACETS, formatDateFacet, formatTimeFacet, spansMultipleDays, type DateTimeFacet } from '../utils/timeFormat';
 import { GotoTimeControl } from './GotoTimeControl';
 import { indexAgainstTimeSort } from '../utils/gotoTime';
 import { telegramTimeMs } from '../utils/telegramTime';
@@ -2625,6 +2625,28 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
       contextCount,
     };
   }, [infoShown, telegramRows, contextKeys]);
+
+  // Oldest and newest telegram in the buffer. The live list passes the full
+  // buffer (including the pause backlog) as readPhaseTelegrams; a filtered
+  // view does not move these two edges.
+  const bufferTimeEdges = useMemo(() => {
+    if (!infoShown || jumpRows.length === 0) return null;
+    let oldest: Telegram | null = null;
+    let newest: Telegram | null = null;
+    let oldestMs = Infinity;
+    let newestMs = -Infinity;
+    for (const t of jumpRows) {
+      const ms = telegramTimeMs(t);
+      if (Number.isNaN(ms)) continue;
+      if (ms < oldestMs) { oldestMs = ms; oldest = t; }
+      if (ms > newestMs) { newestMs = ms; newest = t; }
+    }
+    if (!oldest || !newest) return null;
+    return {
+      oldest, newest, oldestMs, newestMs,
+      multiDay: spansMultipleDays(oldestMs, newestMs),
+    };
+  }, [infoShown, jumpRows]);
 
   // ── ETS-style scroll anchoring (#202) ───────────────────────────────────────
   // Auto-scroll only while the scrollbar sits at the live edge (top for
@@ -5551,8 +5573,33 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
           >
           {visibleCols.map(c => {
             if (c.id === 'time') {
-              // Oldest/newest buffer bounds + fill live in the header status pill.
-              return <div key={c.id} style={infoColStyle} />;
+              const edgeClock = (ms: number) => {
+                const clock = formatTimeFacet(ms);
+                return bufferTimeEdges?.multiDay ? `${formatDateFacet(ms)} ${clock}` : clock;
+              };
+              const jumpToBufferTelegram = (t: Telegram) => {
+                const key = anchorKey(t);
+                const idx = telegramRows.findIndex(r => anchorKey(r) === key);
+                if (idx >= 0) gotoIndex(idx);
+                else scrollToNearestTime(telegramTimeMs(t));
+              };
+              const timeEdge = (which: 'Oldest' | 'Newest', t: Telegram | undefined, ms: number | undefined) => (
+                t != null && ms != null ? (
+                  <button
+                    style={infoChipBtnStyle}
+                    title={`${which} telegram in the buffer (${formatDateFacet(t.timestamp)} ${formatTimeFacet(t.timestamp)}) — jump to it`}
+                    onClick={() => jumpToBufferTelegram(t)}
+                  >
+                    {which}: {edgeClock(ms)}
+                  </button>
+                ) : <span style={{ ...infoChipStyle, visibility: 'hidden' }} aria-hidden>&nbsp;</span>
+              );
+              return (
+                <div key={c.id} style={infoColStyle}>
+                  {timeEdge('Oldest', bufferTimeEdges?.oldest, bufferTimeEdges?.oldestMs)}
+                  {timeEdge('Newest', bufferTimeEdges?.newest, bufferTimeEdges?.newestMs)}
+                </div>
+              );
             }
             if (c.id === 'delta') {
               return (

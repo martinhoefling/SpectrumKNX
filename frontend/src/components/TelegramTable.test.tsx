@@ -7,6 +7,7 @@ import { makeTelegram } from '../test/telegramFactory';
 import type { Telegram } from '../hooks/useWebSocket';
 import { DEFAULT_FILTERS, type ActiveFilters } from '../types/filters';
 import { anchorKey } from '../utils/anchorKey';
+import { formatTimeFacet } from '../utils/timeFormat';
 
 /** Phase index for table tests (replace mode, same rows as paint/jump source). */
 const withReadPhase = (table: ReactElement, rows: Telegram[]) => (
@@ -1753,7 +1754,30 @@ test('quick info bar (#311): toggled via the header button and summarizes the vi
   fireEvent.click(screen.getByTitle('Show info bar'));
   expect(screen.getByText(/4 telegrams/)).toBeInTheDocument();
   expect(screen.getByText(/Min Δt:/)).toBeInTheDocument();
-  expect(screen.queryByText(/Oldest:/)).not.toBeInTheDocument();
+  expect(screen.getByText(/Oldest:/)).toBeInTheDocument();
+  expect(screen.getByText(/Newest:/)).toBeInTheDocument();
+});
+
+test('quick info bar time edges follow the buffer, not the filtered view', () => {
+  const visible = makeList(4, 3);
+  const older = makeTelegram({ timestamp: '2024-01-01T08:00:00.000Z', raw_hex: '0xolder' });
+  const newer = makeTelegram({ timestamp: '2024-01-01T12:00:00.000Z', raw_hex: '0xnewer' });
+  render(
+    <TelegramTable
+      telegrams={visible}
+      readPhaseTelegrams={[older, ...visible, newer]}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={DEFAULT_FILTERS}
+      onQuickFilter={vi.fn()}
+      onQuickVisualize={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByTitle('Show info bar'));
+  expect(screen.getByText(/Oldest:/).textContent).toContain(formatTimeFacet(older.timestamp));
+  expect(screen.getByText(/Newest:/).textContent).toContain(formatTimeFacet(newer.timestamp));
+  expect(screen.getByText(/4 telegrams/)).toBeInTheDocument();
 });
 
 test('quick info bar shows the busiest second as a max rate (#441)', () => {

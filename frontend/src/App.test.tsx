@@ -117,21 +117,24 @@ test('renders app title', async () => {
   expect(titleElement).toBeInTheDocument();
 });
 
-test('shows the five main-panel tabs with Telegram List active by default (#374)', async () => {
+test('shows workspace tabs with the monitor list active by default (#374)', async () => {
   render(<App />);
-  const headerTabs = await screen.findAllByRole('tab', { name: /Statistics|Building Structure/ });
-  expect(headerTabs.map(t => t.getAttribute('title'))).toEqual([
-    'Building Structure',
+  const workspace = await screen.findByRole('tablist', { name: 'Workspace' });
+  expect([...workspace.querySelectorAll('[role="tab"]')].map(t => t.getAttribute('title'))).toEqual([
+    'Settings',
+    'Building',
     'Statistics',
+    'History Search',
+    'Monitor',
   ]);
-  // List / Visualization / Last Seen are ears on the telegram-list header.
+  expect(screen.getByRole('tab', { name: 'Monitor' })).toHaveAttribute('aria-selected', 'true');
+  // List / Visualization / Last Seen stay as ears inside the monitor.
   const listTabs = document.querySelector('[data-tt-header] [data-tt-panel-tabs]')!;
   expect([...listTabs.querySelectorAll('[role="tab"]')].map(t => t.getAttribute('title'))).toEqual([
     'Telegram List',
     'Visualization',
     'Last Seen Values',
   ]);
-  // 'list' is the default; every panel's close returns here.
   const list = screen.getByRole('tab', { name: 'Telegram List' });
   expect(list).toHaveAttribute('aria-selected', 'true');
 });
