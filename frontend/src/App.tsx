@@ -793,13 +793,19 @@ function App() {
   // opened with, so it must not add a history entry.
   const syncedSearchRef = useRef(buildMonitorSearch(initialWorkspace ?? DEFAULT_WORKSPACE));
   const urlWriteModeRef = useRef<'push' | 'replace'>('replace');
-  const workspaceView: WorkspaceView = isBuildingOpen
-    ? 'building'
-    : isStatisticsOpen
-      ? 'statistics'
-      : activePanel === 'list'
-        ? 'none'
-        : activePanel;
+  // Settings folds the old Import tab and Database panel into one screen.
+  // Those bookmarks still open it, but the address bar was rewritten without
+  // either marker, so a reload (and an HA iframe) fell back to the monitor.
+  // `panel=database` is the marker this app already restores as Settings.
+  const workspaceView: WorkspaceView = isSettingsOpen
+    ? 'database'
+    : isBuildingOpen
+      ? 'building'
+      : isStatisticsOpen
+        ? 'statistics'
+        : activePanel === 'list'
+          ? 'none'
+          : activePanel;
   useEffect(() => {
     // A shared viz link owns the URL for this session; don't overwrite it or
     // persist its transient state as the workspace.

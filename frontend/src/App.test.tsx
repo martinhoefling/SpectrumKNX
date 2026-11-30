@@ -104,10 +104,25 @@ vi.mock('./hooks/useTelegramCache', () => {
   };
 });
 
-// Mock fetch calls
-vi.stubGlobal('fetch', vi.fn().mockImplementation(() =>
+// Mock fetch calls. Settings renders Storage, which treats any JSON body as
+// database info — an empty object crashes on telegram_count.toLocaleString.
+vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string) =>
   Promise.resolve({
-    json: () => Promise.resolve({}),
+    json: () => Promise.resolve(
+      String(url).includes('/api/database/info')
+        ? {
+          backend: 'sqlite',
+          telegram_count: 0,
+          oldest_timestamp: null,
+          newest_timestamp: null,
+          size_bytes: 0,
+          retention_days: null,
+          supports_size_stats: false,
+          supports_optimize: false,
+          read_only: false,
+        }
+        : {},
+    ),
   })
 ));
 
@@ -115,6 +130,29 @@ test('renders app title', async () => {
   render(<App />);
   const titleElement = screen.getByText(/Spectrum KNX/i);
   expect(titleElement).toBeInTheDocument();
+});
+
+test('opening Settings keeps panel=database so a reload restores it', async () => {
+  window.history.replaceState(null, '', '/');
+  onTestFinished(() => window.history.replaceState(null, '', '/'));
+  render(<App />);
+  fireEvent.click(await screen.findByRole('tab', { name: 'Settings' }));
+  expect(screen.getByRole('tab', { name: 'Settings' })).toHaveAttribute('aria-selected', 'true');
+  await waitFor(() => {
+    expect(new URLSearchParams(window.location.search).get('panel')).toBe('database');
+  });
+});
+
+test('a legacy import bookmark is rewritten to panel=database without leaving Settings', async () => {
+  window.history.replaceState(null, '', '/?view=monitor&tab=import');
+  onTestFinished(() => window.history.replaceState(null, '', '/'));
+  render(<App />);
+  expect(await screen.findByRole('tab', { name: 'Settings' })).toHaveAttribute('aria-selected', 'true');
+  await waitFor(() => {
+    const params = new URLSearchParams(window.location.search);
+    expect(params.get('panel')).toBe('database');
+    expect(params.get('tab')).toBeNull();
+  });
 });
 
 test('shows workspace tabs with the monitor list active by default (#374)', async () => {
