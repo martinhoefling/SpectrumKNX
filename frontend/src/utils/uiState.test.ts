@@ -52,7 +52,7 @@ test('returns null when storage is empty', () => {
 });
 
 test('version mismatch returns null', () => {
-  localStorage.setItem(UI_STORAGE_KEY, JSON.stringify({ v: 2, listFollow: false }));
+  localStorage.setItem(UI_STORAGE_KEY, JSON.stringify({ v: 99, listFollow: false }));
   expect(loadUiState()).toBeNull();
 });
 
@@ -152,4 +152,21 @@ test('drops pre-#309 single-string pattern cells instead of guessing top/bottom'
 
   const loaded = loadUiState();
   expect(loaded?.quickFilter.patterns).toEqual({ target: { top: '1/2/3', bottom: 'kitchen' } });
+});
+
+test('migrates v1 quick filters only once; v2 literals survive reloads', () => {
+  localStorage.setItem(
+    UI_STORAGE_KEY,
+    JSON.stringify({ v: 1, quickFilter: { open: true, enabled: true, patterns: { target: { top: '', bottom: 'Licht|Lampe' } } } }),
+  );
+  const migrated = loadUiState()!;
+  expect(migrated.quickFilter.patterns.target?.bottom).toBe('regex:Licht|Lampe');
+
+  // A literal typed after the upgrade, with regex metacharacters.
+  migrated.quickFilter.patterns.source = { top: '', bottom: 'Licht (EG)' };
+  saveUiState(migrated);
+  saveUiState(loadUiState()!);
+  const again = loadUiState()!;
+  expect(again.quickFilter.patterns.source?.bottom).toBe('Licht (EG)');
+  expect(again.quickFilter.patterns.target?.bottom).toBe('regex:Licht|Lampe');
 });
