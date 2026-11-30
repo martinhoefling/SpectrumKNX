@@ -212,10 +212,11 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
   const foldKey = embedded ? undefined : (collapseKey ?? heightKey);
   const hideScope = visibilityScope ?? foldKey ?? heightKey ?? `mixed:${bucket.unit}`;
   const [collapsed, setCollapsed] = useState(() => (foldKey ? readChartCollapsed(foldKey) : false));
-  useEffect(() => {
-    if (foldSync == null || !foldKey) return;
-    setCollapsed(readChartCollapsed(foldKey));
-  }, [foldSync, foldKey]);
+  const [seenFoldSync, setSeenFoldSync] = useState(foldSync);
+  if (seenFoldSync !== foldSync) {
+    setSeenFoldSync(foldSync);
+    if (foldSync != null && foldKey) setCollapsed(readChartCollapsed(foldKey));
+  }
   const toggleCollapsed = (opts?: GroupFoldOpts) => {
     if (opts?.exclusive) {
       setCollapsed(false);
@@ -376,15 +377,16 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
   // Written in render (not an effect) so it is fresh before uPlot's child draw
   // effect runs on this commit; only ever read inside the imperative points
   // filter, never during React render.
+  const markedKeySet = mergeMarkedKeySet(markedKeys, markedDots);
   // eslint-disable-next-line react-hooks/refs
-  markedKeySetRef.current = mergeMarkedKeySet(markedKeys, markedDots);
+  markedKeySetRef.current = markedKeySet;
   // eslint-disable-next-line react-hooks/refs
   markTimesByAddrRef.current = mergeMarkTimesByAddress(
     markedDots,
     timestamps,
     series.map(s => s.keys),
     series.map(s => s.address),
-    markedKeySetRef.current,
+    markedKeySet,
   );
   // eslint-disable-next-line react-hooks/refs
   realIndicesRef.current = series.map(s => s.real.flatMap((r, i) => (r ? [i] : [])));
@@ -981,7 +983,7 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
         {
           value: (_u, v) => v == null ? '-' : formatFullTime(v * 1000, multiDay)
         },
-        ...series.map((s, sIdx) => ({
+        ...series.map(s => ({
           label: s.name,
           show: !isSeriesHidden(s.address, hideScope),
           stroke: colorOf(s.address),
@@ -994,7 +996,7 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
               show: true,
               size: 5,
               space: 0,
-              filter: (u, seriesIdx) => {
+              filter: (u: uPlot, seriesIdx: number) => {
                 const si = seriesIdx - 1;
                 const s = seriesRef.current[si];
                 if (!s) return null;
@@ -1073,7 +1075,12 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
   useEffect(() => {
     const u = plotRef.current;
     if (!u) return;
-    for (let si = 1; si < u.series.length; si++) u.series[si].points._paths = null;
+    for (let si = 1; si < u.series.length; si++) {
+      const points = u.series[si]?.points as { _paths?: unknown } | undefined;
+      // uPlot caches point paths on the series; drop them so mark dots redraw.
+      // eslint-disable-next-line react-hooks/immutability -- this is the uPlot series object, not React state
+      if (points) points._paths = null;
+    }
     u.redraw(false);
     syncHoverCursorDotsRef.current(u);
     syncYFacetOverlayRef.current(u);

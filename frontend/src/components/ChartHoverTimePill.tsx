@@ -13,6 +13,7 @@ export type ChartHoverTime = {
 };
 
 /** Shared chrome for the hover time pill and the metrics y-value pill. */
+// eslint-disable-next-line react-refresh/only-export-components -- shared hover-pill style
 export const chartHoverPillStyle: CSSProperties = {
   display: 'inline-flex',
   alignItems: 'center',

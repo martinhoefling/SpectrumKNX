@@ -20,6 +20,7 @@ function monitorLabel(index: number): string {
 /** Sections inside the workspace Settings tab (ex-NavDropdown entries). */
 export type SettingsSection = 'settings' | 'import' | 'database';
 
+// eslint-disable-next-line react-refresh/only-export-components -- shared settings-section list
 export const SETTINGS_SECTIONS: {
   id: SettingsSection;
   label: string;
@@ -29,6 +30,9 @@ export const SETTINGS_SECTIONS: {
   { id: 'import', label: 'Import / Export', icon: FolderInput },
   { id: 'database', label: 'Database Maintenance', icon: Database },
 ];
+
+/** Extra monitor tabs are not supported yet. Flip to re-enable the add button. */
+const ADD_MONITOR_ENABLED: boolean = false;
 
 /** Fixed tab strip order before dynamic monitors + add. */
 const FIXED_WORKSPACE_TABS: {
@@ -533,6 +537,14 @@ export const WorkspaceControl = ({
         border-color: color-mix(in srgb, var(--border-color) 55%, transparent);
         background: var(--ws-tab-add-bg);
       }
+      /* Extra monitors are not supported yet — keep the affordance, block it. */
+      [data-workspace-control] .ws-tab.ws-tab-add[aria-disabled="true"] {
+        cursor: not-allowed;
+        opacity: 0.4;
+      }
+      [data-workspace-control] .ws-tab.ws-tab-add[aria-disabled="true"]:hover {
+        color: color-mix(in srgb, var(--text-dim) 62%, transparent);
+      }
       [data-workspace-control] .ws-tab.ws-tab-add svg {
         width: 15px;
         height: 15px;
@@ -787,12 +799,14 @@ export const WorkspaceControl = ({
           ref={(el) => { tabRefs.current.add = el; }}
           className="ws-tab ws-tab-icon ws-tab-add"
           tabIndex={-1}
-          aria-label="Add monitor tab"
-          title="Add monitor tab"
+          aria-disabled={ADD_MONITOR_ENABLED ? undefined : true}
+          aria-label={ADD_MONITOR_ENABLED ? 'Add monitor tab' : 'Add monitor tab (not supported yet)'}
+          title={ADD_MONITOR_ENABLED ? 'Add monitor tab' : 'Not supported yet'}
           style={{
             ['--ws-tab-z' as string]: zCursor--,
           }}
           onClick={() => {
+            if (!ADD_MONITOR_ENABLED) return;
             const id = onAddMonitor();
             requestAnimationFrame(() => {
               focusTabKey(`monitor:${id}`);

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { ChartCollapseHeader } from './ChartCollapseHeader';
 import { ChartGroupSelect } from './ChartGroupSelect';
 import { ChartLockButton } from './ChartLockButton';
@@ -63,7 +63,9 @@ export function ChartGroupedShell({
   });
 
   const sectionKeys = sections.map(s => s.key).join('\0');
-  useEffect(() => {
+  const [knownSectionKeys, setKnownSectionKeys] = useState(sectionKeys);
+  if (knownSectionKeys !== sectionKeys) {
+    setKnownSectionKeys(sectionKeys);
     setSecCollapsed(prev => {
       let changed = false;
       const next = { ...prev };
@@ -75,14 +77,12 @@ export function ChartGroupedShell({
       }
       return changed ? next : prev;
     });
-  // sections identity via keys; collapseKey included.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sectionKeys, collapseKey]);
-
-  useEffect(() => {
-    if (foldSync == null || !collapseKey) return;
-    setCollapsed(readChartCollapsed(collapseKey));
-  }, [foldSync, collapseKey]);
+  }
+  const [seenFoldSync, setSeenFoldSync] = useState(foldSync);
+  if (seenFoldSync !== foldSync) {
+    setSeenFoldSync(foldSync);
+    if (foldSync != null && collapseKey) setCollapsed(readChartCollapsed(collapseKey));
+  }
 
   const toggleCollapsed = (opts?: GroupFoldOpts) => {
     if (opts?.exclusive) {

@@ -5,8 +5,6 @@ import type { ChartGroupBy } from '../utils/chartGrouping';
 import { CHART_GROUP_OPTIONS } from '../utils/chartGrouping';
 import type { GroupFoldOpts } from './ChartSectionLabel';
 
-const MENU_Z = 1100;
-
 function placeMenu(anchor: DOMRect): { top: number; left: number; width: number } {
   const width = Math.max(anchor.width, 152);
   const est = CHART_GROUP_OPTIONS.length * 30 + 10;
@@ -100,8 +98,10 @@ export function ChartGroupSelect({
   }, [toolbar]);
 
   const chooseRef = useRef(choose);
+  // eslint-disable-next-line react-hooks/refs -- the open-menu key handler calls the latest choose
   chooseRef.current = choose;
   const releaseShieldSoonRef = useRef(releaseShieldSoon);
+  // eslint-disable-next-line react-hooks/refs -- the open-menu key handler calls the latest release
   releaseShieldSoonRef.current = releaseShieldSoon;
 
   useEffect(() => {

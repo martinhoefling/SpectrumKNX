@@ -17,6 +17,7 @@ type ArrivalSnap = { at: number; gap: number | null };
 let arrivalSnap: ArrivalSnap | null = null;
 const arrivalListeners = new Set<() => void>();
 
+// eslint-disable-next-line react-refresh/only-export-components -- shared arrival clock for every rate pill
 export function noteLastArrival(at: number, gap: number | null) {
   if (arrivalSnap && arrivalSnap.at === at && arrivalSnap.gap === gap) return;
   arrivalSnap = { at, gap };
@@ -33,6 +34,7 @@ const readNoArrival = () => null;
 const ignoreArrival = () => () => {};
 
 /** One shared unit for every rate readout (header and info bar). */
+// eslint-disable-next-line react-refresh/only-export-components -- shared rate-mode hook
 export function useRateMode(): [RateMode, () => void] {
   const mode = useSyncExternalStore(subscribeRateMode, readRateMode, () => 's' as RateMode);
   const cycle = useCallback(() => writeRateMode(nextRateMode(readRateMode())), []);
@@ -68,21 +70,20 @@ export function RateReadout({
     sinceLast ? readArrival : readNoArrival,
     readNoArrival,
   );
-  const [, setTick] = useState(0);
+  const arrivalAt = snap?.at ?? null;
+  const [clock, setClock] = useState(() => ({ at: arrivalAt, now: Date.now() }));
+  if (clock.at !== arrivalAt) {
+    setClock(() => ({ at: arrivalAt, now: Date.now() }));
+  }
   useEffect(() => {
-    if (!sinceLast || snap?.at == null) return;
-    let id = 0;
-    const arm = () => {
-      id = window.setTimeout(() => {
-        setTick(tick => tick + 1);
-        arm();
-      }, liveDeltaWakeMs(snap.at, Date.now()));
-    };
-    arm();
+    if (!sinceLast || arrivalAt == null) return;
+    const id = window.setTimeout(() => {
+      setClock(prev => (prev.at === arrivalAt ? { at: arrivalAt, now: Date.now() } : prev));
+    }, liveDeltaWakeMs(arrivalAt, clock.now));
     return () => window.clearTimeout(id);
-  }, [sinceLast, snap]);
+  }, [sinceLast, arrivalAt, clock.now]);
   const text = label ?? (mode === 'dt'
-    ? (sinceLast ? liveDeltaText(snap?.gap ?? null, snap?.at ?? null, Date.now()) : (Number.isFinite(value) ? formatDeltaFacet(value) : '—'))
+    ? (sinceLast ? liveDeltaText(snap?.gap ?? null, arrivalAt, clock.now) : (Number.isFinite(value) ? formatDeltaFacet(value) : '—'))
     : formatRateText(value, mode));
   return (
     <span

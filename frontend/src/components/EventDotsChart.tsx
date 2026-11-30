@@ -1,3 +1,4 @@
+/* eslint-disable react-hooks/refs -- uPlot draw hooks read the latest series after render */
 import React, { useEffect, useRef, useLayoutEffect, useState, useMemo } from 'react';
 import UplotReact from 'uplot-react';
 import uPlot from 'uplot';
@@ -163,10 +164,11 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
   const [collapsed, setCollapsed] = useState(() => (
     !embedded && collapseKey ? readChartCollapsed(collapseKey) : false
   ));
-  useEffect(() => {
-    if (foldSync == null || embedded || !collapseKey) return;
-    setCollapsed(readChartCollapsed(collapseKey));
-  }, [foldSync, collapseKey, embedded]);
+  const [seenFoldSync, setSeenFoldSync] = useState(foldSync);
+  if (seenFoldSync !== foldSync) {
+    setSeenFoldSync(foldSync);
+    if (foldSync != null && !embedded && collapseKey) setCollapsed(readChartCollapsed(collapseKey));
+  }
   const toggleCollapsed = (opts?: GroupFoldOpts) => {
     if (embedded) return;
     if (opts?.exclusive) {
@@ -468,7 +470,7 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
               // Always draw event dots (small). Marked receipts skip this and
               // get the larger mark overlay below — same sizes as Timeline.
               if (columnHidesNormalDot(
-                addr, i, xs, tsMs, rowKeys?.[i], marked, markTimes, markedDotsRef.current,
+                addr, i, xs as number[], tsMs, rowKeys?.[i], marked, markTimes, markedDotsRef.current,
               )) continue;
               if (scenesMode) {
                 const learn = rowLearn?.[i] === true;

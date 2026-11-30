@@ -151,7 +151,6 @@ const CLOSED_FILTER_PANE_INTERVAL_MS = 30_000;
  * "None", as one array: a new `[]` per render would tell a memoized pane that
  * its addresses changed, and it would render with every frame.
  */
-const NO_ADDRESSES: string[] = [];
 const EMPTY_FILTER_OPTIONS: FilterOptions = { sources: [], targets: [], types: [], dpts: [], ga_group_names: {}, pa_line_names: {} };
 
 // List / Visualization / Last Seen stay as ears inside a monitor tab.
@@ -357,19 +356,24 @@ function App() {
   const [targetFocusOn, setTargetFocusOn] = useState(initialUiState.targetFocusOn);
   const sourceFocusFilterCountRef = useRef(initialUiState.focusFilterDevices.length);
   const targetFocusFilterCountRef = useRef(initialUiState.focusFilterGas.length);
+  // First address turns the column filter on, the last turns it off.
   useEffect(() => {
     const n = focusFilterDevices.length;
     const prev = sourceFocusFilterCountRef.current;
     sourceFocusFilterCountRef.current = n;
+    /* eslint-disable react-hooks/set-state-in-effect -- the list length crossing zero toggles the column */
     if (n === 0) setSourceFocusOn(false);
     else if (prev === 0) setSourceFocusOn(true);
+    /* eslint-enable react-hooks/set-state-in-effect */
   }, [focusFilterDevices.length]);
   useEffect(() => {
     const n = focusFilterGas.length;
     const prev = targetFocusFilterCountRef.current;
     targetFocusFilterCountRef.current = n;
+    /* eslint-disable react-hooks/set-state-in-effect -- the list length crossing zero toggles the column */
     if (n === 0) setTargetFocusOn(false);
     else if (prev === 0) setTargetFocusOn(true);
+    /* eslint-enable react-hooks/set-state-in-effect */
   }, [focusFilterGas.length]);
   const [focusGaSearch, setFocusGaSearch] = useState(initialUiState.focusGaSearch);
   const [focusDeviceSearch, setFocusDeviceSearch] = useState(initialUiState.focusDeviceSearch);
@@ -470,8 +474,10 @@ function App() {
   const isSendOpen = fixedTab === 'send' && writeEnabled;
   useEffect(() => {
     if (!writeEnabled && fixedTab === 'send') {
+      /* eslint-disable react-hooks/set-state-in-effect -- leave Send when the server disables writes */
       goMonitor();
       setCtrlSendRequest(null);
+      /* eslint-enable react-hooks/set-state-in-effect */
     }
   }, [writeEnabled, fixedTab, goMonitor]);
 
@@ -1141,6 +1147,7 @@ function App() {
       // Commit the pending scroll anchor before the table unmounts loses it,
       // so returning restores the same excerpt (key + viewport offset).
       commitListAnchorReport();
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- drop a consumed jump when the list unmounts
       setListGoto(null);
     }
   }, [listViewOpen, commitListAnchorReport]);

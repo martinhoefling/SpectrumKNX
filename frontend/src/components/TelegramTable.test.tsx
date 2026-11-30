@@ -1656,7 +1656,7 @@ test('column sheet keeps a minimum width for horizontal scrolling', () => {
   const px = (value: string) => Number(value.match(/(\d+)px/)?.[1]);
   const headerPx = px(header.style.minWidth);
   const bodyPx = px(body.style.minWidth);
-  expect(headerPx).toBe(bodyPx + 8);
+  expect(headerPx).toBe(bodyPx + 16);
 });
 
 test('multi-level sort (#311): plain click replaces, ctrl-click adds a level', () => {
@@ -4579,9 +4579,9 @@ test('sendPanelAddresses marks matching send icons with data-send-panel-match', 
   );
   const matched = container.querySelectorAll('.quick-send-btn[data-send-panel-match]');
   expect(matched).toHaveLength(2);
-  // Send icon sits immediately after the GA address text.
+  // Send icon sits in the action cluster immediately after the GA address text.
   for (const btn of matched) {
-    const prev = btn.previousElementSibling as HTMLElement | null;
-    expect(prev?.className).toMatch(/highlight-target|tt-addr/);
+    const addr = btn.closest('.tt-addr-actions')?.previousElementSibling as HTMLElement | null;
+    expect(addr?.className).toMatch(/highlight-target|tt-addr/);
   }
 });

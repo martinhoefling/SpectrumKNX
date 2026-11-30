@@ -30,6 +30,7 @@ function AttributeText({ label }: { label: string }) {
 export type GroupFoldOpts = { all?: boolean; exclusive?: boolean };
 
 /** Map click/keyboard modifiers to fold opts (Alt wins over Ctrl). */
+// eslint-disable-next-line react-refresh/only-export-components -- shared fold modifier helper
 export function foldOptsFromEvent(e: {
   altKey: boolean;
   ctrlKey: boolean;

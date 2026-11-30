@@ -1,5 +1,5 @@
 import { renderHook } from '@testing-library/react';
-import { describe, expect, test, vi } from 'vitest';
+import { describe, expect, test } from 'vitest';
 import { useChartData } from '../hooks/useChartData';
 import type { Telegram } from '../hooks/useWebSocket';
 import { makeTelegram } from '../test/telegramFactory';
@@ -212,13 +212,12 @@ describe('chartMarkedDots', () => {
 
   test('syncMarkedHoverCursorPoints hides uPlot hover dot when slot is marked', () => {
     const marked = new Set(['k-mark']);
-    const times = [2_000];
-    const xs = [2];
+    const times = [2000];
     const pt0 = document.createElement('div');
     pt0.className = 'u-cursor-pt';
     const over = document.createElement('div');
     over.appendChild(pt0);
-  const u = {
+    const u = {
       data: [[2], [5]],
       series: [{}, { show: true }],
       cursor: { left: 10, idx: 0 },

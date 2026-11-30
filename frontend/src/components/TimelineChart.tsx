@@ -1,3 +1,4 @@
+/* eslint-disable react-hooks/refs -- uPlot draw hooks read the latest series after render */
 import React, { useEffect, useRef, useLayoutEffect, useState, useMemo } from 'react';
 import UplotReact from 'uplot-react';
 import uPlot from 'uplot';
@@ -152,10 +153,11 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
   const [collapsed, setCollapsed] = useState(() => (
     !embedded && collapseKey ? readChartCollapsed(collapseKey) : false
   ));
-  useEffect(() => {
-    if (foldSync == null || embedded || !collapseKey) return;
-    setCollapsed(readChartCollapsed(collapseKey));
-  }, [foldSync, collapseKey, embedded]);
+  const [seenFoldSync, setSeenFoldSync] = useState(foldSync);
+  if (seenFoldSync !== foldSync) {
+    setSeenFoldSync(foldSync);
+    if (foldSync != null && !embedded && collapseKey) setCollapsed(readChartCollapsed(collapseKey));
+  }
   const toggleCollapsed = (opts?: GroupFoldOpts) => {
     if (embedded) return;
     if (opts?.exclusive) {
@@ -434,7 +436,6 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
           for (let sIdx = 0; sIdx < seriesCount; sIdx++) {
             const yData = u.data[sIdx + 1];
             const yTop = top + (sIdx * ROW_PITCH + ROW_GAP) * px;
-            /* eslint-disable react-hooks/refs -- the draw hook runs after render and reads the latest series data */
             const real = realRef.current[sIdx];
             const rowKeys = keysRef.current[sIdx];
             const addr = addressesRef.current[sIdx] ?? '';
@@ -443,7 +444,6 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
             const base = colorOfRef.current(addr);
             const rowViews = viewsRef.current[sIdx];
             const rowDpt = dptRef.current[sIdx];
-            /* eslint-enable react-hooks/refs */
 
             let runStart = -1;
             let runVal: number | null = null;
@@ -472,7 +472,7 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
                 const yLane = yTop + lane * laneH;
                 ctx.fillStyle = bitOn ? base : seriesColorWash(base);
                 ctx.fillRect(xStart, yLane, xEnd - xStart, laneH);
-                let label = '';
+                let label: string;
                 if (bitWidth === 1) {
                   label = decoded || (bitOn ? 'on' : 'off');
                 } else if (bitIndex === 1) {
@@ -511,7 +511,7 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
                 eventXs.push(x);
                 rowEventXs.push(x);
                 if (!columnHidesNormalDot(
-                  addr, i, xs, timestampsMsRef.current, rowKeys?.[i], marked, markTimes, markedDotsRef.current,
+                  addr, i, xs as number[], timestampsMsRef.current, rowKeys?.[i], marked, markTimes, markedDotsRef.current,
                 )) dotXs.push(x);
               }
             }

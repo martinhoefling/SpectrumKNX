@@ -11,7 +11,13 @@ import { makeTelegram } from '../test/telegramFactory';
 import { installVirtualLayout } from '../test/virtualLayout';
 import { cssValue } from '../test/cssValue';
 
-const targetWash = (color: string) =>
+/** GA / device colour sits on the zebra stripe, not on transparent. */
+const cellWash = (color: string, base = 'var(--bg-subtle)') =>
+  cssValue('background', `color-mix(in srgb, ${color} 9%, ${base})`);
+/** Odd list rows use the panel stripe. */
+const PANEL_STRIPE = 'var(--bg-panel)';
+/** Rail row colour still washes the cells strip over transparent. */
+const rowColorWash = (color: string) =>
   cssValue('background', `color-mix(in srgb, ${color} 9%, transparent)`);
 
 // A colour chosen for a group address washes only the GA cell (#509).
@@ -119,9 +125,9 @@ test('telegrams to a coloured target wash only the GA cell', () => {
   setTargetColor('1/2/3', TARGET_COLORS[3]);
   const { container } = renderTable();
 
-  expect(targetCell(container, '1/2/3').style.background).toBe(targetWash(TARGET_COLORS[3]));
+  expect(targetCell(container, '1/2/3').style.background).toBe(cellWash(TARGET_COLORS[3]));
   expect(rowWash(container, '1/2/3').style.background).not.toContain('color-mix');
-  expect(targetCell(container, '1/2/4').style.background).not.toBe(targetWash(TARGET_COLORS[3]));
+  expect(targetCell(container, '1/2/4').style.background).not.toBe(cellWash(TARGET_COLORS[3]));
   expect(rowWash(container, '2/0/1').style.background).not.toContain('color-mix');
 });
 
@@ -129,14 +135,14 @@ test('the list follows a colour set while it is shown', () => {
   const { container } = renderTable();
   expect(targetCell(container, '1/2/4').style.background).toBe('');
   act(() => setTargetColor('1/2/4', TARGET_COLORS[0]));
-  expect(targetCell(container, '1/2/4').style.background).toBe(targetWash(TARGET_COLORS[0]));
+  expect(targetCell(container, '1/2/4').style.background).toBe(cellWash(TARGET_COLORS[0], PANEL_STRIPE));
   expect(rowWash(container, '1/2/4').style.background).not.toContain('color-mix');
 });
 
 test('a group-address colour washes its GA cell even when the address is not in the target filter', () => {
   setTargetColor('1/2/3', TARGET_COLORS[0]);
   const { container } = renderTable({ ...DEFAULT_FILTERS, targets: ['1/2/4'] });
-  expect(targetCell(container, '1/2/3').style.background).toBe(targetWash(TARGET_COLORS[0]));
+  expect(targetCell(container, '1/2/3').style.background).toBe(cellWash(TARGET_COLORS[0]));
   expect(rowWash(container, '1/2/3').style.background).not.toContain('color-mix');
   expect(targetCell(container, '1/2/4').style.background).toBe('');
 });
@@ -156,14 +162,14 @@ test('a rail row colour washes the cells strip while the GA cell keeps its own w
       markColorIndices={{ [anchorKey(telegram)]: 3 }}
     />,
   );
-  expect(rowWash(container, '1/2/3').style.background).toBe(targetWash(TARGET_COLORS[3]));
-  expect(targetCell(container, '1/2/3').style.background).toBe(targetWash(TARGET_COLORS[0]));
+  expect(rowWash(container, '1/2/3').style.background).toBe(rowColorWash(TARGET_COLORS[3]));
+  expect(targetCell(container, '1/2/3').style.background).toBe(cellWash(TARGET_COLORS[0]));
 });
 
 test('a switched-off filter keeps marking its GA cell', () => {
   setTargetColor('1/2/3', TARGET_COLORS[0]);
   const { container } = renderTable({ ...FILTERS, disabled: ['targets:1/2/3'] });
-  expect(targetCell(container, '1/2/3').style.background).toBe(targetWash(TARGET_COLORS[0]));
+  expect(targetCell(container, '1/2/3').style.background).toBe(cellWash(TARGET_COLORS[0]));
   expect(rowWash(container, '1/2/3').style.background).not.toContain('color-mix');
 });
 
@@ -186,8 +192,8 @@ test('a device colour washes only the source cell; GA colour washes only the tar
       onQuickVisualize={vi.fn()}
     />,
   );
-  expect(sourceCell(container, '1.1.5').style.background).toBe(targetWash(TARGET_COLORS[2]));
-  expect(targetCell(container, '9/9/9').style.background).toBe(targetWash(TARGET_COLORS[0]));
+  expect(sourceCell(container, '1.1.5').style.background).toBe(cellWash(TARGET_COLORS[2]));
+  expect(targetCell(container, '9/9/9').style.background).toBe(cellWash(TARGET_COLORS[0]));
   expect(rowWash(container, '9/9/9').style.background).not.toContain('color-mix');
 });
 
@@ -210,6 +216,6 @@ test('a source cell without a device colour stays clear while the GA cell is was
     />,
   );
   expect(sourceCell(container, '1.1.5').style.background).toBe('');
-  expect(targetCell(container, '9/9/9').style.background).toBe(targetWash(TARGET_COLORS[0]));
+  expect(targetCell(container, '9/9/9').style.background).toBe(cellWash(TARGET_COLORS[0]));
   expect(rowWash(container, '9/9/9').style.background).not.toContain('color-mix');
 });

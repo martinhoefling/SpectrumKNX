@@ -37,7 +37,6 @@ import {
   assignExclusiveGotoColor,
   cycleMarkColorIndex,
   getLastPaletteColorIndex,
-  isContextMarkColor,
   isValidMarkColorIndex,
   markColorFromIndex,
   rememberPaletteColorIndex,
@@ -5069,7 +5068,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     const scroller = parentRef.current;
     // getSize() is the virtualizer's viewport. While it is 0, scrollToIndex
     // clamps to the live edge and then retires the command.
-    if (!scroller || scroller.clientHeight <= 0 || virtualizer.getSize() <= 0) return;
+    if (!scroller || scroller.clientHeight <= 0) return;
     if (!gotoRequest.telegram) {
       if (telegramRows.length === 0) return;
       appliedGotoId.current = gotoRequest.id;

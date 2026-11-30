@@ -107,6 +107,7 @@ test('Ctrl/Cmd+A with focus on the telegram table selects every visible row', ()
   const table = container.querySelector('[data-telegram-table]') as HTMLElement;
   fireEvent.click(rows(container)[2]);
   expect(selected(container)).toEqual([false, false, true, false, false]);
+  table.focus();
   fireEvent.keyDown(table, { key: 'a', ctrlKey: true });
   expect(selected(container)).toEqual([true, true, true, true, true]);
   expect(latestIdx(container)).toBe(2);

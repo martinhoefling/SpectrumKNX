@@ -1,3 +1,4 @@
+/* eslint-disable react-hooks/refs -- the brush reads the latest buffer edge during render */
 import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import type { Telegram } from '../hooks/useWebSocket';
@@ -36,6 +37,7 @@ import {
   type ChartGroupIndex,
 } from '../utils/chartGrouping';
 import { ChartOuterGroup } from './ChartOuterGroup';
+import { TABLE_BAR_H } from './ResizablePane';
 import type { GroupFoldOpts } from './ChartSectionLabel';
 import {
   readChartCollapsed,
@@ -347,11 +349,11 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     () => outerSections.flatMap(s => s.items),
     [outerSections],
   );
-  // Drop lock state when the Obergruppe axis changes — old unit-only keys would
-  // otherwise silently no-op or merge the wrong GAs.
-  useEffect(() => {
+  const setHeaderGrouping = (next: ChartGroupBy) => {
+    setHeaderGroupBy(next);
+    // Old unit-only lock keys would no-op or merge the wrong GAs.
     setChartLocks({});
-  }, [headerGroupBy]);
+  };
   // One left gutter for every chart on screen, so all time axes start at the
   // same column and an instant lines up down the page.
   // The header date/time sits over this gutter; the TimeBrush / plot start where
@@ -439,11 +441,13 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     const has = bufferDomain != null;
     hadBufferRef.current = has;
     if (had && !has) {
+      /* eslint-disable react-hooks/set-state-in-effect -- reset zoom when the buffer is cleared */
       setHoldNowEdge(false);
       setEdgePinned({ left: false, right: false });
       setLeftFollow(false);
       if (zoomRange !== undefined) onZoomRangeChange?.(null);
       else setInternalZoomRange(null);
+      /* eslint-enable react-hooks/set-state-in-effect */
     }
   }, [bufferDomain, zoomRange, onZoomRangeChange]);
   /** In-flight FF pan animation (charts slide left toward now). */
@@ -891,18 +895,18 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   const outerKeysRef = useRef<string[]>([]);
   outerKeysRef.current = outerSections.map(s => s.key);
   const [outerCollapsed, setOuterCollapsed] = useState<Record<string, boolean>>({});
-  const outerSecKeys = outerKeysRef.current.join('\0');
-  useEffect(() => {
+  const outerFoldKey = `${headerGroupBy}\0${outerSections.map(s => s.key).join('\0')}`;
+  const [seenOuterFold, setSeenOuterFold] = useState(outerFoldKey);
+  if (seenOuterFold !== outerFoldKey) {
+    setSeenOuterFold(outerFoldKey);
     if (headerGroupBy === 'none') {
       setOuterCollapsed({});
-      return;
+    } else {
+      const m: Record<string, boolean> = {};
+      for (const sec of outerSections) m[sec.key] = readChartCollapsed(outerCollapsePref(sec.key));
+      setOuterCollapsed(m);
     }
-    const m: Record<string, boolean> = {};
-    for (const key of outerKeysRef.current) {
-      m[key] = readChartCollapsed(outerCollapsePref(key));
-    }
-    setOuterCollapsed(m);
-  }, [outerSecKeys, headerGroupBy, outerCollapsePref]);
+  }
 
   const toggleOuterGroup = useCallback((secKey: string, opts?: GroupFoldOpts) => {
     setOuterCollapsed(prev => {
@@ -1126,7 +1130,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
             >
               <VlineIcon />
             </button>
-            <ChartGroupSelect placement="toolbar" value={headerGroupBy} onChange={setHeaderGroupBy} />
+            <ChartGroupSelect placement="toolbar" value={headerGroupBy} onChange={setHeaderGrouping} />
             <button
               type="button"
               className="tt-header-action tt-header-action-quiet"
@@ -1146,8 +1150,17 @@ export const Visualizer: React.FC<VisualizerProps> = ({
               on the glass panel, so the tab opens into a continuous sheet. */}
           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', background: 'var(--bg-tag)', minWidth: 0, minHeight: 0 }}>
             {/* One row: left gutter spacer, pan & zoom timeline over the plot
-                area (#308), clock and share link over the current-value band. */}
-            <div style={{ padding: `1rem ${chartsPad}px`, display: 'flex', alignItems: 'center', borderBottom: '1px solid var(--border-color)', flexShrink: 0 }}>
+                area (#308), clock and share link over the current-value band.
+                Same height as the telegram-list column header. */}
+            <div style={{
+              height: TABLE_BAR_H,
+              boxSizing: 'border-box',
+              padding: `0 ${chartsPad}px`,
+              display: 'flex',
+              alignItems: 'center',
+              borderBottom: '1px solid var(--border-color)',
+              flexShrink: 0,
+            }}>
               <div
                 style={{
                   // Date/time hugs the TimeBrush left edge (flex-end). Trailing

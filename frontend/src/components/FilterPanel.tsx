@@ -1344,9 +1344,11 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
   const [framedSectionId, setFramedSectionId] = useState<CollapsibleFilterSectionId | null>(
     () => resolveExclusiveOpenSection(initialUi.sections),
   );
-  useEffect(() => {
+  const [seenOpenSection, setSeenOpenSection] = useState(openSectionId);
+  if (seenOpenSection !== openSectionId) {
+    setSeenOpenSection(openSectionId);
     setFramedSectionId(openSectionId);
-  }, [openSectionId]);
+  }
   const categoryFrameProps = (id: CollapsibleFilterSectionId) => ({
     framed: framedSectionId === id,
     onFrameIntent: (nextOpen: boolean) => setFramedSectionId(nextOpen ? id : null),
@@ -1436,9 +1438,11 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
   const [framedFilterSetId, setFramedFilterSetId] = useState<string | null>(
     () => filterSets?.[0]?.id ?? null,
   );
-  useEffect(() => {
+  const [seenOpenFilterSet, setSeenOpenFilterSet] = useState(openFilterSetId);
+  if (seenOpenFilterSet !== openFilterSetId) {
+    setSeenOpenFilterSet(openFilterSetId);
     setFramedFilterSetId(openFilterSetId);
-  }, [openFilterSetId]);
+  }
   const setHeaderPress = useRef<string | null>(null);
   const setCommittedByPress = useRef(false);
   const prevFilterSetIdsRef = useRef<string[]>(filterSets?.map(s => s.id) ?? []);

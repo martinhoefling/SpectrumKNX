@@ -78,7 +78,6 @@ describe('filtersVisibleRows', () => {
 
 describe('dropOrphanStructuralContextRows', () => {
   it('removes structural context when no anchor row remains', () => {
-    const anchor = makeTelegram({ target_address: '1/2/1', raw_hex: '0xa' });
     const ctxA = makeTelegram({ target_address: '1/2/2', raw_hex: '0xctxA' });
     const ctxB = makeTelegram({ target_address: '1/2/3', raw_hex: '0xctxB' });
     const contextKeys = new Set([anchorKey(ctxA), anchorKey(ctxB)]);
