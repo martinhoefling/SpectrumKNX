@@ -54,6 +54,7 @@ export type LoaderTimeRange = {
 
 interface HistorySearchProps {
   visibleColumns: { [key: string]: boolean };
+  onToggleColumn?: (col: string) => void;
   loadLimit: number;
   filterOptions: FilterOptions;
   activeFilters: ActiveFilters;
@@ -76,7 +77,7 @@ interface HistorySearchProps {
 }
 
 export const HistorySearch: React.FC<HistorySearchProps> = ({
-  visibleColumns, loadLimit, filterOptions, activeFilters, onFiltersChange,
+  visibleColumns, onToggleColumn, loadLimit, filterOptions, activeFilters, onFiltersChange,
   filterSets: filterSetsProp, activeFilterSetId, onActiveFilterSetIdChange,
   onFilterSetsChange, onAddFilterSet, onRemoveFilterSet,
   onOpenSettings,
@@ -533,6 +534,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
                 telegrams={filteredSortedTelegrams}
                 readPhaseTelegrams={sortedTelegrams}
                 visibleColumns={visibleColumns}
+                onToggleColumn={onToggleColumn}
                 sortConfig={sortConfig}
                 onSort={handleSort}
                 activeFilters={activeFilters}

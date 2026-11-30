@@ -8,7 +8,7 @@ import { elementScroll, useVirtualizer, type Virtualizer } from '@tanstack/react
 import type { Telegram } from '../hooks/useWebSocket';
 import { useCollapse } from '../hooks/useCollapse';
 import { useThrottledValue } from '../hooks/useThrottledValue';
-import { ChevronUp, ChevronDown, Filter, LineChart, List, X, Clock, Minus, Plus, Search } from 'lucide-react';
+import { ChevronUp, ChevronDown, Filter, LineChart, List, X, Clock, Minus, Plus, Search, Settings } from 'lucide-react';
 import { CategoryPowerToggle, categoryPowerStyle } from './FilterPanel';
 import { ThemedDatetimePicker } from './ThemedDatetimePicker';
 import { RecentTextField } from './RecentTextField';
@@ -107,6 +107,8 @@ import {
 import { useGaReadResponseIndex } from './GaReadPhase';
 import { EventTypeLabel } from './EventTypeLabel';
 import { TelegramWhenJump } from './TelegramWhenJump';
+import { ColumnSettingsDialog } from './ColumnSettingsDialog';
+import { COLUMN_SETTINGS_DIALOG_W } from './columnSettings';
 
 export type { SortKey, SortLevel, SortConfig };
 
@@ -125,6 +127,8 @@ interface TelegramTableProps {
    */
   readPhaseTelegrams?: Telegram[];
   visibleColumns: { [key: string]: boolean };
+  /** Toggle one column from the column-header settings dialog. */
+  onToggleColumn?: (col: string) => void;
   sortConfig: SortConfig;
   /** `additive` (ctrl/cmd-click) adds/toggles a sort level instead of replacing the whole config (#311). */
   onSort: (key: SortKey, opts?: { additive?: boolean }) => void;
@@ -1444,7 +1448,7 @@ const RowCells = React.memo(function RowCells({
 
 
 const TelegramTableImpl: React.FC<TelegramTableProps> = ({
-  telegrams, readPhaseTelegrams, visibleColumns, sortConfig, onSort, activeFilters, filterIconFilters, onQuickFilter, onQuickVisualize, onQuickLastSeen, canSend, onGotoTelegram,
+  telegrams, readPhaseTelegrams, visibleColumns, onToggleColumn, sortConfig, onSort, activeFilters, filterIconFilters, onQuickFilter, onQuickVisualize, onQuickLastSeen, canSend, onGotoTelegram,
   latestTelegram, onAltSend, onCtrlSend, sendPanelAddresses,
   activeSendJobAddresses,
   gaJobStatuses,
@@ -1483,6 +1487,9 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   onFilterStatusSeamTopChange,
 }) => {
   const tableRootRef = useRef<HTMLDivElement>(null);
+  const columnSettingsBtnRef = useRef<HTMLButtonElement>(null);
+  const [columnSettingsOpen, setColumnSettingsOpen] = useState(false);
+  const [columnSettingsPos, setColumnSettingsPos] = useState({ left: 12, top: 72 });
   const parentRef = useRef<HTMLDivElement>(null);
   const overviewRef = useRef<HTMLCanvasElement>(null);
   const colHRef = useRef<HTMLDivElement>(null);
@@ -1675,6 +1682,8 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   const quickColumnEnabled = quickColumnEnabledProp ?? internalQuickColumnEnabled;
   const quickColumnEnabledRef = useRef(quickColumnEnabled);
   quickColumnEnabledRef.current = quickColumnEnabled;
+  // Focus power is computed later (header state). Clicks read the latest value.
+  const focusIsFilteringRef = useRef(false);
   const setQuickColumnEnabled = useCallback((val: QuickFilterColumnEnabled | ((prev: QuickFilterColumnEnabled) => QuickFilterColumnEnabled)) => {
     const prev = quickColumnEnabledRef.current;
     const next = typeof val === 'function' ? val(prev) : val;
@@ -1744,8 +1753,8 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     onDeltaContextChange?.(cappedBefore, cappedAfter);
     if (prevEmpty && !nextEmpty) {
       enableQuickColumnOnInput('delta');
-      // QF context Power may only arm while QF actually filters.
-      if (qfIsFiltering && !activeFilters.qfDeltaContextEnabled) {
+      // Arm while QF filters, or while Focus filters and the QF bar is the window.
+      if ((qfIsFiltering || focusIsFilteringRef.current) && !activeFilters.qfDeltaContextEnabled) {
         onDeltaContextEnabledChange?.(true);
       }
     } else if (!prevEmpty && nextEmpty) {
@@ -1840,13 +1849,16 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
       requestDisplayPinRef.current();
       return;
     }
-    // QF context-power: on only while a QF window is set and the QF would
-    // filter with its master on. Turning it on also enables a switched-off Quick Filter.
-    // While the open bar filters nothing, the same power only stores on/off.
+    // QF context-power: on while a QF window is set and either the QF would
+    // filter or Focus is filtering. Turning it on enables a switched-off
+    // Quick Filter only when a QF pattern is what makes context possible.
+    // While the open bar filters nothing and Focus does not either, the same
+    // power only stores on/off.
     if (id === 'delta') {
       const windowSet = columnHasQuickContent('delta');
       const shownOn = activeFilters.qfDeltaContextEnabled;
-      if (quickOpen && !qfIsFiltering) {
+      const focusArms = focusIsFilteringRef.current;
+      if (quickOpen && !qfIsFiltering && !focusArms) {
         onDeltaContextEnabledChange?.(!shownOn);
         requestDisplayPinRef.current();
         return;
@@ -1854,9 +1866,9 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
       if (shownOn) {
         onDeltaContextEnabledChange?.(false);
       } else {
-        if (!windowSet || !qfWouldFilter) return;
+        if (!windowSet || (!qfWouldFilter && !focusArms)) return;
         onDeltaContextEnabledChange?.(true);
-        if (!quickEnabled) {
+        if (!quickEnabled && qfWouldFilter && !focusArms) {
           enableQuickColumnsWithContent();
           setQuickEnabled(true);
         }
@@ -1975,6 +1987,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   const focusIsFiltering =
     (sourceFocusOn && sourceFilterCount > 0) ||
     (targetFocusOn && targetFilterCount > 0);
+  focusIsFilteringRef.current = focusIsFiltering;
   const colHeaderOwnsStatusRule = !qfOwnsStatusRule && focusIsFiltering;
 
   // Filter status seam: meet the orange/gray rule (QF bar, else Focus under
@@ -2192,21 +2205,23 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   // tests the new rows and re-tags the result, so the rows below are patched
   // instead of rebuilt. Anything else rescans the whole list.
   const [quickCache] = useState(createEdgeFilterCache);
-  // Context rows the parent pulled in stay visible under Focus filters.
-  const focusMatch = useMemo(() => {
+  // Address match only. Pause anchors use this; context and marks are not anchors.
+  const focusAnchor = useMemo(() => {
     const src = sourceFocusOn && focusSourceAddresses?.length ? new Set(focusSourceAddresses) : null;
     const tgt = targetFocusOn && focusTargetAddresses?.length ? new Set(focusTargetAddresses) : null;
     if (!src && !tgt) return null;
+    return (t: Telegram) => (!src || src.has(t.source_address)) && (!tgt || tgt.has(t.target_address));
+  }, [sourceFocusOn, targetFocusOn, focusSourceAddresses, focusTargetAddresses]);
+  // Context rows the parent pulled in stay visible under Focus filters.
+  const focusMatch = useMemo(() => {
+    if (!focusAnchor) return null;
     return (t: Telegram) => {
       const key = anchorKey(t);
       if (contextKeys?.size && contextKeys.has(key)) return true;
       if (markedSet.has(key) || mouseKeySet.has(key)) return true;
-      return (!src || src.has(t.source_address)) && (!tgt || tgt.has(t.target_address));
+      return focusAnchor(t);
     };
-  }, [
-    sourceFocusOn, targetFocusOn, focusSourceAddresses, focusTargetAddresses,
-    contextKeys, markedSet, mouseKeySet,
-  ]);
+  }, [focusAnchor, contextKeys, markedSet, mouseKeySet]);
   const listMatch = useMemo(() => {
     if (!quickMatch) return focusMatch;
     if (!focusMatch) return quickMatch;
@@ -2230,13 +2245,14 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   // inputs change; each paused arrival classifies just the new row.
   const qfOwnsDelta = qfIsFiltering;
   // An open Quick Filter never uses the side-panel window. Context is the
-  // Quick-Filter window while that filter is actually filtering, or nothing.
+  // Quick-Filter window while QF or Focus is filtering, or nothing.
   const deltaOpts = {
     quickFilterActive: qfOwnsDelta,
     quickFilterOpen: quickOpen,
     filtersEnabled,
     quickFilterOpenPowerOff: quickOpen && !quickEnabled,
     contextPowerHidesSp: true,
+    focusFilterActive: focusIsFiltering,
   };
   const { before: deltaBeforeMs, after: deltaAfterMs } = effectiveDeltaContext(activeFilters, deltaOpts);
   // QF context-power while QF filters, otherwise the side-panel window.
@@ -2251,16 +2267,21 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     pillFilters.dpts.length === 0
   );
   // Collapsed Quick Filter: the delta Power button stays and shows or hides
-  // the side-panel context. It needs a real side-panel filter and window.
-  const spContextPossible = filtersEnabled
-    && (activeFilters.deltaBeforeMs > 0 || activeFilters.deltaAfterMs > 0)
-    && hasActiveFilters(pillFilters);
+  // the side-panel context. It needs a window, and either a side-panel
+  // selection or a Focus filter.
+  const spWindowSet = activeFilters.deltaBeforeMs > 0 || activeFilters.deltaAfterMs > 0;
+  const spContextPossible = spWindowSet && (
+    (filtersEnabled && hasActiveFilters(pillFilters)) || focusIsFiltering
+  );
   const pauseVisEpoch = useMemo(() => ({
     noMainFilter, pillFilters, pillQuick, flaggedSet, contextForAll,
     deltaBeforeMs, deltaAfterMs, deltaOn: deltaFlagsOn,
+    focusSources: sourceFocusOn ? focusSourceAddresses : undefined,
+    focusTargets: targetFocusOn ? focusTargetAddresses : undefined,
   }), [
     noMainFilter, pillFilters, pillQuick, flaggedSet, contextForAll,
     deltaBeforeMs, deltaAfterMs, deltaFlagsOn,
+    sourceFocusOn, targetFocusOn, focusSourceAddresses, focusTargetAddresses,
   ]);
   const pauseVisRef = useRef(createPausedVisState());
   const windowOn = deltaBeforeMs > 0 || deltaAfterMs > 0;
@@ -2268,7 +2289,9 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   // context that comes from the Quick-Filter window.
   const spContextWindow = windowOn && !(qfIsFiltering && activeFilters.qfDeltaContextEnabled);
   const primaryMatch = (t: Telegram) =>
-    (noMainFilter || matchesTelegram(t, pillFilters)) && (!pillQuick || pillQuick(t));
+    (noMainFilter || matchesTelegram(t, pillFilters))
+    && (!pillQuick || pillQuick(t))
+    && (!focusAnchor || focusAnchor(t));
   const isPausedAnchor = (t: Telegram) =>
     windowOn && (flaggedSet.has(anchorKey(t)) || (contextForAll && primaryMatch(t)));
   const keepPaused = (t: Telegram, anchors: readonly number[]) => {
@@ -5635,6 +5658,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
         tableRootRef.current?.focus({ preventScroll: true });
       }}
       style={{
+        position: 'relative',
         flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', outline: 'none',
         userSelect: 'none',
       }}
@@ -5968,14 +5992,17 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
         headerActionsEl,
       )}
       <div
-        ref={colHRef}
         data-tt-col-header=""
         data-col-header-status={colHeaderOwnsStatusRule ? 'filtering' : undefined}
+        style={{ position: 'relative', minWidth: 0, flexShrink: 0 }}
+      >
+      <div
+        ref={colHRef}
         onWheel={e => {
           if (e.deltaX === 0 || !parentRef.current) return;
           parentRef.current.scrollLeft += e.deltaX;
         }}
-        style={{ overflowX: 'hidden', minWidth: 0, flexShrink: 0 }}
+        style={{ overflowX: 'hidden', minWidth: 0 }}
       >
       <div
         data-tt-h-wide=""
@@ -6229,10 +6256,11 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                 if (c.id === 'delta') {
                   const windowSet = columnHasQuickContent('delta');
                   const qfDeltaOn = activeFilters.qfDeltaContextEnabled;
-                  const canArm = windowSet && qfWouldFilter;
-                  // Open but not filtering: the power stays toggleable and dimmed,
-                  // and it does not change the context until a column filters.
-                  const contextPowerIdle = !qfIsFiltering;
+                  const focusArms = focusIsFiltering;
+                  const canArm = windowSet && (qfWouldFilter || focusArms);
+                  // Open but neither QF nor Focus filtering: the power stays
+                  // toggleable and dimmed, and it does not change the context.
+                  const contextPowerIdle = !qfIsFiltering && !focusArms;
                   const idleTitle = qfDeltaOn
                     ? 'Time-Delta context power is on, but inactive until a Quick Filter column is filtering'
                     : 'Time-Delta context power is off, and inactive until a Quick Filter column is filtering';
@@ -6249,9 +6277,9 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                             ? 'Disable Time-Delta-Context window (keeps values) · Ctrl clears values'
                             : !windowSet
                               ? 'Set a Quick-Filter before/after window first'
-                              : !qfWouldFilter
-                                ? 'Time-Delta-Context needs an active Quick Filter pattern'
-                                : quickEnabled
+                              : !qfWouldFilter && !focusArms
+                                ? 'Time-Delta-Context needs an active Quick Filter pattern or Focus filter'
+                                : quickEnabled || focusArms
                                   ? 'Enable Time-Delta-Context window · Ctrl clears values'
                                   : 'Enable Time-Delta-Context window (also enables Quick Filter) · Ctrl clears values'}
                         style={contextPowerIdle ? { opacity: 0.45 } : undefined}
@@ -6290,11 +6318,67 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
         </div>
       </div>
       </div>
+      {/* Gear on the label row (middle band), right edge. Larger than the gutter so it stays easy to hit. */}
+      <div
+        data-tt-col-header-settings=""
+        style={{
+          position: 'absolute',
+          top: 0,
+          right: 0,
+          bottom: 0,
+          width: 28,
+          display: 'flex',
+          flexDirection: 'column',
+          zIndex: 12,
+          pointerEvents: 'none',
+        }}
+      >
+        <div style={{ flex: 1 }} />
+        <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', pointerEvents: 'auto' }}>
+          <button
+            ref={columnSettingsBtnRef}
+            type="button"
+            className={`quick-filter-bar-toggle${columnSettingsOpen ? ' open' : ''}`}
+            aria-label="Column settings"
+            aria-pressed={columnSettingsOpen}
+            data-tt-column-settings=""
+            title="Column settings"
+            style={{ width: 28, height: 28, padding: 0, flexShrink: 0 }}
+            onClick={() => {
+              if (columnSettingsOpen) {
+                setColumnSettingsOpen(false);
+                return;
+              }
+              const root = tableRootRef.current;
+              const btn = columnSettingsBtnRef.current;
+              if (!root || !btn) {
+                setColumnSettingsOpen(true);
+                return;
+              }
+              const rr = root.getBoundingClientRect();
+              const br = btn.getBoundingClientRect();
+              if (rr.width < 1 || rr.height < 1) {
+                setColumnSettingsPos({ left: 12, top: 72 });
+              } else {
+                const left = Math.max(8, Math.min(br.right - rr.left - COLUMN_SETTINGS_DIALOG_W, rr.width - COLUMN_SETTINGS_DIALOG_W - 8));
+                const top = Math.max(8, Math.min(br.bottom - rr.top + 6, rr.height - 48));
+                setColumnSettingsPos({ left, top });
+              }
+              setColumnSettingsOpen(true);
+            }}
+          >
+            <Settings size={16} strokeWidth={2.25} />
+          </button>
+        </div>
+        <div style={{ flex: 1 }} />
+      </div>
+      </div>
 
       {/* Quick filter bar (#271, #309) — two rows per column.
           Cells stay editable even when a column or the bar is toggled off;
           only filtering is paused. The hide toggle stays full-strength.
-          Bottom rule: dark when disabled, gray when on but empty, orange when filtering. */}
+          Bottom rule: dark when disabled, gray when on but empty, orange when the
+          Quick Filter or the Focus filter is filtering. */}
       {quickFold.mounted && (
         <div {...quickFold.outer}><div {...quickFold.inner}>
         <div
@@ -6307,8 +6391,8 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
         >
         <div
           ref={qfBarRef}
-          className={`quick-filter-bar${!quickEnabled ? '' : pillQuick ? ' filtering' : ' idle'}`}
-          data-qf-bar-status={!quickEnabled ? 'inactive' : pillQuick ? 'filtering' : 'idle'}
+          className={`quick-filter-bar${!quickEnabled ? '' : (pillQuick || focusIsFiltering) ? ' filtering' : ' idle'}`}
+          data-qf-bar-status={!quickEnabled ? 'inactive' : (pillQuick || focusIsFiltering) ? 'filtering' : 'idle'}
           data-tt-h-wide=""
           style={{
             display: 'flex', background: 'var(--bg-panel)',
@@ -6364,7 +6448,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                       placeholder="before"
                       ariaLabel="Time-Delta-Context before (ms)"
                       title={qfDeltaCapTitle(activeFilters.deltaBeforeMs)}
-                      dim={!(activeFilters.qfDeltaContextEnabled && qfIsFiltering)}
+                      dim={!(activeFilters.qfDeltaContextEnabled && (qfIsFiltering || focusIsFiltering))}
                       onCommit={n => setDeltaContextCell(n, qfAfterMs)}
                     />
                     <QfDeltaMsField
@@ -6372,7 +6456,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                       placeholder="after"
                       ariaLabel="Time-Delta-Context after (ms)"
                       title={qfDeltaCapTitle(activeFilters.deltaAfterMs)}
-                      dim={!(activeFilters.qfDeltaContextEnabled && qfIsFiltering)}
+                      dim={!(activeFilters.qfDeltaContextEnabled && (qfIsFiltering || focusIsFiltering))}
                       onCommit={n => setDeltaContextCell(qfBeforeMs, n)}
                     />
                   </>
@@ -6915,6 +6999,16 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
       )}
       </div>
       </SendToGaHost>
+      {columnSettingsOpen && (
+        <ColumnSettingsDialog
+          visibleColumns={visibleColumns}
+          onToggle={col => onToggleColumn?.(col)}
+          pos={columnSettingsPos}
+          onPosChange={setColumnSettingsPos}
+          boundsEl={tableRootRef.current}
+          onClose={() => setColumnSettingsOpen(false)}
+        />
+      )}
     </div>
   );
 };

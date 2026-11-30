@@ -146,10 +146,10 @@ export const TimeBrush: React.FC<TimeBrushProps> = ({
   const chromeWash = `color-mix(in srgb, ${chromeColor} 6%, transparent)`;
   // Left-edge mode: always Pause — accent = fixed in time, grey = following now.
   const leftModeColor = leftFollow ? 'var(--text-dim)' : 'var(--accent-primary)';
-  // Right-edge FF (hidden while live). Manual = accent blue; auto-pause = success green.
+  // Right-edge FF (hidden while live). Manual = accent blue; auto-pause = signal green.
   // `showFf` overrides when passed; otherwise derived from live/follow state.
   const showRightFf = showFf !== undefined ? showFf : !following;
-  const rightFfColor = isManualPause ? 'var(--accent-primary)' : 'var(--success)';
+  const rightFfColor = isManualPause ? 'var(--accent-primary)' : 'var(--success-signal)';
   // Left-edge rewind: only while the left handle is off the buffer start.
   const showRewind = !disabled && shown[0] > minTime + 1;
 

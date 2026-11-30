@@ -26,6 +26,8 @@
   --gradient-2: rgba(168, 85, 247, 0.1);
   --error: #ef4444;
   --success: #22c55e;
+  /* Live marks (WS LED, Play, FF). Text keeps --success, darkened on light. */
+  --success-signal: #22c55e;
   --warning: #f59e0b;
   /* Amber as text: bright on dark, darkened on light where #fbbf24 is unreadable (#438) */
   --warning-text: #fbbf24;
@@ -106,6 +108,8 @@
     --tt-incoming: #0369a1;
     --tt-outgoing: #c2410c;
     --success: #13733a;
+    /* Same live green as dark mode. #13733a is for text and reads dull on the LED and icons. */
+    --success-signal: #22c55e;
     --error: #c81e1e;
     --native-scheme: light;
   }
@@ -136,6 +140,7 @@
   --tt-incoming: #38bdf8;
   --tt-outgoing: #fb923c;
   --success: #22c55e;
+  --success-signal: #22c55e;
   --native-scheme: dark;
 }
 
@@ -164,6 +169,7 @@
   --tt-incoming: #0369a1;
   --tt-outgoing: #c2410c;
   --success: #13733a;
+  --success-signal: #22c55e; /* live marks, not the darkened text green */
   --error: #c81e1e;
   --native-scheme: light;
 }

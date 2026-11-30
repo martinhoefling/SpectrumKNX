@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { DEFAULT_FILTERS, READ_OUTCOME_ANSWERED_MULTI, READ_OUTCOME_ANSWERED_ONE, READ_OUTCOME_UNANSWERED, addressesFromSpMatchingTelegrams, adjustFilterCounts, answeredReadSelectionState, appliedFilterSets, appliedFilterSetsForFacets, buildTelegramMatchContext, categoryMasterState, clampQfDeltaToMax, clearCategorySelections, countFacetFilterOptions, countFilterOptions, countFilteredBufferOptions, countSelections, createFilterSet, dptKey, addFilterSet, removeFilterSet, ensureSoleFilterSetActive, effectiveDeltaContext, enabledFilters, ensureEmptyCategoriesDisabled, filterSetsFromFilters, filtersForFacetCounts, findFilterSetByName, focusAddressesFromAppliedFilters, hasActiveCategoryPower, hasActiveFilters, hasAnyFilterSetEnabled, isCategoryEnabled, isFilterDisabled, masterEnabledFromFilterSetTransition, matchesAnyFilterSet, matchesDpt, matchesTelegram, needFilteredBufferCounts, pruneDisabled, readTypeSelectionState, resolveFilterCounts, setAllCategoriesEnabled, spCapsQfDelta, spFilterLeavesNothing, syncCategoryPowers, TELEGRAM_LIST_FILTER_SET_NAME, toggleAnsweredReadParent, toggleCategoryEnabled, toggleFilterDisabled, toggleNamedFilterSetValue, toggleReadOutcome, toggleReadTypeParent, typesForHistoryApi, unionAppliedFilterAddresses, withFilterSetEnabledFromCategories, withTimeDelta, type FilterSection } from './filters';
+import { DEFAULT_FILTERS, READ_OUTCOME_ANSWERED_MULTI, READ_OUTCOME_ANSWERED_ONE, READ_OUTCOME_UNANSWERED, addressesFromSpMatchingTelegrams, adjustFilterCounts, answeredReadSelectionState, appliedFilterSets, appliedFilterSetsForFacets, buildTelegramMatchContext, categoryMasterState, clampQfDeltaToMax, clearCategorySelections, countFacetFilterOptions, countFilterOptions, countFilteredBufferOptions, countSelections, createFilterSet, dptKey, addFilterSet, removeFilterSet, ensureSoleFilterSetActive, deltaFlagsActive, effectiveDeltaContext, enabledFilters, ensureEmptyCategoriesDisabled, filterSetsFromFilters, filtersForFacetCounts, findFilterSetByName, focusAddressesFromAppliedFilters, hasActiveCategoryPower, hasActiveFilters, hasAnyFilterSetEnabled, isCategoryEnabled, isFilterDisabled, masterEnabledFromFilterSetTransition, matchesAnyFilterSet, matchesDpt, matchesTelegram, needFilteredBufferCounts, pruneDisabled, readTypeSelectionState, resolveFilterCounts, setAllCategoriesEnabled, spCapsQfDelta, spFilterLeavesNothing, syncCategoryPowers, TELEGRAM_LIST_FILTER_SET_NAME, toggleAnsweredReadParent, toggleCategoryEnabled, toggleFilterDisabled, toggleNamedFilterSetValue, toggleReadOutcome, toggleReadTypeParent, typesForHistoryApi, unionAppliedFilterAddresses, withFilterSetEnabledFromCategories, withTimeDelta, type FilterSection } from './filters';
 
 describe('clearCategorySelections / syncCategoryPowers', () => {
   test('clears one category and forces empty Power off', () => {
@@ -370,6 +370,63 @@ describe('effectiveDeltaContext / clampQfDeltaToMax', () => {
       qfDeltaBeforeMs: 100,
       qfDeltaAfterMs: 50,
     });
+  });
+
+  test('open Quick Filter that filters nothing uses the QF window when Focus filters', () => {
+    const f = {
+      ...DEFAULT_FILTERS,
+      deltaBeforeMs: 10_000,
+      deltaAfterMs: 10_000,
+      deltaContextEnabled: true,
+      qfDeltaBeforeMs: 400,
+      qfDeltaAfterMs: 200,
+      qfDeltaContextEnabled: true,
+    };
+    const open = {
+      quickFilterOpen: true,
+      quickFilterActive: false,
+      focusFilterActive: true,
+      contextPowerHidesSp: true,
+    } as const;
+    expect(effectiveDeltaContext(f, open)).toEqual({ before: 400, after: 200 });
+    expect(effectiveDeltaContext(f, { ...open, quickFilterOpenPowerOff: true })).toEqual({
+      before: 400, after: 200,
+    });
+    expect(effectiveDeltaContext(
+      { ...f, qfDeltaContextEnabled: false },
+      open,
+    )).toEqual({ before: 0, after: 0 });
+    expect(deltaFlagsActive(f, open)).toBe(true);
+    expect(deltaFlagsActive({ ...f, qfDeltaContextEnabled: false }, open)).toBe(false);
+  });
+
+  test('closed Quick Filter uses the side-panel window when only Focus filters', () => {
+    const f = {
+      ...DEFAULT_FILTERS,
+      deltaBeforeMs: 500,
+      deltaAfterMs: 250,
+      deltaContextEnabled: true,
+      qfDeltaBeforeMs: 10_000,
+      qfDeltaAfterMs: 10_000,
+      qfDeltaContextEnabled: true,
+    };
+    const focus = {
+      quickFilterOpen: false,
+      quickFilterActive: false,
+      focusFilterActive: true,
+      filtersEnabled: false,
+      contextPowerHidesSp: true,
+    } as const;
+    expect(effectiveDeltaContext(f, focus)).toEqual({ before: 500, after: 250 });
+    expect(effectiveDeltaContext(
+      { ...f, qfDeltaContextEnabled: false },
+      focus,
+    )).toEqual({ before: 0, after: 0 });
+    expect(effectiveDeltaContext(
+      { ...f, deltaContextEnabled: false },
+      focus,
+    )).toEqual({ before: 0, after: 0 });
+    expect(spCapsQfDelta(f)).toBe(false);
   });
 
   test('open Quick Filter never uses the side-panel window', () => {

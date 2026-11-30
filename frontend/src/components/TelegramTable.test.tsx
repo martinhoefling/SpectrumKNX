@@ -2004,6 +2004,36 @@ test('open Quick Filter with context-power off hides side-panel context controls
   expect(screen.queryByLabelText(/Time-Delta-Context before:/)).toBeNull();
 });
 
+test('open Quick Filter that filters nothing still offers context around a Focus filter', () => {
+  const { container } = render(
+    <TelegramTable
+      telegrams={[makeTelegram({ source_address: '1.2.3', raw_hex: '0xfocus' })]}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={{
+        ...DEFAULT_FILTERS,
+        deltaContextEnabled: true,
+        deltaBeforeMs: 10_000,
+        deltaAfterMs: 10_000,
+        qfDeltaContextEnabled: true,
+        qfDeltaBeforeMs: 200,
+        qfDeltaAfterMs: 200,
+      }}
+      quickFilterOpen
+      quickFilterEnabled
+      quickPatterns={{}}
+      sourceFocusOn
+      focusSourceAddresses={['1.2.3']}
+      onQuickFilter={vi.fn()}
+      onQuickVisualize={vi.fn()}
+    />,
+  );
+  expect(container.querySelector('button[data-context-side]')).not.toBeNull();
+  const power = screen.getByRole('button', { name: /Disable Time-Delta-Context window/ });
+  expect(power.style.opacity).not.toBe('0.45');
+});
+
 test('context rows (#343): orphan context is hidden when Focus filters out every anchor', () => {
   const anchor = makeTelegram({
     timestamp: '2024-01-01T10:00:01.000Z',

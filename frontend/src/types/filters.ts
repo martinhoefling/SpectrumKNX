@@ -1078,7 +1078,8 @@ export interface DeltaContextOpts {
   filtersEnabled?: boolean;
   /**
    * Quick-Filter bar is open and its power is off. No context is shown,
-   * including the side-panel window. The side-panel checkbox is separate.
+   * including the side-panel window, unless the Focus filter is filtering.
+   * The side-panel checkbox is separate.
    */
   quickFilterOpenPowerOff?: boolean;
   /**
@@ -1087,22 +1088,37 @@ export interface DeltaContextOpts {
    * the side-panel power alone (history load).
    */
   contextPowerHidesSp?: boolean;
+  /**
+   * A Focus header power is on and has at least one address. Focus matches
+   * are anchors. An open Quick Filter still uses its own window; a closed
+   * one uses the side-panel window.
+   */
+  focusFilterActive?: boolean;
+}
+
+/**
+ * The Quick-Filter window is the context source: the Quick Filter is
+ * filtering, or its bar is open and the Focus filter is. An open bar never
+ * falls back to the side-panel window.
+ */
+function qfWindowOwnsContext(opts?: DeltaContextOpts): boolean {
+  return !!opts?.quickFilterActive || !!(opts?.quickFilterOpen && opts.focusFilterActive);
 }
 
 /**
  * A Time-Delta context exists only while something is actually filtering:
- * the side panel (master on and a selection) or the Quick Filter.
- * An open Quick Filter never uses the side-panel window. If it filters
- * nothing (global power off, or no column power on), there is no context.
+ * the side panel (master on and a selection), the Quick Filter, or the
+ * Focus filter. An open Quick Filter never uses the side-panel window.
+ * If it filters nothing and Focus does not either, there is no context.
  * `quickFilterActive` is `activeQuickFilter(...) !== null`.
  */
 export function deltaContextPossible(
   f: ActiveFilters,
   opts?: DeltaContextOpts,
 ): boolean {
-  if (opts?.quickFilterOpen && !opts.quickFilterActive) return false;
-  if (opts?.quickFilterOpenPowerOff) return false;
-  if (opts?.quickFilterActive) return true;
+  if (opts?.quickFilterOpen && !opts.quickFilterActive && !opts.focusFilterActive) return false;
+  if (opts?.quickFilterOpenPowerOff && !opts.focusFilterActive) return false;
+  if (opts?.quickFilterActive || opts?.focusFilterActive) return true;
   if (opts?.filtersEnabled === false) return false;
   return hasActiveFilters(enabledFilters(f));
 }
@@ -1110,19 +1126,20 @@ export function deltaContextPossible(
 /**
  * The before/after window actually in effect. No window while context is not
  * possible ({@link deltaContextPossible}).
- * - Quick Filter open and filtering, with context-power on → QF values
- *   (SP-capped only while the SP window is in play). An open Quick Filter
- *   never falls back to the side-panel window.
+ * - Quick Filter filtering, or its bar open while Focus filters, with
+ *   context-power on → QF values (SP-capped only while the SP window is in
+ *   play). An open Quick Filter never falls back to the side-panel window.
  * - Context-power off hides the side-panel window in the table
  *   ({@link DeltaContextOpts.contextPowerHidesSp}).
  * - Otherwise the side-panel window, and only while its context-power is on.
+ *   Focus filtering is enough; a side-panel selection is not required.
  */
 export function effectiveDeltaContext(
   f: ActiveFilters,
   opts?: DeltaContextOpts,
 ): { before: number; after: number } {
   if (!deltaContextPossible(f, opts)) return { before: 0, after: 0 };
-  if (opts?.quickFilterActive && f.qfDeltaContextEnabled) {
+  if (qfWindowOwnsContext(opts) && f.qfDeltaContextEnabled) {
     const clamped = clampQfDeltaToMax(f);
     return { before: clamped.qfDeltaBeforeMs, after: clamped.qfDeltaAfterMs };
   }
@@ -1144,7 +1161,7 @@ export function deltaFlagsActive(
   opts?: DeltaContextOpts,
 ): boolean {
   if (!deltaContextPossible(f, opts)) return false;
-  if (opts?.quickFilterActive && f.qfDeltaContextEnabled) return true;
+  if (qfWindowOwnsContext(opts) && f.qfDeltaContextEnabled) return true;
   if (opts?.quickFilterOpen) return false;
   if (opts?.contextPowerHidesSp && !f.qfDeltaContextEnabled) return false;
   return f.deltaContextEnabled;

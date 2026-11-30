@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
-import { BarChart2, Building2, Clock, Database, FolderInput, LayoutDashboard, Plus, Send, Settings, X } from 'lucide-react';
+import { BarChart2, Building2, Clock, LayoutDashboard, Plus, Send, Settings, X } from 'lucide-react';
 
 export type FixedWorkspaceTab = 'settings' | 'building' | 'statistics' | 'send' | 'history';
 
@@ -16,20 +16,6 @@ function selectionKey(sel: WorkspaceSelection): string {
 function monitorLabel(index: number): string {
   return index === 0 ? 'Monitor' : `Monitor ${index + 1}`;
 }
-
-/** Sections inside the workspace Settings tab (ex-NavDropdown entries). */
-export type SettingsSection = 'settings' | 'import' | 'database';
-
-// eslint-disable-next-line react-refresh/only-export-components -- shared settings-section list
-export const SETTINGS_SECTIONS: {
-  id: SettingsSection;
-  label: string;
-  icon: typeof Settings;
-}[] = [
-  { id: 'settings', label: 'Settings', icon: Settings },
-  { id: 'import', label: 'Import / Export', icon: FolderInput },
-  { id: 'database', label: 'Database Maintenance', icon: Database },
-];
 
 /** Extra monitor tabs are not supported yet. Flip to re-enable the add button. */
 const ADD_MONITOR_ENABLED: boolean = false;
@@ -592,7 +578,7 @@ export const WorkspaceControl = ({
         box-shadow: 0 0 5px color-mix(in srgb, currentColor 75%, transparent);
       }
       [data-workspace-control] .ws-tab-led[data-on="true"] {
-        color: var(--success);
+        color: var(--success-signal);
       }
       [data-workspace-control] .ws-tab-led[data-on="false"] {
         color: var(--error);

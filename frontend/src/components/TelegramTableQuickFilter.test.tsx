@@ -646,7 +646,8 @@ test('with QF off, an active Focus filter paints the orange status rule under th
   expect(container.querySelector('[data-tt-col-header]')).not.toHaveAttribute('data-col-header-status');
   expect(onSeam.mock.calls.at(-1)?.[0]).toBe(PANE_HEADER_H);
 
-  // QF open + power on owns the rule instead — column header stays structural.
+  // QF open + power on owns the rule. Focus power is off, so an empty Quick
+  // Filter stays gray and the column header stays structural.
   onSeam.mockClear();
   rerender(
     <TelegramTable
@@ -658,6 +659,7 @@ test('with QF off, an active Focus filter paints the orange status rule under th
       onQuickFilter={vi.fn()}
       onQuickVisualize={vi.fn()}
       focusSourceAddresses={['1.1.1']}
+      sourceFocusOn={false}
       quickFilterOpen
       quickFilterEnabled
       onFilterStatusSeamTopChange={onSeam}
@@ -665,4 +667,22 @@ test('with QF off, an active Focus filter paints the orange status rule under th
   );
   expect(container.querySelector('[data-tt-col-header]')).not.toHaveAttribute('data-col-header-status');
   expect(container.querySelector('[data-qf-bar-status]')).toHaveAttribute('data-qf-bar-status', 'idle');
+});
+
+test('an open Quick Filter with no pattern is orange while Focus is filtering', () => {
+  const { container } = renderTable({
+    telegrams: [
+      makeTelegram({ source_address: '1.1.1', raw_hex: '0x01' }),
+      makeTelegram({ source_address: '1.1.2', raw_hex: '0x02' }),
+    ],
+    focusSourceAddresses: ['1.1.1'],
+    sourceFocusOn: true,
+    quickFilterOpen: true,
+    quickFilterEnabled: true,
+    quickPatterns: {},
+  });
+  expect(container.querySelector('[data-tt-col-header]')).not.toHaveAttribute('data-col-header-status');
+  const qfBar = container.querySelector('[data-qf-bar-status]');
+  expect(qfBar).toHaveAttribute('data-qf-bar-status', 'filtering');
+  expect(qfBar).toHaveClass('filtering');
 });

@@ -318,3 +318,114 @@ test('an active target toggle lists only counterpart sources', () => {
   expect(screen.getByText('1/1/1')).toBeInTheDocument();
   expect(screen.queryByText('1/1/2')).not.toBeInTheDocument();
 });
+
+const FILTER_BUFFER = [
+  { source_address: '1.1.1', target_address: '1/1/1' },
+  { source_address: '1.1.2', target_address: '1/1/2' },
+];
+
+test('an armed source focus filter does not narrow the lists while its switch is off', () => {
+  const { rerender } = render(
+    <FocusPanel
+      {...base}
+      focusTab="pa"
+      focusFilterDevices={['1.1.1']}
+      sourceFocusOn={false}
+      telegrams={FILTER_BUFFER}
+    />,
+  );
+  expect(screen.getByText('1.1.1')).toBeInTheDocument();
+  expect(screen.getByText('1.1.2')).toBeInTheDocument();
+
+  rerender(
+    <FocusPanel
+      {...base}
+      focusFilterDevices={['1.1.1']}
+      sourceFocusOn={false}
+      telegrams={FILTER_BUFFER}
+    />,
+  );
+  expect(screen.getByText('1/1/1')).toBeInTheDocument();
+  expect(screen.getByText('1/1/2')).toBeInTheDocument();
+});
+
+test('an active source focus filter keeps that device and only its group addresses', () => {
+  const { rerender } = render(
+    <FocusPanel
+      {...base}
+      focusTab="pa"
+      focusFilterDevices={['1.1.1']}
+      sourceFocusOn
+      telegrams={FILTER_BUFFER}
+    />,
+  );
+  expect(screen.getByText('1.1.1')).toBeInTheDocument();
+  expect(screen.queryByText('1.1.2')).not.toBeInTheDocument();
+
+  rerender(
+    <FocusPanel
+      {...base}
+      focusFilterDevices={['1.1.1']}
+      sourceFocusOn
+      telegrams={FILTER_BUFFER}
+    />,
+  );
+  expect(screen.getByText('1/1/1')).toBeInTheDocument();
+  expect(screen.queryByText('1/1/2')).not.toBeInTheDocument();
+});
+
+test('both focus filters on list only addresses that share a telegram', () => {
+  const { rerender } = render(
+    <FocusPanel
+      {...base}
+      focusTab="pa"
+      focusFilterDevices={['1.1.1']}
+      focusFilterGas={['1/1/2']}
+      sourceFocusOn
+      targetFocusOn
+      telegrams={FILTER_BUFFER}
+    />,
+  );
+  expect(screen.queryByText('1.1.1')).not.toBeInTheDocument();
+  expect(screen.queryByText('1.1.2')).not.toBeInTheDocument();
+
+  rerender(
+    <FocusPanel
+      {...base}
+      focusFilterDevices={['1.1.1']}
+      focusFilterGas={['1/1/2']}
+      sourceFocusOn
+      targetFocusOn
+      telegrams={FILTER_BUFFER}
+    />,
+  );
+  expect(screen.queryByText('1/1/1')).not.toBeInTheDocument();
+  expect(screen.queryByText('1/1/2')).not.toBeInTheDocument();
+
+  rerender(
+    <FocusPanel
+      {...base}
+      focusTab="pa"
+      focusFilterDevices={['1.1.1']}
+      focusFilterGas={['1/1/1']}
+      sourceFocusOn
+      targetFocusOn
+      telegrams={FILTER_BUFFER}
+    />,
+  );
+  expect(screen.getByText('1.1.1')).toBeInTheDocument();
+  expect(screen.queryByText('1.1.2')).not.toBeInTheDocument();
+
+  rerender(
+    <FocusPanel
+      {...base}
+      focusFilterDevices={['1.1.1']}
+      focusFilterGas={['1/1/1']}
+      sourceFocusOn
+      targetFocusOn
+      telegrams={FILTER_BUFFER}
+    />,
+  );
+  expect(screen.getByText('1/1/1')).toBeInTheDocument();
+  expect(screen.queryByText('1/1/2')).not.toBeInTheDocument();
+});

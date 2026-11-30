@@ -48,6 +48,16 @@ export interface SelectVisibleOpts {
   flaggedAfterKeys: readonly string[];
   contextForAllMatches: boolean;
   markReasons: MarkReasonsMap;
+  /**
+   * Devices whose Focus filter is on. Absent or empty: source focus is not
+   * filtering. Callers pass this only while the header power is on.
+   */
+  focusSources?: readonly string[];
+  /**
+   * Group addresses whose Focus filter is on. Absent or empty: target focus
+   * is not filtering. Callers pass this only while the header power is on.
+   */
+  focusTargets?: readonly string[];
 }
 
 /**
@@ -67,6 +77,27 @@ function activeDeltaFilters(opts: SelectVisibleOpts): ActiveFilters | undefined 
   return opts.activeFilters ?? opts.filterSets[0];
 }
 
+function focusIsFiltering(opts: SelectVisibleOpts): boolean {
+  return (opts.focusSources?.length ?? 0) > 0 || (opts.focusTargets?.length ?? 0) > 0;
+}
+
+/** Address predicate, or null when neither Focus header is filtering. */
+function focusPredicate(opts: SelectVisibleOpts): ((t: Telegram) => boolean) | null {
+  const src = opts.focusSources?.length ? new Set(opts.focusSources) : null;
+  const tgt = opts.focusTargets?.length ? new Set(opts.focusTargets) : null;
+  if (!src && !tgt) return null;
+  return (t) => (!src || src.has(t.source_address)) && (!tgt || tgt.has(t.target_address));
+}
+
+/**
+ * Open Quick Filter owns the window while it filters, and also while Focus
+ * filters and the bar is open (never the side-panel window). Closed bar:
+ * the side-panel window, including when only Focus filters.
+ */
+function qfWindowOwns(qfFiltering: boolean, opts: SelectVisibleOpts): boolean {
+  return qfFiltering || (opts.quickFilterOpen && focusIsFiltering(opts));
+}
+
 function deltaContextOpts(opts: SelectVisibleOpts, qfFiltering: boolean): DeltaContextOpts {
   return {
     quickFilterActive: qfFiltering,
@@ -74,6 +105,7 @@ function deltaContextOpts(opts: SelectVisibleOpts, qfFiltering: boolean): DeltaC
     filtersEnabled: opts.filtersEnabled,
     quickFilterOpenPowerOff: opts.quickFilterOpen && !opts.quickFilterEnabled,
     contextPowerHidesSp: true,
+    focusFilterActive: focusIsFiltering(opts),
   };
 }
 
@@ -100,6 +132,7 @@ function activeQf(opts: SelectVisibleOpts, sorted?: readonly Telegram[]) {
 
 export function filtersVisibleRows(opts: SelectVisibleOpts): boolean {
   if (!noMainFilter(opts)) return true;
+  if (focusIsFiltering(opts)) return true;
   return activeQf(opts) !== null;
 }
 
@@ -118,7 +151,9 @@ export function sameStructuralVisibleOpts(a: SelectVisibleOpts, b: SelectVisible
     && a.quickColumnEnabled === b.quickColumnEnabled
     && a.flaggedBeforeKeys === b.flaggedBeforeKeys
     && a.flaggedAfterKeys === b.flaggedAfterKeys
-    && a.contextForAllMatches === b.contextForAllMatches;
+    && a.contextForAllMatches === b.contextForAllMatches
+    && a.focusSources === b.focusSources
+    && a.focusTargets === b.focusTargets;
 }
 
 /**
@@ -135,10 +170,11 @@ export function visibleSelectionMode(opts: SelectVisibleOpts): 'identity' | 'inc
   const quick = activeQf(opts);
   const qfFiltering = quickFilterOwnsDelta(quick !== null);
   const deltaOpts = deltaContextOpts(opts, qfFiltering);
-  const { before, after } = qfFiltering
+  const useQfWindow = qfWindowOwns(qfFiltering, opts);
+  const { before, after } = useQfWindow
     ? effectiveDeltaContext(activeDeltaFilters(opts) ?? DEFAULT_FILTERS, deltaOpts)
     : effectiveDeltaContextAcrossSets(deltaSourceFilters(opts), deltaOpts);
-  const flags = (qfFiltering
+  const flags = (useQfWindow
     ? deltaFlagsActive(activeDeltaFilters(opts) ?? DEFAULT_FILTERS, deltaOpts)
     : deltaFlagsActiveAcrossSets(deltaSourceFilters(opts), deltaOpts))
     && (opts.flaggedBeforeKeys.length > 0 || opts.flaggedAfterKeys.length > 0);
@@ -146,12 +182,12 @@ export function visibleSelectionMode(opts: SelectVisibleOpts): 'identity' | 'inc
   if (!noMainFilter(opts) && needsReadOutcomeContext(opts.filterSets)) return 'full';
   if (quickFilterNeedsReadOutcomes(opts.quickPatterns, opts.quickColumnEnabled)) return 'full';
   if (before > 0 || after > 0 || flags) return 'full';
-  if (noMainFilter(opts) && !quick) return 'identity';
+  if (noMainFilter(opts) && !quick && !focusIsFiltering(opts)) return 'identity';
   return 'incremental';
 }
 
-/** Primary match for an incremental prepend. Ignores delta windows and marks. */
-export function matchVisibleTelegram(opts: SelectVisibleOpts): (t: Telegram) => boolean {
+/** Side-panel and Quick Filter match. Ignores Focus, delta windows, and marks. */
+export function matchFilterTelegram(opts: SelectVisibleOpts): (t: Telegram) => boolean {
   const sets = opts.filterSets;
   const noFilter = noMainFilter(opts);
   const quick = activeQf(opts);
@@ -160,9 +196,22 @@ export function matchVisibleTelegram(opts: SelectVisibleOpts): (t: Telegram) => 
   return (t) => (noFilter || matchesAnyFilterSet(t, sets)) && (!quick || quick(t));
 }
 
+/** Primary match for an incremental prepend. Ignores delta windows and marks. */
+export function matchVisibleTelegram(opts: SelectVisibleOpts): (t: Telegram) => boolean {
+  const base = matchFilterTelegram(opts);
+  const focus = focusPredicate(opts);
+  if (!focus) return base;
+  return (t) => base(t) && focus(t);
+}
+
 export interface SelectVisibleResult {
   /** Matched (+ delta-expanded) rows before force-including marks/selection. */
   matchedItems: Telegram[];
+  /**
+   * Side-panel and Quick Filter matches before Focus and before delta
+   * expansion. The Focus pane counts these, including rows Focus hides.
+   */
+  filterMatches: Telegram[];
   /** Final visible rows, including force-included marks/selection. */
   items: Telegram[];
   contextKeys: Set<string>;
@@ -254,13 +303,15 @@ export function selectVisibleTelegrams(
   sorted: readonly Telegram[],
   opts: SelectVisibleOpts,
 ): SelectVisibleResult {
-  // No filter, no quick filter, no window: the sorted list is the matched list.
-  // Returning it avoids a boolean array over the whole buffer. Marks still go
-  // through force-include (usually a no-op when every row is already visible).
+  // No side-panel filter, no Quick Filter, no Focus filter, no window: the
+  // sorted list is the matched list. Returning it avoids a boolean array over
+  // the whole buffer. Marks still go through force-include (usually a no-op
+  // when every row is already visible).
   if (visibleSelectionMode(opts) === 'identity') {
     const matchedItems = sorted as Telegram[];
     return {
       matchedItems,
+      filterMatches: matchedItems,
       items: applyForceIncludedMarks(sorted, matchedItems, opts.markReasons),
       // Every row is a primary match; marks cannot invent non-match context.
       contextKeys: new Set(),
@@ -270,18 +321,29 @@ export function selectVisibleTelegrams(
   const sets = opts.filterSets;
   const noFilter = noMainFilter(opts);
   const quick = activeQf(opts, sorted);
+  const focus = focusPredicate(opts);
   const matchCtx = noFilter ? undefined : buildTelegramMatchContext(sorted, sets);
-  const matches = sorted.map(t =>
+  const baseMatches = sorted.map(t =>
     (noFilter || matchesAnyFilterSet(t, sets, matchCtx)) && (!quick || quick(t)),
   );
+  // Context expands around rows the list keeps. A side-panel or Quick Filter
+  // match that Focus drops is not an anchor.
+  const matches = focus
+    ? sorted.map((t, i) => baseMatches[i] && focus(t))
+    : baseMatches;
+  const filterMatches: Telegram[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    if (baseMatches[i]) filterMatches.push(sorted[i]);
+  }
 
   const qfFiltering = quickFilterOwnsDelta(quick !== null);
   const deltaOpts = deltaContextOpts(opts, qfFiltering);
   const active = activeDeltaFilters(opts);
-  const { before, after } = qfFiltering && active
-    ? effectiveDeltaContext(active, deltaOpts)
+  const useQfWindow = qfWindowOwns(qfFiltering, opts);
+  const { before, after } = useQfWindow
+    ? effectiveDeltaContext(active ?? DEFAULT_FILTERS, deltaOpts)
     : effectiveDeltaContextAcrossSets(deltaSourceFilters(opts), deltaOpts);
-  const flagsOn = qfFiltering
+  const flagsOn = useQfWindow
     ? deltaFlagsActive(active ?? DEFAULT_FILTERS, deltaOpts)
     : deltaFlagsActiveAcrossSets(deltaSourceFilters(opts), deltaOpts);
   const flags: ContextSideFlags = flagsOn
@@ -293,6 +355,7 @@ export function selectVisibleTelegrams(
   );
   return {
     matchedItems: expanded.items,
+    filterMatches,
     items: applyForceIncludedMarks(sorted, expanded.items, opts.markReasons),
     contextKeys: withForceIncludedContextKeys(
       expanded.items, expanded.contextKeys, opts.markReasons,

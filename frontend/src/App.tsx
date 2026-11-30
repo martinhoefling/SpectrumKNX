@@ -49,7 +49,6 @@ import {
 } from './utils/bufferPauseMode';
 import { rangeToMs } from './utils/historyLoad';
 import { HistorySearch } from './components/HistorySearch';
-import { ImportExportView } from './components/ImportExportView';
 import { Visualizer } from './components/Visualizer';
 import { FilterPanel, FilterMasterToggle, FILTER_ENABLE_CONTROL_PX, FILTER_SET_NAME_TEXT_INSET, type FilterPanelHandle } from './components/FilterPanel';
 import { FocusPanel } from './components/FocusPanel';
@@ -77,9 +76,7 @@ import type { BusPayload } from './utils/dptValues';
 import { DptCatalogProvider } from './components/DptCatalogContext';
 import {
   PRIMARY_MONITOR_ID,
-  SETTINGS_SECTIONS,
   WorkspaceControl,
-  type SettingsSection,
   type WorkspaceSelection,
 } from './components/WorkspaceControl';
 import { SendGaCtrlProvider } from './components/SendToGaPopover';
@@ -186,54 +183,6 @@ const ListPanelTabs = ({ active, onChange }: { active: MainPanel; onChange: (p: 
   </div>
 );
 
-const SettingsSectionNav = ({
-  section,
-  onSelect,
-}: {
-  section: SettingsSection;
-  onSelect: (section: SettingsSection) => void;
-}) => (
-  <div
-    role="tablist"
-    aria-label="Settings sections"
-    style={{
-      width: 220,
-      flexShrink: 0,
-      borderRight: '1px solid var(--border-color)',
-      padding: '0.75rem 0.5rem',
-      display: 'flex',
-      flexDirection: 'column',
-      gap: '0.25rem',
-      background: 'var(--bg-inset)',
-      overflowY: 'auto',
-    }}
-  >
-    {SETTINGS_SECTIONS.map(({ id, label, icon: Icon }) => {
-      const isActive = id === section;
-      return (
-        <button
-          key={id}
-          type="button"
-          role="tab"
-          aria-selected={isActive}
-          onClick={() => onSelect(id)}
-          style={{
-            display: 'flex', alignItems: 'center', gap: '0.75rem',
-            padding: '0.75rem 1rem', borderRadius: '6px', border: 'none',
-            background: isActive ? 'rgba(99,102,241,0.1)' : 'transparent',
-            color: isActive ? 'var(--accent-primary)' : 'var(--text-main)',
-            cursor: 'pointer', fontWeight: 500, width: '100%', textAlign: 'left',
-            fontSize: '0.9rem',
-          }}
-        >
-          <Icon size={18} />
-          {label}
-        </button>
-      );
-    })}
-  </div>
-);
-
 /** Stable empty mark-reason map for selectVisible when marks are not tracked here. */
 const EMPTY_MARK_REASONS: MarkReasonsMap = {};
 
@@ -323,20 +272,15 @@ function App() {
     initialView?.filtersEnabled ?? initialUiState.filtersEnabled,
   );
   const [activeTab, setActiveTab] = useState<'live' | 'history' | 'import'>(
-    initialView ? 'history' : initialWorkspace?.tab ?? 'live',
+    // Legacy tab=import / panel=database bookmarks open Settings (app + DB side by side).
+    initialView ? 'history' : initialWorkspace?.tab === 'import' ? 'live' : (initialWorkspace?.tab ?? 'live'),
   );
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>(() => {
-    if (initialWorkspace?.tab === 'import') return 'import';
-    if (initialWorkspace?.view === 'database') return 'database';
-    return 'settings';
-  });
   const [monitorTabs, setMonitorTabs] = useState<{ id: string }[]>([{ id: PRIMARY_MONITOR_ID }]);
   const monitorSeqRef = useRef(1);
   const [workspaceSel, setWorkspaceSel] = useState<WorkspaceSelection>(() => {
     if (initialUiState.sendPanelOpen) return { kind: 'fixed', id: 'send' };
     if (initialView || initialWorkspace?.tab === 'history') return { kind: 'fixed', id: 'history' };
-    if (initialWorkspace?.tab === 'import') return { kind: 'fixed', id: 'settings' };
-    if (initialWorkspace?.view === 'database') return { kind: 'fixed', id: 'settings' };
+    if (initialWorkspace?.tab === 'import' || initialWorkspace?.view === 'database') return { kind: 'fixed', id: 'settings' };
     if (initialWorkspace?.view === 'building') return { kind: 'fixed', id: 'building' };
     if (initialWorkspace?.view === 'statistics') return { kind: 'fixed', id: 'statistics' };
     return { kind: 'monitor', id: PRIMARY_MONITOR_ID };
@@ -395,14 +339,13 @@ function App() {
   const isMonitorOpen = workspaceSel.kind === 'monitor';
   const isStatisticsOpen = fixedTab === 'statistics';
   const isBuildingOpen = fixedTab === 'building';
-  const isSettingsOpen = fixedTab === 'settings' && settingsSection === 'settings';
+  const isSettingsOpen = fixedTab === 'settings';
   const [lastSeenAddresses, setLastSeenAddresses] = useState<string[]>(initialWorkspace?.lastSeenAddresses ?? []);
   const [lastSeenMode, setLastSeenMode] = useState<'ga' | 'pa'>(initialWorkspace?.lastSeenMode ?? 'ga');
   const [statusDevice, setStatusDevice] = useState<DeviceNode | null>(null);
   // The newest telegram is not App state: a telegram on the bus must not
   // render the application. Panels that follow the bus read it from the feed.
   const [telegramFeed] = useState(createTelegramFeed);
-  const isDatabaseOpen = fixedTab === 'settings' && settingsSection === 'database';
   const goMonitor = useCallback((id?: string) => {
     setWorkspaceSel({ kind: 'monitor', id: id ?? PRIMARY_MONITOR_ID });
   }, []);
@@ -425,10 +368,9 @@ function App() {
       return next;
     });
   }, []);
-  const openWorkspaceSettings = useCallback((section: SettingsSection = 'settings') => {
-    setSettingsSection(section);
+  const openWorkspaceSettings = useCallback(() => {
     setWorkspaceSel({ kind: 'fixed', id: 'settings' });
-    setActiveTab(section === 'import' ? 'import' : 'live');
+    setActiveTab('live');
   }, []);
   /** GAs currently present in the send panel (TT send-icon opaque/blue; panel visibility irrelevant). */
   const [sendPanelAddresses, setSendPanelAddresses] = useState<ReadonlySet<string>>(() => new Set());
@@ -851,15 +793,13 @@ function App() {
   // opened with, so it must not add a history entry.
   const syncedSearchRef = useRef(buildMonitorSearch(initialWorkspace ?? DEFAULT_WORKSPACE));
   const urlWriteModeRef = useRef<'push' | 'replace'>('replace');
-  const workspaceView: WorkspaceView = isDatabaseOpen
-    ? 'database'
-    : isBuildingOpen
-      ? 'building'
-      : isStatisticsOpen
-        ? 'statistics'
-        : activePanel === 'list'
-          ? 'none'
-          : activePanel;
+  const workspaceView: WorkspaceView = isBuildingOpen
+    ? 'building'
+    : isStatisticsOpen
+      ? 'statistics'
+      : activePanel === 'list'
+        ? 'none'
+        : activePanel;
   useEffect(() => {
     // A shared viz link owns the URL for this session; don't overwrite it or
     // persist its transient state as the workspace.
@@ -909,8 +849,7 @@ function App() {
       syncedSearchRef.current = buildMonitorSearch(ws);
       setActiveTab(ws.tab);
       if (ws.tab === 'history') setWorkspaceSel({ kind: 'fixed', id: 'history' });
-      else if (ws.tab === 'import') openWorkspaceSettings('import');
-      else if (ws.view === 'database') openWorkspaceSettings('database');
+      else if (ws.tab === 'import' || ws.view === 'database') openWorkspaceSettings();
       else if (ws.view === 'building') setWorkspaceSel({ kind: 'fixed', id: 'building' });
       else if (ws.view === 'statistics') setWorkspaceSel({ kind: 'fixed', id: 'statistics' });
       else {
@@ -1064,7 +1003,7 @@ function App() {
     : pauseMode === 'auto' ? 'Paused automatically'
     : 'Paused manually';
   const pauseColor =
-    pauseMode === 'playing' ? 'var(--success)'
+    pauseMode === 'playing' ? 'var(--success-signal)'
     : pauseMode === 'auto' ? 'var(--text-dim)'
     : 'var(--accent-primary)';
 
@@ -1225,7 +1164,7 @@ function App() {
     else setFocusFilterGas(prev => toggleAddressList(prev, address));
   }, []);
 
-  const openSettings = useCallback(() => openWorkspaceSettings('settings'), [openWorkspaceSettings]);
+  const openSettings = useCallback(() => openWorkspaceSettings(), [openWorkspaceSettings]);
 
   // Add a function's/device's/comm-object's group addresses to the visualization
   // selection (union, like handleFilterGAs) and open the visualizer (#307).
@@ -1477,9 +1416,12 @@ function App() {
     flaggedAfterKeys,
     contextForAllMatches,
     markReasons,
+    focusSources: sourceFocusOn && focusFilterDevices.length ? focusFilterDevices : undefined,
+    focusTargets: targetFocusOn && focusFilterGas.length ? focusFilterGas : undefined,
   }), [
     appliedSets, appliedFilters, filtersEnabled, quickFilterOpen, quickFilterEnabled, quickPatterns, quickColumnEnabled,
     flaggedBeforeKeys, flaggedAfterKeys, contextForAllMatches, markReasons,
+    sourceFocusOn, targetFocusOn, focusFilterDevices, focusFilterGas,
   ]);
 
   // List, Visualization and Last Seen share the header band (Filter, status
@@ -1501,13 +1443,9 @@ function App() {
   const filteredLiveTelegrams = liveView.items;
   // Keys of rows shown only as unfiltered context around a match/flag (#343).
   const contextTelegramKeys = liveView.contextKeys;
-  // Focus lists SP+QF matches only — not Δt-context or force-included marks.
-  const focusTelegrams = useMemo(() => {
-    const items = liveView.matchedItems;
-    const ctx = liveView.contextKeys;
-    if (ctx.size === 0) return items;
-    return items.filter(t => !ctx.has(anchorKey(t)));
-  }, [liveView.matchedItems, liveView.contextKeys]);
+  // Focus lists SP+QF matches only — not Δt-context, force-included marks, or
+  // the Focus address filter itself (so other addresses stay countable).
+  const focusTelegrams = liveView.filterMatches;
   // Filter pane: unfiltered buffer tallies (incl. pause backlog). Focus badges
   // count the SP+QF-matched `focusTelegrams` inside FocusPanel.
   // Throttle the buffer first so countFilterOptions does not run on every
@@ -1707,7 +1645,7 @@ function App() {
               return;
             }
             if (bufferFull) {
-              openWorkspaceSettings('settings');
+              openWorkspaceSettings();
               return;
             }
             setIsHistoryLoaderOpen(true);
@@ -1819,8 +1757,6 @@ function App() {
             if (!(sel.kind === 'fixed' && sel.id === 'send')) setCtrlSendRequest(null);
             if (sel.kind === 'fixed' && sel.id === 'history') {
               setActiveTab('history');
-            } else if (sel.kind === 'fixed' && sel.id === 'settings') {
-              setActiveTab(settingsSection === 'import' ? 'import' : 'live');
             } else {
               setActiveTab('live');
             }
@@ -1853,6 +1789,7 @@ function App() {
         {!isSendOpen && fixedTab === 'history' ? (
           <HistorySearch
             visibleColumns={visibleColumns}
+            onToggleColumn={toggleColumn}
             loadLimit={loadLimit}
             filterOptions={filterOptions}
             activeFilters={activeFilters}
@@ -1863,7 +1800,7 @@ function App() {
             onFilterSetsChange={handleFilterSetsChange}
             onAddFilterSet={handleAddFilterSet}
             onRemoveFilterSet={handleRemoveFilterSet}
-            onOpenSettings={() => openWorkspaceSettings('settings')}
+            onOpenSettings={openWorkspaceSettings}
             projectLoaded={projectStatus?.project_loaded}
             selectedVisualizationTargets={selectedVisualizationTargets}
             onVisualizationTargetsChange={setSelectedVisualizationTargets}
@@ -1871,23 +1808,21 @@ function App() {
             filtersEnabled={filtersEnabled}
             onFiltersEnabledChange={setFiltersEnabled}
           />
-        ) : !isSendOpen && fixedTab === 'settings' && settingsSection !== 'settings' ? (
-          <div style={{ flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' }}>
-            <SettingsSectionNav section={settingsSection} onSelect={openWorkspaceSettings} />
-            <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-              {settingsSection === 'import' ? (
-                <ImportExportView />
-              ) : (
-                <DatabaseOverlay onClose={() => openWorkspaceSettings('settings')} />
-              )}
-            </div>
-          </div>
         ) : !isSendOpen && isSettingsOpen ? (
-          <div style={{ flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' }}>
-            <SettingsSectionNav section={settingsSection} onSelect={openWorkspaceSettings} />
-            <div style={{ flex: 1, overflowY: 'auto', padding: '2rem' }}>
-            <div className="glass-card" style={{ padding: '1.5rem', maxWidth: 600, margin: '0 auto' }}>
-               <h2 style={{ marginBottom: '1.5rem', fontSize: '1.1rem' }}>Application Settings</h2>
+          <div style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: '1.5rem' }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: '1.5rem',
+                width: '100%',
+                minWidth: 640,
+                boxSizing: 'border-box',
+              }}
+            >
+            <div style={{ flex: '1 1 0', minWidth: 280, display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+            <div className="glass-card" style={{ padding: '1.5rem', boxSizing: 'border-box' }}>
+               <h2 style={{ marginBottom: '1.5rem', fontSize: '1.1rem' }}>App Settings</h2>
 
               <h3 style={{ fontSize: '0.75rem', color: 'var(--text-dim)', textTransform: 'uppercase', marginBottom: '0.75rem', letterSpacing: '0.05em' }}>
                 Appearance
@@ -1917,20 +1852,6 @@ function App() {
                   >
                     <Icon size={14} />
                     {label}
-                  </button>
-                ))}
-              </div>
-
-               <h3 style={{ fontSize: '0.75rem', color: 'var(--text-dim)', textTransform: 'uppercase', marginBottom: '0.75rem', letterSpacing: '0.05em' }}>
-                Table Columns
-              </h3>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: '2rem' }}>
-                {Object.keys(visibleColumns).map(col => (
-                  <button key={col} className="setting-item" onClick={() => toggleColumn(col)} style={{ padding: '0.5rem', background: 'var(--bg-subtle)', borderRadius: 6 }}>
-                    <div className={`checkbox ${visibleColumns[col] ? 'checked' : ''}`} style={{ width: 14, height: 14, border: '1px solid var(--border-color)', borderRadius: 3, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                      {visibleColumns[col] && <div style={{ width: 8, height: 8, background: 'white', borderRadius: 2 }} />}
-                    </div>
-                    <span style={{ fontSize: '0.85rem' }}>{col === 'dpt' ? 'DPT' : col.replace(/([A-Z])/g, ' $1').replace(/^./, s => s.toUpperCase())}</span>
                   </button>
                 ))}
               </div>
@@ -2003,115 +1924,6 @@ function App() {
                 </>
               )}
 
-              {/* Server Configuration — always visible */}
-              <div style={{ marginTop: '2rem', paddingTop: '1.5rem', borderTop: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                <h3 style={{ fontSize: '0.75rem', color: 'var(--text-dim)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                  Server Configuration
-                </h3>
-                {serverConfig ? (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', fontSize: '0.8rem' }}>
-                    {/* Connection Status — in companion mode Home Assistant owns the
-                        bus; what matters is whether our live feed from HA works (#184) */}
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{ color: 'var(--text-dim)' }}>
-                        {serverConfig.mode === 'companion' ? 'Home Assistant Feed:' : 'KNX Connection:'}
-                      </span>
-                      {/* KNX_CONNECTION_TYPE=NONE: no bus on purpose, not a fault. */}
-                      {serverConfig.status?.bus === 'disabled' ? (
-                        <span style={{ color: 'var(--text-dim)', fontWeight: 600 }}>○ Disabled</span>
-                      ) : (
-                        <span style={{
-                          color: serverConfig.status?.connected ? 'var(--success)' : 'var(--error)',
-                          fontWeight: 600
-                        }}>
-                          {serverConfig.status?.connected ? '● Connected' : '● Disconnected'}
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Connection Settings */}
-                    {Object.entries(serverConfig.connection || {}).map(([key, value]) => (
-                      value != null && (
-                        <div key={key} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <span style={{ color: 'var(--text-dim)' }}>{getLabel('connection', key)}:</span>
-                          <span style={{ fontFamily: '"JetBrains Mono", monospace', color: 'var(--text-main)', background: 'var(--bg-tag)', padding: '0.15rem 0.4rem', borderRadius: 4, fontSize: '0.75rem' }}>
-                            {String(value)}
-                          </span>
-                        </div>
-                      )
-                    ))}
-
-                    {/* Files */}
-                    <div style={{ marginTop: '0.5rem', paddingTop: '0.5rem', borderTop: '1px solid var(--border-subtle)' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <span style={{ color: 'var(--text-dim)' }}>Project file:</span>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                          {serverConfig.files?.project_file && (
-                            <span style={{ fontFamily: '"JetBrains Mono", monospace', color: 'var(--text-main)', background: 'var(--bg-tag)', padding: '0.15rem 0.4rem', borderRadius: 4, fontSize: '0.75rem' }}>
-                              {/* The name the user uploaded, not the fixed path we store it under (#425). */}
-                              {serverConfig.files.project_display_name || getFileName(serverConfig.files.project_file)}
-                            </span>
-                          )}
-                          <span style={{ color: serverConfig.files?.project_loaded ? 'var(--success)' : 'var(--text-dim)', fontSize: '0.75rem' }}>
-                            {serverConfig.files?.project_loaded ? '● Loaded' : '○ Not loaded'}
-                          </span>
-                        </div>
-                      </div>
-                      {/* Import time and what ETS recorded inside the project (#425). */}
-                      {[
-                        ['Imported:', formatSettingsDate(serverConfig.files?.project_imported_at)],
-                        ['ETS project:', serverConfig.files?.project_ets_name],
-                        ['ETS modified:', formatSettingsDate(serverConfig.files?.project_ets_last_modified)],
-                        ['Created by:', serverConfig.files?.project_created_by],
-                      ].map(([label, value]) => value ? (
-                        <div key={label} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.25rem' }}>
-                          <span style={{ color: 'var(--text-dim)' }}>{label}</span>
-                          <span style={{ fontFamily: '"JetBrains Mono", monospace', color: 'var(--text-main)', background: 'var(--bg-tag)', padding: '0.15rem 0.4rem', borderRadius: 4, fontSize: '0.75rem' }}>
-                            {value}
-                          </span>
-                        </div>
-                      ) : null)}
-                      {serverConfig.files?.knxkeys_found !== undefined && (
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.25rem' }}>
-                          <span style={{ color: 'var(--text-dim)' }}>KNX keys file:</span>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                            {serverConfig.files?.knxkeys_file && (
-                              <span style={{ fontFamily: '"JetBrains Mono", monospace', color: 'var(--text-main)', background: 'var(--bg-tag)', padding: '0.15rem 0.4rem', borderRadius: 4, fontSize: '0.75rem' }}>
-                                {getFileName(serverConfig.files.knxkeys_file)}
-                              </span>
-                            )}
-                            <span style={{ color: serverConfig.files?.knxkeys_found ? 'var(--success)' : 'var(--text-dim)', fontSize: '0.75rem' }}>
-                              {serverConfig.files?.knxkeys_found ? '● Found' : '○ Not found'}
-                            </span>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Authentication (#451) */}
-                    {authStatus && <AuthSettings status={authStatus} onChanged={reloadAuth} />}
-
-                    {/* Security */}
-                    {Object.entries(serverConfig.security || {}).some(([, v]) => v != null) && (
-                      <div style={{ marginTop: '0.5rem', paddingTop: '0.5rem', borderTop: '1px solid var(--border-subtle)' }}>
-                        {Object.entries(serverConfig.security || {}).map(([key, value]) => (
-                          value != null && (
-                            <div key={key} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.25rem' }}>
-                              <span style={{ color: 'var(--text-dim)' }}>{getLabel('security', key)}:</span>
-                              <span style={{ fontFamily: '"JetBrains Mono", monospace', color: 'var(--text-main)', background: 'var(--bg-tag)', padding: '0.15rem 0.4rem', borderRadius: 4, fontSize: '0.75rem' }}>
-                                {String(value)}
-                              </span>
-                            </div>
-                          )
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <span style={{ color: 'var(--text-dim)', fontSize: '0.8rem' }}>Loading...</span>
-                )}
-              </div>
-
               <div style={{ marginTop: '1.5rem', paddingTop: '1.5rem', borderTop: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
                 <h3 style={{ fontSize: '0.75rem', color: 'var(--text-dim)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                   System Information
@@ -2153,7 +1965,117 @@ function App() {
                 )}
               </div>
             </div>
-          </div>
+
+            <div className="glass-card" style={{ padding: '1.5rem', boxSizing: 'border-box' }}>
+              <h2 style={{ marginBottom: '1.5rem', fontSize: '1.1rem' }}>Server Configuration</h2>
+              {serverConfig ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', fontSize: '0.8rem' }}>
+                  {/* Connection Status — in companion mode Home Assistant owns the
+                      bus; what matters is whether our live feed from HA works (#184) */}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ color: 'var(--text-dim)' }}>
+                      {serverConfig.mode === 'companion' ? 'Home Assistant Feed:' : 'KNX Connection:'}
+                    </span>
+                    {/* KNX_CONNECTION_TYPE=NONE: no bus on purpose, not a fault. */}
+                    {serverConfig.status?.bus === 'disabled' ? (
+                      <span style={{ color: 'var(--text-dim)', fontWeight: 600 }}>○ Disabled</span>
+                    ) : (
+                      <span style={{
+                        color: serverConfig.status?.connected ? 'var(--success)' : 'var(--error)',
+                        fontWeight: 600
+                      }}>
+                        {serverConfig.status?.connected ? '● Connected' : '● Disconnected'}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Connection Settings */}
+                  {Object.entries(serverConfig.connection || {}).map(([key, value]) => (
+                    value != null && (
+                      <div key={key} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span style={{ color: 'var(--text-dim)' }}>{getLabel('connection', key)}:</span>
+                        <span style={{ fontFamily: '"JetBrains Mono", monospace', color: 'var(--text-main)', background: 'var(--bg-tag)', padding: '0.15rem 0.4rem', borderRadius: 4, fontSize: '0.75rem' }}>
+                          {String(value)}
+                        </span>
+                      </div>
+                    )
+                  ))}
+
+                  {/* Files */}
+                  <div style={{ marginTop: '0.5rem', paddingTop: '0.5rem', borderTop: '1px solid var(--border-subtle)' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span style={{ color: 'var(--text-dim)' }}>Project file:</span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                        {serverConfig.files?.project_file && (
+                          <span style={{ fontFamily: '"JetBrains Mono", monospace', color: 'var(--text-main)', background: 'var(--bg-tag)', padding: '0.15rem 0.4rem', borderRadius: 4, fontSize: '0.75rem' }}>
+                            {/* The name the user uploaded, not the fixed path we store it under (#425). */}
+                            {serverConfig.files.project_display_name || getFileName(serverConfig.files.project_file)}
+                          </span>
+                        )}
+                        <span style={{ color: serverConfig.files?.project_loaded ? 'var(--success)' : 'var(--text-dim)', fontSize: '0.75rem' }}>
+                          {serverConfig.files?.project_loaded ? '● Loaded' : '○ Not loaded'}
+                        </span>
+                      </div>
+                    </div>
+                    {/* Import time and what ETS recorded inside the project (#425). */}
+                    {[
+                      ['Imported:', formatSettingsDate(serverConfig.files?.project_imported_at)],
+                      ['ETS project:', serverConfig.files?.project_ets_name],
+                      ['ETS modified:', formatSettingsDate(serverConfig.files?.project_ets_last_modified)],
+                      ['Created by:', serverConfig.files?.project_created_by],
+                    ].map(([label, value]) => value ? (
+                      <div key={label} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.25rem' }}>
+                        <span style={{ color: 'var(--text-dim)' }}>{label}</span>
+                        <span style={{ fontFamily: '"JetBrains Mono", monospace', color: 'var(--text-main)', background: 'var(--bg-tag)', padding: '0.15rem 0.4rem', borderRadius: 4, fontSize: '0.75rem' }}>
+                          {value}
+                        </span>
+                      </div>
+                    ) : null)}
+                    {serverConfig.files?.knxkeys_found !== undefined && (
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.25rem' }}>
+                        <span style={{ color: 'var(--text-dim)' }}>KNX keys file:</span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                          {serverConfig.files?.knxkeys_file && (
+                            <span style={{ fontFamily: '"JetBrains Mono", monospace', color: 'var(--text-main)', background: 'var(--bg-tag)', padding: '0.15rem 0.4rem', borderRadius: 4, fontSize: '0.75rem' }}>
+                              {getFileName(serverConfig.files.knxkeys_file)}
+                            </span>
+                          )}
+                          <span style={{ color: serverConfig.files?.knxkeys_found ? 'var(--success)' : 'var(--text-dim)', fontSize: '0.75rem' }}>
+                            {serverConfig.files?.knxkeys_found ? '● Found' : '○ Not found'}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Authentication (#451) */}
+                  {authStatus && <AuthSettings status={authStatus} onChanged={reloadAuth} />}
+
+                  {/* Security */}
+                  {Object.entries(serverConfig.security || {}).some(([, v]) => v != null) && (
+                    <div style={{ marginTop: '0.5rem', paddingTop: '0.5rem', borderTop: '1px solid var(--border-subtle)' }}>
+                      {Object.entries(serverConfig.security || {}).map(([key, value]) => (
+                        value != null && (
+                          <div key={key} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.25rem' }}>
+                            <span style={{ color: 'var(--text-dim)' }}>{getLabel('security', key)}:</span>
+                            <span style={{ fontFamily: '"JetBrains Mono", monospace', color: 'var(--text-main)', background: 'var(--bg-tag)', padding: '0.15rem 0.4rem', borderRadius: 4, fontSize: '0.75rem' }}>
+                              {String(value)}
+                            </span>
+                          </div>
+                        )
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <span style={{ color: 'var(--text-dim)', fontSize: '0.8rem' }}>Loading...</span>
+              )}
+            </div>
+            </div>
+            <div className="glass-card" style={{ flex: '1 1 0', minWidth: 320, padding: '1.5rem', boxSizing: 'border-box' }}>
+              <DatabaseOverlay />
+            </div>
+            </div>
           </div>
         ) : !isSendOpen && isBuildingOpen && statusDevice ? (
           <LatestTelegram>{latestTelegram => (
@@ -2566,6 +2488,7 @@ function App() {
                     pausedTelegrams={pausedTelegrams}
                     filtersEnabled={filtersEnabled}
                     visibleColumns={visibleColumns}
+                    onToggleColumn={toggleColumn}
                     sortConfig={sortConfig}
                     onSort={handleSort}
                     activeFilters={activeFilters}
@@ -2669,6 +2592,8 @@ function App() {
                   onFocusFilterGasChange={setFocusFilterGas}
                   focusFilterDevices={focusFilterDevices}
                   onFocusFilterDevicesChange={setFocusFilterDevices}
+                  sourceFocusOn={sourceFocusOn}
+                  targetFocusOn={targetFocusOn}
                   focusGaSearch={focusGaSearch}
                   onFocusGaSearchChange={setFocusGaSearch}
                   focusDeviceSearch={focusDeviceSearch}

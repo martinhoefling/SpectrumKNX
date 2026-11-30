@@ -320,7 +320,7 @@ test('FF is blue in manual pause and green in auto-pause', () => {
     />,
   );
   ff = screen.getByRole('button', { name: /Jump to now/i });
-  expect(ff.style.color).toBe('var(--success)');
+  expect(ff.style.color).toBe('var(--success-signal)');
 });
 
 test('rewind sits left of the pause button and animates to the start', () => {

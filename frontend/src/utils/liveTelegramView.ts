@@ -5,6 +5,7 @@ import { edgeMembers, readListEdge, tagListEdge, type ListEdge } from './listEdg
 import {
   applyForceIncludedMarks,
   hasExpandedContextKeys,
+  matchFilterTelegram,
   matchVisibleTelegram,
   sameStructuralVisibleOpts,
   selectVisibleTelegrams,
@@ -21,6 +22,8 @@ export interface LiveTelegramView {
   sorted: Telegram[];
   /** Matched (+ delta) rows before force-including marks/selection. */
   matchedItems: Telegram[];
+  /** Side-panel and Quick Filter matches, before Focus and before delta context. */
+  filterMatches: Telegram[];
   items: Telegram[];
   contextKeys: Set<string>;
   counts: FilterCounts;
@@ -116,7 +119,10 @@ export function deriveLiveTelegramView(
       const visible = selectVisibleTelegrams(sorted, opts);
       return {
         source, sorted,
-        matchedItems: visible.matchedItems, items: visible.items, contextKeys: visible.contextKeys,
+        matchedItems: visible.matchedItems,
+        filterMatches: visible.filterMatches,
+        items: visible.items,
+        contextKeys: visible.contextKeys,
         counts, countsLive, opts, sortConfig, direction,
       };
     }
@@ -125,6 +131,7 @@ export function deriveLiveTelegramView(
         source,
         sorted,
         matchedItems: sorted,
+        filterMatches: sorted,
         items: applyForceIncludedMarks(sorted, sorted, opts.markReasons),
         contextKeys: new Set(),
         counts,
@@ -135,11 +142,13 @@ export function deriveLiveTelegramView(
       };
     }
     const filtered = filterByEdge(sorted, prev.matchedItems, displayEdge, matchVisibleTelegram(opts));
-    if (filtered) {
+    const steppedFilters = filterByEdge(sorted, prev.filterMatches, displayEdge, matchFilterTelegram(opts));
+    if (filtered && steppedFilters) {
       return {
         source,
         sorted,
         matchedItems: filtered,
+        filterMatches: steppedFilters,
         items: applyForceIncludedMarks(sorted, filtered, opts.markReasons),
         contextKeys: withForceIncludedContextKeys(filtered, EMPTY_CONTEXT_KEYS, opts.markReasons),
         counts,
@@ -152,7 +161,10 @@ export function deriveLiveTelegramView(
     const visible = selectVisibleTelegrams(sorted, opts);
     return {
       source, sorted,
-      matchedItems: visible.matchedItems, items: visible.items, contextKeys: visible.contextKeys,
+      matchedItems: visible.matchedItems,
+      filterMatches: visible.filterMatches,
+      items: visible.items,
+      contextKeys: visible.contextKeys,
       counts, countsLive, opts, sortConfig, direction,
     };
   }
@@ -166,6 +178,7 @@ export function deriveLiveTelegramView(
     source,
     sorted,
     matchedItems: visible.matchedItems,
+    filterMatches: visible.filterMatches,
     items: visible.items,
     contextKeys: visible.contextKeys,
     counts,

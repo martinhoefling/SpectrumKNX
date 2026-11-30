@@ -11,6 +11,13 @@ import { panePropsEqual } from '../utils/paneMemo';
 import { clearTargetColors, useTargetColors } from '../utils/targetColors';
 import { FocusList } from './FocusList';
 
+/** Own-side list, limited to the armed filter when that switch is on. */
+function clipToArmed(addresses: readonly string[], armed: readonly string[] | undefined): string[] {
+  if (!armed) return addresses as string[];
+  const allowed = new Set(armed);
+  return addresses.filter(address => allowed.has(address));
+}
+
 export interface FocusPanelProps {
   /** The pane is open. While it is closed, new counts/telegrams alone do not render it. */
   active?: boolean;
@@ -70,6 +77,12 @@ export interface FocusPanelProps {
   onFocusFilterGasChange?: (addresses: string[]) => void;
   focusFilterDevices?: string[];
   onFocusFilterDevicesChange?: (addresses: string[]) => void;
+  /**
+   * Column-header Focus-filter power. Armed filter toggles narrow these lists
+   * only while the matching switch is on — the same rule as the telegram list.
+   */
+  sourceFocusOn?: boolean;
+  targetFocusOn?: boolean;
   onNavigateFocus?: () => void;
   onNavigateList?: () => void;
   onNavigateVisualizer?: () => void;
@@ -124,6 +137,8 @@ export const FocusPanel = memo(function FocusPanel({
   onFocusFilterGasChange,
   focusFilterDevices,
   onFocusFilterDevicesChange,
+  sourceFocusOn = false,
+  targetFocusOn = false,
   onNavigateFocus,
   onNavigateList,
   onNavigateVisualizer,
@@ -131,23 +146,44 @@ export const FocusPanel = memo(function FocusPanel({
 }: FocusPanelProps) {
   const targetColors = useTargetColors();
   const isGa = focusTab === 'ga';
+  // Armed filter toggles count only while that column's switch is on.
+  const armedSources = sourceFocusOn && focusFilterDevices?.length ? focusFilterDevices : undefined;
+  const armedTargets = targetFocusOn && focusFilterGas?.length ? focusFilterGas : undefined;
   const activeSources = useMemo(
-    () => unionActiveAddresses(focusDevices, visualizedDevices, focusFilterDevices, lastSeenDevices),
-    [focusDevices, visualizedDevices, focusFilterDevices, lastSeenDevices],
+    () => unionActiveAddresses(focusDevices, visualizedDevices, armedSources, lastSeenDevices),
+    [focusDevices, visualizedDevices, armedSources, lastSeenDevices],
   );
   const activeTargets = useMemo(
-    () => unionActiveAddresses(focusGas, visualizedGas, focusFilterGas, lastSeenGas),
-    [focusGas, visualizedGas, focusFilterGas, lastSeenGas],
+    () => unionActiveAddresses(focusGas, visualizedGas, armedTargets, lastSeenGas),
+    [focusGas, visualizedGas, armedTargets, lastSeenGas],
   );
+  // Both switches on: association sees only telegrams that satisfy both filters.
+  const assocTelegrams = useMemo(() => {
+    if (telegrams == null || !armedSources || !armedTargets) return telegrams;
+    const src = new Set(armedSources);
+    const tgt = new Set(armedTargets);
+    return telegrams.filter(t =>
+      !!t.source_address && src.has(t.source_address)
+      && !!t.target_address && tgt.has(t.target_address),
+    );
+  }, [telegrams, armedSources, armedTargets]);
   const listed = useMemo(() => {
-    if (telegrams == null) {
+    if (assocTelegrams == null) {
       return {
         sources: sources.flatMap(entry => entry.address ? [entry.address] : []),
         targets: targets.flatMap(entry => entry.address ? [entry.address] : []),
       };
     }
-    return resolveFocusBufferAssociation({ telegrams, activeSources, activeTargets });
-  }, [telegrams, activeSources, activeTargets, sources, targets]);
+    const associated = resolveFocusBufferAssociation({
+      telegrams: assocTelegrams,
+      activeSources,
+      activeTargets,
+    });
+    return {
+      sources: clipToArmed(associated.sources, armedSources),
+      targets: clipToArmed(associated.targets, armedTargets),
+    };
+  }, [assocTelegrams, activeSources, activeTargets, sources, targets, armedSources, armedTargets]);
   const targetEntries = useMemo(
     () => mergeFocusEntries(targets, listed.targets),
     [targets, listed.targets],
