@@ -24,11 +24,12 @@ import { TelegramTable, type SortConfig, type SortKey, type ListGotoRequest } fr
 import { anchorKey } from './utils/anchorKey';
 import { findPreviousVisibleVisualizationTelegrams } from './utils/visualizationNavigation';
 import { resolvePlottedTargets } from './utils/plottedTargets';
-import { assignExclusiveGotoColor, type MarkColorIndexMap } from './utils/markColors';
+import { applyGotoMark, type MarkColorIndexMap } from './utils/markColors';
 import { readSortConfigPref, writeSortConfigPref, toggleSortLevel } from './utils/sortConfig';
 import { deriveLiveTelegramView, type LiveTelegramView } from './utils/liveTelegramView';
 import { filtersVisibleRows } from './utils/selectVisibleTelegrams';
-import type { MarkReasonsMap } from './utils/markReasons';
+import { markReasonsForList } from './utils/markReasons';
+import { focusPowerAfterCount } from './utils/focusPower';
 import { Play, Pause, Download, Trash2, LineChart, ChevronLeft, ChevronRight, AlertTriangle, Sun, Moon, Monitor, Sparkles, Clock, List, Search } from 'lucide-react';
 import { getPref, setPref } from './utils/prefs';
 import { getLabel, getFileName } from './utils/labels';
@@ -52,7 +53,7 @@ import { HistorySearch } from './components/HistorySearch';
 import { Visualizer } from './components/Visualizer';
 import { FilterPanel, FilterMasterToggle, FILTER_ENABLE_CONTROL_PX, FILTER_SET_NAME_TEXT_INSET, type FilterPanelHandle } from './components/FilterPanel';
 import { FocusPanel } from './components/FocusPanel';
-import { ResizablePane, PANE_HEADER_H } from './components/ResizablePane';
+import { ResizablePane, PANE_HEADER_H, filterPaneSeamColor } from './components/ResizablePane';
 import { HeaderActionsSlotContext } from './components/HeaderActionsSlot';
 import { TABLE_ICON_RAIL_WIDTH } from './components/TelegramTable';
 import { ProjectUploadWizard } from './components/ProjectUploadWizard';
@@ -87,7 +88,7 @@ import { LoginScreen } from './components/LoginScreen';
 import { AuthSettings } from './components/AuthSettings';
 import { useAuthStatus, loginRequired } from './hooks/useAuthStatus';
 import { useUpdateCheck } from './hooks/useUpdateCheck';
-import { saveDeltaContextPref, withStoredDeltaContext } from './utils/deltaContextPref';
+import { withDeltaContextEnabled, withDeltaContextWindow, withStoredDeltaContext } from './utils/deltaContextPref';
 import {
   DEFAULT_FILTERS,
   enabledFilters,
@@ -184,8 +185,6 @@ const ListPanelTabs = ({ active, onChange }: { active: MainPanel; onChange: (p: 
 );
 
 /** Stable empty mark-reason map for selectVisible when marks are not tracked here. */
-const EMPTY_MARK_REASONS: MarkReasonsMap = {};
-
 /**
  * Settings-screen timestamp: locale date + time. ETS records its own
  * last-modified string, which is not always parseable — show it verbatim
@@ -293,7 +292,7 @@ function App() {
   const [focusDevices, setFocusDevices] = useState<string[]>(initialUiState.focusDevices);
   // Focus-panel filter toggles + column-header Focus-filter power (lifted so
   // Visu↔list remounts keep on / armed). First address turns power on; last
-  // turns it off — same rules TelegramTable applies when uncontrolled.
+  // turns it off. The table applies the same rule only when these props are absent.
   const [focusFilterGas, setFocusFilterGas] = useState<string[]>(initialUiState.focusFilterGas);
   const [focusFilterDevices, setFocusFilterDevices] = useState<string[]>(initialUiState.focusFilterDevices);
   const [sourceFocusOn, setSourceFocusOn] = useState(initialUiState.sourceFocusOn);
@@ -305,18 +304,20 @@ function App() {
     const n = focusFilterDevices.length;
     const prev = sourceFocusFilterCountRef.current;
     sourceFocusFilterCountRef.current = n;
+    const power = focusPowerAfterCount(prev, n);
+    if (power == null) return;
     /* eslint-disable react-hooks/set-state-in-effect -- the list length crossing zero toggles the column */
-    if (n === 0) setSourceFocusOn(false);
-    else if (prev === 0) setSourceFocusOn(true);
+    setSourceFocusOn(power);
     /* eslint-enable react-hooks/set-state-in-effect */
   }, [focusFilterDevices.length]);
   useEffect(() => {
     const n = focusFilterGas.length;
     const prev = targetFocusFilterCountRef.current;
     targetFocusFilterCountRef.current = n;
+    const power = focusPowerAfterCount(prev, n);
+    if (power == null) return;
     /* eslint-disable react-hooks/set-state-in-effect -- the list length crossing zero toggles the column */
-    if (n === 0) setTargetFocusOn(false);
-    else if (prev === 0) setTargetFocusOn(true);
+    setTargetFocusOn(power);
     /* eslint-enable react-hooks/set-state-in-effect */
   }, [focusFilterGas.length]);
   const [focusGaSearch, setFocusGaSearch] = useState(initialUiState.focusGaSearch);
@@ -1180,6 +1181,16 @@ function App() {
     setActivePanel('visualizer');
   }, [goMonitor]);
 
+  // Rail-mark an unmarked row and paint the goto colour. An existing mark keeps
+  // its colour. The table calls this for a time jump; a telegram jump calls it
+  // before the list request, so the table does not write the mark again.
+  const markGoto = useCallback((key: string) => {
+    const painted = applyGotoMark(markedTelegramKeys, markColorIndices, key);
+    if (!painted) return;
+    setMarkedTelegramKeys(painted.keys);
+    setMarkColorIndices(painted.colors);
+  }, [markedTelegramKeys, markColorIndices]);
+
   // Last value / chart click / Last Seen / …: open the telegram list and center
   // that telegram. An unmarked row is rail-marked and painted with the goto
   // colour so a filtered row is force-included before the table scrolls to it.
@@ -1190,14 +1201,12 @@ function App() {
     // Drop a restored anchor so mounting the list does not pin a different row
     // after this jump. The table captures a new anchor once it has centered.
     applyListAnchorKey(null);
-    const alreadyMarked = markedTelegramKeys.includes(key);
-    setMarkedTelegramKeys(prev => (prev.includes(key) ? prev : [...prev, key]));
-    if (!alreadyMarked) setMarkColorIndices(prev => assignExclusiveGotoColor(prev, key));
+    markGoto(key);
     goMonitor();
     setActivePanel('list');
     listGotoSeq.current += 1;
     setListGoto({ id: listGotoSeq.current, telegram });
-  }, [handleListFollowChange, applyListAnchorKey, markedTelegramKeys, goMonitor]);
+  }, [handleListFollowChange, applyListAnchorKey, markGoto, goMonitor]);
 
   // Click a time/dot on a visualization chart: same goto as every other jump
   // (#308). Each visible series contributes its last telegram at or before the
@@ -1377,39 +1386,23 @@ function App() {
   // Quick-Filter edits its own window; the sidepanel window caps it only while in play.
   // Edits are remembered for the next window (#530).
   const handleDeltaContextChange = useCallback((qfDeltaBeforeMs: number, qfDeltaAfterMs: number) => {
-    handleFiltersChange(prev => {
-      const next = clampQfDeltaToMax({ ...prev, qfDeltaBeforeMs, qfDeltaAfterMs });
-      saveDeltaContextPref(next);
-      return next;
-    });
+    handleFiltersChange(prev => withDeltaContextWindow(prev, qfDeltaBeforeMs, qfDeltaAfterMs));
   }, [handleFiltersChange]);
 
   // Toggles the QF applied window on/off without losing the entered values (#318).
   // Independent of the sidepanel Time-Delta category Power.
   const handleDeltaContextEnabledChange = useCallback((qfDeltaContextEnabled: boolean) => {
-    handleFiltersChange(prev => {
-      const next = { ...prev, qfDeltaContextEnabled };
-      saveDeltaContextPref(next);
-      return next;
-    });
+    handleFiltersChange(prev => withDeltaContextEnabled(prev, qfDeltaContextEnabled));
   }, [handleFiltersChange]);
 
   // ── In-memory filtering (live view) ────────────────────────────────────────
   // Rail marks and mouse selection stay in the list (`forceIncludeKeys` via
   // markReasons), even when main/quick filters would otherwise hide them.
   // Selection is an implicit mark for visibility; it does not write rail marks.
-  const markReasons = useMemo<MarkReasonsMap>(() => {
-    if (markedTelegramKeys.length === 0 && mouseSelectedTelegramKeys.length === 0) {
-      return EMPTY_MARK_REASONS;
-    }
-    const map: MarkReasonsMap = {};
-    for (const key of markedTelegramKeys) map[key] = ['manual'];
-    for (const key of mouseSelectedTelegramKeys) {
-      const cur = map[key];
-      map[key] = cur ? (cur.includes('mouse') ? cur : [...cur, 'mouse']) : ['mouse'];
-    }
-    return map;
-  }, [markedTelegramKeys, mouseSelectedTelegramKeys]);
+  const markReasons = useMemo(
+    () => markReasonsForList(markedTelegramKeys, mouseSelectedTelegramKeys),
+    [markedTelegramKeys, mouseSelectedTelegramKeys],
+  );
   const visibleOpts = useMemo(() => ({
     filterSets: appliedSets,
     activeFilters: appliedFilters,
@@ -1483,11 +1476,7 @@ function App() {
   // sets), gray while master is on but idle, subtle when master is off.
   // Raw leaf counts can be non-zero with category/set Power off — those must
   // not turn the seam orange. Top is measured from TelegramTable.
-  const filterPaneSeamColor = !filtersEnabled
-    ? 'var(--border-subtle)'
-    : appliedSets.length > 0
-      ? 'var(--warning)'
-      : 'var(--text-dim)';
+  const seamColor = filterPaneSeamColor(filtersEnabled, appliedSets.length > 0);
   const [listFilterSeamTop, setListFilterSeamTop] = useState(PANE_HEADER_H);
   const filterPaneSeamTop = activePanel === 'list' ? listFilterSeamTop : PANE_HEADER_H;
   const selectMainPanel = useCallback((p: MainPanel) => {
@@ -2272,7 +2261,7 @@ function App() {
                 open={showFilterPane}
                 prefKey="filter-pane-width"
                 seamTop={filterPaneSeamTop}
-                seamColor={filterPaneSeamColor}
+                seamColor={seamColor}
               >
                   <FilterPanel
                     ref={filterPanelRef}
@@ -2335,7 +2324,7 @@ function App() {
                           top: filterPaneSeamTop,
                           bottom: 0,
                           width: 1,
-                          background: filterPaneSeamColor,
+                          background: seamColor,
                           transition: 'top 0.15s, background-color 0.15s',
                           pointerEvents: 'none',
                           zIndex: 1,
@@ -2464,7 +2453,7 @@ function App() {
                           top: filterPaneSeamTop,
                           bottom: 0,
                           width: 1,
-                          background: filterPaneSeamColor,
+                          background: seamColor,
                           transition: 'top 0.15s, background-color 0.15s',
                           pointerEvents: 'none',
                           zIndex: 1,
@@ -2574,6 +2563,7 @@ function App() {
                     infoBarOpen={infoBarOpen}
                     onInfoBarOpenChange={setInfoBarOpen}
                     gotoRequest={listGoto}
+                    onGotoMark={markGoto}
                     onFilterStatusSeamTopChange={setListFilterSeamTop}
                   />
                     </div>

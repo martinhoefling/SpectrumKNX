@@ -1,5 +1,5 @@
 import { getPref, setPref } from './prefs';
-import type { ActiveFilters } from '../types/filters';
+import { clampQfDeltaToMax, type ActiveFilters } from '../types/filters';
 
 /**
  * The last Time-Delta-Context window the user entered in the telegram list's
@@ -41,6 +41,27 @@ export function loadDeltaContextPref(): DeltaContext | null {
 export function saveDeltaContextPref(f: DeltaContext): void {
   const { qfDeltaBeforeMs, qfDeltaAfterMs, qfDeltaContextEnabled } = f;
   setPref(PREF, JSON.stringify({ qfDeltaBeforeMs, qfDeltaAfterMs, qfDeltaContextEnabled }));
+}
+
+/** Clamp the Quick-Filter window, remember it, and return the next filters. */
+export function withDeltaContextWindow(
+  filters: ActiveFilters,
+  qfDeltaBeforeMs: number,
+  qfDeltaAfterMs: number,
+): ActiveFilters {
+  const next = clampQfDeltaToMax({ ...filters, qfDeltaBeforeMs, qfDeltaAfterMs });
+  saveDeltaContextPref(next);
+  return next;
+}
+
+/** Remember the Quick-Filter window toggle and return the next filters. */
+export function withDeltaContextEnabled(
+  filters: ActiveFilters,
+  qfDeltaContextEnabled: boolean,
+): ActiveFilters {
+  const next = { ...filters, qfDeltaContextEnabled };
+  saveDeltaContextPref(next);
+  return next;
 }
 
 /** `filters` with the stored window applied, or unchanged when none is stored. */

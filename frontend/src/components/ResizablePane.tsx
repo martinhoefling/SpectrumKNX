@@ -13,6 +13,12 @@ const HANDLE_WIDTH = 6;
 /** Shared with Filter/Focus/telegram-list headers so the seam starts under that row. */
 export const PANE_HEADER_H = 35;
 
+/** Master off is subtle, applied sets are orange, an idle master is gray. */
+export function filterPaneSeamColor(enabled: boolean, filtering: boolean): string {
+  if (!enabled) return 'var(--border-subtle)';
+  return filtering ? 'var(--warning)' : 'var(--text-dim)';
+}
+
 /**
  * QI / QF / column-header bars and the FilterPanel search-options row.
  * Locked to the Quick-Info bar's natural height so those rows stay aligned.

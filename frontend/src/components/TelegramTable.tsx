@@ -21,11 +21,8 @@ import { DATE_TIME_FACETS, type DateTimeFacet } from '../utils/timeFormat';
 import { GotoTimeControl } from './GotoTimeControl';
 import { indexAgainstTimeSort } from '../utils/gotoTime';
 import { telegramTimeMs } from '../utils/telegramTime';
-import {
-  isEditableKeyboardTarget,
-  isPlainEscape,
-  isSelectAllChord,
-} from '../utils/listSelectionKeys';
+import { bindListSelectionKeys, nextListSelection, selectionTargets } from '../utils/listSelectionKeys';
+import { focusPowerAfterCount } from '../utils/focusPower';
 import { DurationField } from './DurationField';
 import { DateTimeFacetPair } from './DateTimeFacetPair';
 import { BusValueFacetPair, DEFAULT_VALUE_FACETS } from './BusValueFacetPair';
@@ -34,7 +31,7 @@ import { enrichTelegramValueDisplay } from '../utils/telegramValueDisplay';
 import { dptDescriptionLabel } from '../utils/dpt';
 import {
   CONTEXT_MARK_COLOR,
-  assignExclusiveGotoColor,
+  applyGotoMark,
   cycleMarkColorIndex,
   getLastPaletteColorIndex,
   isValidMarkColorIndex,
@@ -315,6 +312,12 @@ interface TelegramTableProps {
    * so repeating the same telegram jumps again. The row is marked only when
    * that exact telegram is still in the filtered list. */
   gotoRequest?: ListGotoRequest | null;
+  /**
+   * Parent-owned jump mark. A time jump calls this instead of writing marks
+   * here. A telegram `gotoRequest` is already marked by the parent, so the
+   * table only scrolls.
+   */
+  onGotoMark?: (key: string) => void;
 
   quickColumnEnabled?: QuickFilterColumnEnabled;
   onQuickColumnEnabledChange?: (v: QuickFilterColumnEnabled) => void;
@@ -1480,6 +1483,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   contextKeys,
   displayKey,
   gotoRequest,
+  onGotoMark,
   quickColumnEnabled: quickColumnEnabledProp, onQuickColumnEnabledChange,
   headerLeading,
   headerCenter,
@@ -1947,9 +1951,9 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   const quickFold = useCollapse(quickOpen);
 
   // SOURCE / TARGET header Focus-filter toggles. Set, they keep only the
-  // addresses whose filter toggle is on in that Focus tab. The first such
-  // toggle turns the header on; the last one turns it off. Controlled when
-  // App lifts the power (Visu↔list); uncontrolled otherwise.
+  // addresses whose filter toggle is on in that Focus tab. App owns the
+  // first-address / last-address power when it passes the switch. Otherwise
+  // this list applies that same rule.
   const sourceFilterCount = focusSourceAddresses?.length ?? 0;
   const targetFilterCount = focusTargetAddresses?.length ?? 0;
   const [internalSourceFocusOn, setInternalSourceFocusOn] = useState(sourceFilterCount > 0);
@@ -1969,17 +1973,21 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   const sourceFilterCountRef = useRef(sourceFilterCount);
   const targetFilterCountRef = useRef(targetFilterCount);
   useEffect(() => {
+    if (sourceFocusOnProp !== undefined) return;
     const prev = sourceFilterCountRef.current;
     sourceFilterCountRef.current = sourceFilterCount;
-    if (sourceFilterCount === 0) setSourceFocusOn(false);
-    else if (prev === 0) setSourceFocusOn(true);
-  }, [sourceFilterCount, setSourceFocusOn]);
+    const power = focusPowerAfterCount(prev, sourceFilterCount);
+    if (power == null) return;
+    setSourceFocusOn(power);
+  }, [sourceFilterCount, setSourceFocusOn, sourceFocusOnProp]);
   useEffect(() => {
+    if (targetFocusOnProp !== undefined) return;
     const prev = targetFilterCountRef.current;
     targetFilterCountRef.current = targetFilterCount;
-    if (targetFilterCount === 0) setTargetFocusOn(false);
-    else if (prev === 0) setTargetFocusOn(true);
-  }, [targetFilterCount, setTargetFocusOn]);
+    const power = focusPowerAfterCount(prev, targetFilterCount);
+    if (power == null) return;
+    setTargetFocusOn(power);
+  }, [targetFilterCount, setTargetFocusOn, targetFocusOnProp]);
   // QF open + power on owns the orange/gray rule. When QF is off (closed or
   // power off) but a Focus filter is actively filtering, the column header
   // carries that rule instead — and becomes the SP status-seam upper bound.
@@ -2113,8 +2121,8 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   const pillCount = pillKeySet.size;
   /** If `key` is selected, act on the whole selection; otherwise just `key`. */
   const targetsForSelectionAction = useCallback((key: string) => (
-    mouseKeySet.has(key) ? mouseKeysList : [key]
-  ), [mouseKeySet, mouseKeysList]);
+    selectionTargets(mouseKeysList, key)
+  ), [mouseKeysList]);
   // Row the prev/next-mark jumps continue from (#442); null after a user scroll.
   const markCursorRef = useRef<string | null>(null);
   // Scroll anchor (#435): last selected row while it stays in the selection.
@@ -4664,62 +4672,40 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
 
   // Capture-phase: preventDefault before the browser paints a page-wide HTML
   // selection for Ctrl+A. React onKeyDown is too late for that default.
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const root = tableRootRef.current;
-      if (!root) return;
-      const ae = document.activeElement;
-      if (!ae || !root.contains(ae)) return;
-      if (isEditableKeyboardTarget(ae)) return;
-
-      if (isPlainEscape(e)) {
-        window.getSelection()?.removeAllRanges();
-        if (mouseKeysListRef.current.length === 0 && lastSelectedForKeysRef.current == null) return;
-        e.preventDefault();
+  useEffect(() => bindListSelectionKeys(
+    () => tableRootRef.current,
+    () => ({
+      selectionEmpty: () => mouseKeysListRef.current.length === 0 && lastSelectedForKeysRef.current == null,
+      clear: () => {
         setMouseKeysList([]);
         setLastSelected(null);
-        return;
-      }
-      if (!isSelectAllChord(e)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      window.getSelection()?.removeAllRanges();
-      const keys = telegramRowsRef.current.map(r => anchorKey(r));
-      setMouseKeysList(keys);
-      if (keys.length === 0) {
-        setLastSelected(null);
-        return;
-      }
-      const prev = lastSelectedForKeysRef.current;
-      setLastSelected(prev && keys.includes(prev) ? prev : keys[keys.length - 1]!);
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [setMouseKeysList, setLastSelected]);
+      },
+      selectAll: () => {
+        const keys = telegramRowsRef.current.map(r => anchorKey(r));
+        setMouseKeysList(keys);
+        if (keys.length === 0) {
+          setLastSelected(null);
+          return;
+        }
+        const prev = lastSelectedForKeysRef.current;
+        setLastSelected(prev && keys.includes(prev) ? prev : keys[keys.length - 1]!);
+      },
+    }),
+  ), [setMouseKeysList, setLastSelected]);
 
   const applyRowSelection = (
     key: string,
     index: number,
     { additive, range }: { additive: boolean; range: boolean },
   ) => {
-    let nextKeys: string[];
-    if (range) {
-      // Range over the current visible order, from the last-selected row to here.
-      const anchorIdx = lastSelected ? telegramRows.findIndex(r => anchorKey(r) === lastSelected) : -1;
-      let rangeKeys: string[];
-      if (anchorIdx === -1) {
-        rangeKeys = [key];
-      } else {
-        const lo = Math.min(anchorIdx, index);
-        const hi = Math.max(anchorIdx, index);
-        rangeKeys = telegramRows.slice(lo, hi + 1).map(r => anchorKey(r));
-      }
-      nextKeys = additive ? [...new Set([...mouseKeysList, ...rangeKeys])] : rangeKeys;
-    } else if (additive) {
-      nextKeys = mouseKeySet.has(key) ? mouseKeysList.filter(k => k !== key) : [...mouseKeysList, key];
-    } else {
-      nextKeys = [key];
-    }
+    const nextKeys = nextListSelection(
+      telegramRows.map(r => anchorKey(r)),
+      mouseKeysList,
+      lastSelected,
+      key,
+      index,
+      { additive, range },
+    );
     setMouseKeysList(nextKeys);
     setLastSelected(key);
     // Not yet in selectedKeyRef — that follows the state update above.
@@ -4857,12 +4843,16 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   // An unmarked row is rail-marked and painted with the exclusive goto colour
   // so the jump stays visible. A row that is already marked keeps its colour.
   const paintGoto = (key: string) => {
-    if (markedSet.has(key)) return;
-    setMarkedKeysList([...markedKeysList, key]);
-    const nextColors = assignExclusiveGotoColor(markColors, key);
-    if (nextColors !== markColors) {
-      setInternalMarkColors(nextColors);
-      onMarkColorIndicesChange?.(nextColors);
+    if (onGotoMark) {
+      onGotoMark(key);
+      return;
+    }
+    const painted = applyGotoMark(markedKeysList, markColors, key);
+    if (!painted) return;
+    setMarkedKeysList(painted.keys);
+    if (painted.colors !== markColors) {
+      setInternalMarkColors(painted.colors);
+      onMarkColorIndicesChange?.(painted.colors);
     }
   };
 
@@ -5100,7 +5090,8 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     }
     const key = anchorKey(gotoRequest.telegram);
     lastGotoKeyRef.current = key;
-    paintGoto(key);
+    // The parent already rail-marked this jump. Writing again would race it.
+    if (!onGotoMark) paintGoto(key);
     if (telegramRows.length === 0) return;
     const idx = telegramRows.findIndex(t => anchorKey(t) === key);
     if (idx === -1) {

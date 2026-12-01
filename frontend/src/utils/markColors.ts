@@ -130,6 +130,19 @@ export function setMarkColorIndex(
 }
 
 /**
+ * Rail-mark `key` and paint it with the jump colour, unless it is already
+ * marked. An existing mark keeps its colour. `null` means nothing changed.
+ */
+export function applyGotoMark(
+  keys: readonly string[],
+  colors: MarkColorIndexMap,
+  key: string,
+): { keys: string[]; colors: MarkColorIndexMap } | null {
+  if (keys.includes(key)) return null;
+  return { keys: [...keys, key], colors: assignExclusiveGotoColor(colors, key) };
+}
+
+/**
  * Paint `key` with the jump colour and drop that sentinel from every other
  * row. Palette / context colours on other rows stay.
  */

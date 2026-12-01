@@ -1,9 +1,5 @@
 import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import {
-  isEditableKeyboardTarget,
-  isPlainEscape,
-  isSelectAllChord,
-} from '../utils/listSelectionKeys';
+import { bindListSelectionKeys, nextListSelection, selectionTargets } from '../utils/listSelectionKeys';
 import { Filter, FoldVertical, ListChecks, X } from 'lucide-react';
 import type { FilterOption } from '../types/filters';
 import { compareKnxAddress } from '../utils/knxAddress';
@@ -472,10 +468,9 @@ export const FocusList: React.FC<FocusListProps> = ({
   lastSelectedRef.current = lastSelected;
 
   /** If the clicked row is in the mouse selection, act on every selected row. */
-  const targetsFor = (address: string): string[] => {
-    const keys = selectedRef.current;
-    return keys.includes(address) ? keys : [address];
-  };
+  const targetsFor = (address: string): readonly string[] => (
+    selectionTargets(selectedRef.current, address)
+  );
 
   const applyRowSelection = (address: string, e: React.MouseEvent) => {
     const additive = e.ctrlKey || e.metaKey;
@@ -486,25 +481,14 @@ export const FocusList: React.FC<FocusListProps> = ({
     }
     const shown = shownAddressesRef.current;
     const index = shown.indexOf(address);
-    let nextKeys: string[];
-    if (range) {
-      const anchorIdx = lastSelected ? shown.indexOf(lastSelected) : -1;
-      let rangeKeys: string[];
-      if (anchorIdx === -1 || index === -1) {
-        rangeKeys = [address];
-      } else {
-        const lo = Math.min(anchorIdx, index);
-        const hi = Math.max(anchorIdx, index);
-        rangeKeys = shown.slice(lo, hi + 1);
-      }
-      nextKeys = additive ? [...new Set([...selectedRef.current, ...rangeKeys])] : rangeKeys;
-    } else if (additive) {
-      nextKeys = selectedRef.current.includes(address)
-        ? selectedRef.current.filter(k => k !== address)
-        : [...selectedRef.current, address];
-    } else {
-      nextKeys = [address];
-    }
+    const nextKeys = nextListSelection(
+      shown,
+      selectedRef.current,
+      lastSelected,
+      address,
+      index,
+      { additive, range },
+    );
     setSelected(nextKeys);
     setLastSelected(address);
   };
@@ -612,33 +596,21 @@ export const FocusList: React.FC<FocusListProps> = ({
 
   // Capture-phase: preventDefault before the browser paints a page-wide HTML
   // selection for Ctrl+A. React onKeyDown is too late for that default.
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const root = listRootRef.current;
-      if (!root) return;
-      const ae = document.activeElement;
-      if (!ae || !root.contains(ae)) return;
-      if (isEditableKeyboardTarget(ae)) return;
-
-      if (isPlainEscape(e)) {
-        window.getSelection()?.removeAllRanges();
-        if (selectedRef.current.length === 0 && lastSelectedRef.current == null) return;
-        e.preventDefault();
+  useEffect(() => bindListSelectionKeys(
+    () => listRootRef.current,
+    () => ({
+      selectionEmpty: () => selectedRef.current.length === 0 && lastSelectedRef.current == null,
+      clear: () => {
         setSelected([]);
         setLastSelected(null);
-        return;
-      }
-      if (!isSelectAllChord(e)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      window.getSelection()?.removeAllRanges();
-      const keys = shownAddressesRef.current;
-      setSelected(keys);
-      setLastSelected(keys.length > 0 ? keys[keys.length - 1]! : null);
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, []);
+      },
+      selectAll: () => {
+        const keys = shownAddressesRef.current;
+        setSelected(keys);
+        setLastSelected(keys.length > 0 ? keys[keys.length - 1]! : null);
+      },
+    }),
+  ), []);
 
   return (
     <div

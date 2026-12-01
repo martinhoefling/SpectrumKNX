@@ -1,5 +1,11 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { loadDeltaContextPref, saveDeltaContextPref, withStoredDeltaContext } from './deltaContextPref';
+import {
+  loadDeltaContextPref,
+  saveDeltaContextPref,
+  withDeltaContextEnabled,
+  withDeltaContextWindow,
+  withStoredDeltaContext,
+} from './deltaContextPref';
 import { DEFAULT_FILTERS } from '../types/filters';
 
 describe('deltaContextPref (#530)', () => {
@@ -31,6 +37,16 @@ describe('deltaContextPref (#530)', () => {
       JSON.stringify({ deltaBeforeMs: 2000, deltaAfterMs: 100, deltaContextEnabled: false }),
     );
     expect(loadDeltaContextPref()).toEqual({ qfDeltaBeforeMs: 2000, qfDeltaAfterMs: 100, qfDeltaContextEnabled: false });
+  });
+
+  it('remembers a window edit and a toggle', () => {
+    const edited = withDeltaContextWindow(DEFAULT_FILTERS, 5000, 200);
+    expect(edited.qfDeltaBeforeMs).toBe(5000);
+    expect(edited.qfDeltaAfterMs).toBe(200);
+    expect(loadDeltaContextPref()).toMatchObject({ qfDeltaBeforeMs: 5000, qfDeltaAfterMs: 200 });
+    const toggled = withDeltaContextEnabled(edited, false);
+    expect(toggled.qfDeltaContextEnabled).toBe(false);
+    expect(loadDeltaContextPref()?.qfDeltaContextEnabled).toBe(false);
   });
 
   it('sanitizes malformed values', () => {

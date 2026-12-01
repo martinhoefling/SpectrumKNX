@@ -6,6 +6,7 @@ import {
   GOTO_MARK_COLOR,
   GOTO_MARK_COLOR_CSS,
   GOTO_MARK_COLOR_HEX,
+  applyGotoMark,
   assignExclusiveGotoColor,
   cycleMarkColorIndex,
   getLastPaletteColorIndex,
@@ -57,6 +58,12 @@ test('context colour is outside the palette and cycles like unset', () => {
   expect(withContext).toEqual({ a: CONTEXT_MARK_COLOR });
   // Next cycle treats context as unset → preferred / first free.
   expect(cycleMarkColorIndex(withContext, 'a', [], 2)).toEqual({ a: 2 });
+});
+
+test('applyGotoMark adds an unmarked key and leaves an existing mark alone', () => {
+  const painted = applyGotoMark(['keep'], { keep: 1 }, 'jump');
+  expect(painted).toEqual({ keys: ['keep', 'jump'], colors: { keep: 1, jump: GOTO_MARK_COLOR } });
+  expect(applyGotoMark(['jump'], { jump: 2 }, 'jump')).toBeNull();
 });
 
 test('goto colour is exclusive, outside the palette, and cycles like unset', () => {

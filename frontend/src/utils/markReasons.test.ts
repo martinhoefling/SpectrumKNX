@@ -9,6 +9,7 @@ import {
   hiddenKeysFrom,
   isMarked,
   isOnlyContextMark,
+  markReasonsForList,
   markedKeysFrom,
   removeMarkReason,
   setSoleMarkReason,
@@ -20,6 +21,17 @@ import {
 } from './markReasons';
 
 describe('markReasons', () => {
+  test('markReasonsForList tags rail keys manual and mouse keys mouse', () => {
+    const empty = markReasonsForList([], []);
+    expect(empty).toEqual({});
+    expect(markReasonsForList([], [])).toBe(empty);
+    expect(markReasonsForList(['a', 'b'], ['b', 'c'])).toEqual({
+      a: ['manual'],
+      b: ['manual', 'mouse'],
+      c: ['mouse'],
+    });
+  });
+
   test('add / remove / toggle reasons per key', () => {
     let map: MarkReasonsMap = {};
     map = addMarkReason(map, 'a', 'mouse');

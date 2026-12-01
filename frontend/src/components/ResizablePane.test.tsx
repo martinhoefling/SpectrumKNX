@@ -1,6 +1,6 @@
 import { render, screen, fireEvent } from '@testing-library/react';
 import { expect, test, beforeEach } from 'vitest';
-import { PANE_HEADER_H, ResizablePane } from './ResizablePane';
+import { filterPaneSeamColor, PANE_HEADER_H, ResizablePane } from './ResizablePane';
 
 const KEY = 'test-pane-width';
 const STORED = `spectrum-knx.${KEY}`;
@@ -18,6 +18,12 @@ const drag = (fromX: number, toX: number) => {
   fireEvent.mouseMove(document, { clientX: toX });
   fireEvent.mouseUp(document);
 };
+
+test('the filter seam is subtle, orange, or gray', () => {
+  expect(filterPaneSeamColor(false, true)).toBe('var(--border-subtle)');
+  expect(filterPaneSeamColor(true, true)).toBe('var(--warning)');
+  expect(filterPaneSeamColor(true, false)).toBe('var(--text-dim)');
+});
 
 test('uses the responsive default width until resized', () => {
   render(<ResizablePane open prefKey={KEY}><span>content</span></ResizablePane>);

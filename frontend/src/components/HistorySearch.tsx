@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { saveDeltaContextPref } from '../utils/deltaContextPref';
+import { withDeltaContextEnabled, withDeltaContextWindow } from '../utils/deltaContextPref';
 import { TelegramTable, type ListGotoRequest, type SortConfig, type SortKey } from './TelegramTable';
 import { readSortConfigPref, writeSortConfigPref, toggleSortLevel, sortTelegrams } from '../utils/sortConfig';
 import {
@@ -8,21 +8,20 @@ import {
   type QuickPatterns,
 } from '../utils/quickFilter';
 import { selectVisibleTelegrams } from '../utils/selectVisibleTelegrams';
-import type { MarkReasonsMap } from '../utils/markReasons';
+import { markReasonsForList } from '../utils/markReasons';
 import type { Telegram } from '../hooks/useWebSocket';
 import { History, Download, AlertTriangle, Trash2, ChevronLeft, LineChart, RefreshCw } from 'lucide-react';
 import { HistoryLoader } from './HistoryLoader';
 import { Visualizer } from './Visualizer';
 import { FilterPanel } from './FilterPanel';
 import { GaReadPhaseProvider } from './GaReadPhase';
-import { ResizablePane, PANE_HEADER_H } from './ResizablePane';
+import { ResizablePane, PANE_HEADER_H, filterPaneSeamColor } from './ResizablePane';
 import { loadHistoryTelegrams, type LoadedRange } from '../utils/historyLoad';
 import { buildViewUrl, type VizViewState } from '../utils/viewUrl';
 import { useOptionCounts } from '../hooks/useOptionCounts';
 import {
   countFilterSetsSelections,
   enabledFilters,
-  clampQfDeltaToMax,
   appliedFilterSets,
   filterSetsFromFilters,
   hasActiveFilters,
@@ -172,17 +171,13 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
   // Quick-Filter edits its own window; the sidepanel window caps it only while in play.
   // Edits are remembered for the next window (#530).
   const handleDeltaContextChange = (qfDeltaBeforeMs: number, qfDeltaAfterMs: number) => {
-    const next = clampQfDeltaToMax({ ...activeFilters, qfDeltaBeforeMs, qfDeltaAfterMs });
-    saveDeltaContextPref(next);
-    onFiltersChange(next);
+    onFiltersChange(withDeltaContextWindow(activeFilters, qfDeltaBeforeMs, qfDeltaAfterMs));
   };
 
   // Toggles the QF applied window on/off without losing the entered values (#318).
   // Independent of the sidepanel Time-Delta category Power.
   const handleDeltaContextEnabledChange = (qfDeltaContextEnabled: boolean) => {
-    const next = { ...activeFilters, qfDeltaContextEnabled };
-    saveDeltaContextPref(next);
-    onFiltersChange(next);
+    onFiltersChange(withDeltaContextEnabled(activeFilters, qfDeltaContextEnabled));
   };
 
   const sortedTelegrams = useMemo(
@@ -234,16 +229,10 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
   // immediately applies to already-loaded data without a re-fetch. Also
   // applies the Time-Delta-Context window client-side (#309/#319), and
   // force-includes rail marks so they stay visible under filters.
-  const markReasons = useMemo<MarkReasonsMap>(() => {
-    if (markedKeys.length === 0 && mouseSelectedKeys.length === 0) return {};
-    const map: MarkReasonsMap = {};
-    for (const key of markedKeys) map[key] = ['manual'];
-    for (const key of mouseSelectedKeys) {
-      const cur = map[key];
-      map[key] = cur ? (cur.includes('mouse') ? cur : [...cur, 'mouse']) : ['mouse'];
-    }
-    return map;
-  }, [markedKeys, mouseSelectedKeys]);
+  const markReasons = useMemo(
+    () => markReasonsForList(markedKeys, mouseSelectedKeys),
+    [markedKeys, mouseSelectedKeys],
+  );
   const deltaExpandedHistory = useMemo(() => selectVisibleTelegrams(sortedTelegrams, {
     // Mirror live: pass applied sets + the real master switch (empty sets = allow-all).
     filterSets: appliedSets,
@@ -291,11 +280,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
 
   const activeFilterCount = countFilterSetsSelections(filterSets);
   // Orange only while applied sets actually filter (same as `filtering`).
-  const filterPaneSeamColor = !filtersEnabled
-    ? 'var(--border-subtle)'
-    : filtering
-      ? 'var(--warning)'
-      : 'var(--text-dim)';
+  const seamColor = filterPaneSeamColor(filtersEnabled, filtering);
   // Measured from TelegramTable so the seam meets the QF rule exactly.
   const [listFilterSeamTop, setListFilterSeamTop] = useState(PANE_HEADER_H);
   const filterPaneSeamTop = (isVisualizerOpen || telegrams.length === 0)
@@ -411,7 +396,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
           open={isFilterOpen}
           prefKey="filter-pane-width"
           seamTop={filterPaneSeamTop}
-          seamColor={filterPaneSeamColor}
+          seamColor={seamColor}
         >
             <FilterPanel
               active={isFilterOpen}
@@ -447,7 +432,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
                 top: filterPaneSeamTop,
                 bottom: 0,
                 width: 1,
-                background: filterPaneSeamColor,
+                background: seamColor,
                 transition: 'top 0.15s, background-color 0.15s',
                 pointerEvents: 'none',
                 zIndex: 1,
