@@ -2072,21 +2072,15 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     setInternalTargetFocusOn(next);
     onTargetFocusOnChange?.(next);
   }, [targetFocusOn, onTargetFocusOnChange]);
-  const sourceFilterCountRef = useRef(sourceFilterCount);
-  const targetFilterCountRef = useRef(targetFilterCount);
   useEffect(() => {
     if (sourceFocusOnProp !== undefined) return;
-    const prev = sourceFilterCountRef.current;
-    sourceFilterCountRef.current = sourceFilterCount;
-    const power = focusPowerAfterCount(prev, sourceFilterCount);
+    const power = focusPowerAfterCount(sourceFilterCount);
     if (power == null) return;
     setSourceFocusOn(power);
   }, [sourceFilterCount, setSourceFocusOn, sourceFocusOnProp]);
   useEffect(() => {
     if (targetFocusOnProp !== undefined) return;
-    const prev = targetFilterCountRef.current;
-    targetFilterCountRef.current = targetFilterCount;
-    const power = focusPowerAfterCount(prev, targetFilterCount);
+    const power = focusPowerAfterCount(targetFilterCount);
     if (power == null) return;
     setTargetFocusOn(power);
   }, [targetFilterCount, setTargetFocusOn, targetFocusOnProp]);

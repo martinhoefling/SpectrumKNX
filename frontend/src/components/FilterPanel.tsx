@@ -1052,7 +1052,7 @@ interface OptionRowProps {
   pinActions?: boolean;
   /** x — SP-filtered buffer hits for this leaf. Absent → show y only. */
   filteredCount?: number;
-  /** Plain / modifier toggle. Alt alone inverts every other leaf in the domain. */
+  /** Plain / modifier toggle. */
   onToggle: (e?: React.MouseEvent) => void;
   /** Row click selects the leaf. Checkbox, send, and toggles do not. */
   onRowSelect?: (e: React.MouseEvent) => void;
@@ -2284,7 +2284,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
     mode: 'ga' | 'pa',
     gesture: ToggleGesture,
   ) => {
-    if (gesture.kind === 'none' || gesture.kind === 'invert' || addresses.length === 0) return;
+    if (gesture.kind === 'none' || addresses.length === 0) return;
     const current = currentFor(kind, mode);
     if (gesture.kind === 'navigate') {
       openFor(kind, mode, current.length > 0);
@@ -2358,7 +2358,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
       kind: QuickKind,
       gesture: ToggleGesture,
     ) => {
-      if (gesture.kind === 'none' || gesture.kind === 'invert') return;
+      if (gesture.kind === 'none') return;
       const current = currentFor(kind, mode);
       if (gesture.kind === 'navigate') {
         openFor(kind, mode, current.length > 0);

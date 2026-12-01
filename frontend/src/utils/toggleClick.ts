@@ -12,7 +12,6 @@
 export type ToggleGesture =
   | { kind: 'none' }
   | { kind: 'navigate' }
-  | { kind: 'invert' }
   | { kind: 'toggle'; exclusive: boolean; navigate: boolean };
 
 export const PLAIN_TOGGLE: ToggleGesture = { kind: 'toggle', exclusive: true, navigate: false };
@@ -47,7 +46,7 @@ export function focusIconGesture(e: {
 
 /**
  * Checkbox modifier map. Same exclusive / additive split as icons.
- * Alt does not invert and does not navigate: a checkbox has no panel.
+ * Alt does nothing: a checkbox has no panel to navigate to.
  * On a list, the click applies to the selection.
  */
 export function checkboxGesture(e: {
@@ -131,20 +130,6 @@ export function applyToggleMany(
   }
   const drop = new Set(targets);
   return current.filter(id => !drop.has(id));
-}
-
-/**
- * Keep `keepId`(s) membership; flip every other id in `domain` in/out of the
- * selection. Domain order is preserved in the result.
- */
-export function invertOthers(
-  current: readonly string[],
-  domain: readonly string[],
-  keepId: string | readonly string[],
-): string[] {
-  const keep = new Set(typeof keepId === 'string' ? [keepId] : keepId);
-  const have = new Set(current);
-  return domain.filter(id => (keep.has(id) ? have.has(id) : !have.has(id)));
 }
 
 export function toggleTitle(action: string, panel: string): string {

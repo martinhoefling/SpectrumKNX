@@ -658,6 +658,21 @@ export function writeNamedFilterSetValues(
   };
 }
 
+/**
+ * Whether a write to the named set added a value in `key` (a filter-icon click
+ * that should filter even while the master switch is off).
+ */
+export function namedFilterWriteAdds(
+  prevSets: readonly FilterSet[],
+  nextSets: readonly FilterSet[],
+  name: string,
+  key: 'sources' | 'targets' | 'types' | 'dpts',
+): boolean {
+  const before = (findFilterSetByName(prevSets, name)?.filters[key] ?? []) as readonly (string | number)[];
+  const after = (findFilterSetByName(nextSets, name)?.filters[key] ?? []) as readonly (string | number)[];
+  return after.some(v => !before.includes(v));
+}
+
 export function createFilterSet(
   partial?: Partial<Pick<FilterSet, 'id' | 'name' | 'enabled' | 'filters'>>,
 ): FilterSet {

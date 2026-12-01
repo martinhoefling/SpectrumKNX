@@ -193,7 +193,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
       setIsFilterOpen(true);
       return;
     }
-    if (gesture?.kind === 'none' || gesture?.kind === 'invert') return;
+    if (gesture?.kind === 'none') return;
     const values = typeof value === 'string' || typeof value === 'number' ? [value] : value;
     const exclusive = !gesture || (gesture.kind === 'toggle' && gesture.exclusive);
     const { sets, activeId } = writeNamedFilterSetValues(
@@ -215,7 +215,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
   ) => {
     const addresses = typeof address === 'string' ? [address] : [...address];
     const g = gesture ?? { kind: 'toggle' as const, exclusive: true, navigate: false };
-    if (g.kind === 'none' || g.kind === 'invert') return;
+    if (g.kind === 'none') return;
     onVisualizationTargetsChange(prev => {
       if (g.kind !== 'toggle') return prev;
       const turnOn = g.exclusive
