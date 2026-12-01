@@ -131,15 +131,28 @@ export function setMarkColorIndex(
 
 /**
  * Rail-mark `key` and paint it with the jump colour, unless it is already
- * marked. An existing mark keeps its colour. `null` means nothing changed.
+ * marked. An existing mark keeps its colour. A previous jump row loses its
+ * rail mark when that colour was the jump colour. `null` means nothing changed.
  */
 export function applyGotoMark(
   keys: readonly string[],
   colors: MarkColorIndexMap,
   key: string,
 ): { keys: string[]; colors: MarkColorIndexMap } | null {
-  if (keys.includes(key)) return null;
-  return { keys: [...keys, key], colors: assignExclusiveGotoColor(colors, key) };
+  const already = keys.includes(key);
+  const kept = keys.filter(k => k === key || !isGotoMarkColor(colors[k]));
+  if (already) {
+    let nextColors: MarkColorIndexMap | null = null;
+    for (const [k, value] of Object.entries(colors)) {
+      if (k === key || !isGotoMarkColor(value)) continue;
+      nextColors ??= { ...colors };
+      delete nextColors[k];
+    }
+    const colorsOut = nextColors ?? colors;
+    if (kept.length === keys.length && colorsOut === colors) return null;
+    return { keys: kept, colors: colorsOut };
+  }
+  return { keys: [...kept, key], colors: assignExclusiveGotoColor(colors, key) };
 }
 
 /**

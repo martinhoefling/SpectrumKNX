@@ -1205,8 +1205,9 @@ function App() {
   }, [goMonitor]);
 
   // Rail-mark an unmarked row and paint the goto colour. An existing mark keeps
-  // its colour. The table calls this for a time jump; a telegram jump calls it
-  // before the list request, so the table does not write the mark again.
+  // its colour. The previous jump row loses its rail mark. The table calls this
+  // for a time jump; a telegram jump calls it before the list request, so the
+  // table does not write the mark again.
   const markGoto = useCallback((key: string) => {
     const painted = applyGotoMark(markedTelegramKeys, markColorIndices, key);
     if (!painted) return;

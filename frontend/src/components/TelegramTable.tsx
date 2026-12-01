@@ -4842,6 +4842,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
 
   // An unmarked row is rail-marked and painted with the exclusive goto colour
   // so the jump stays visible. A row that is already marked keeps its colour.
+  // The previous jump row loses its rail mark.
   const paintGoto = (key: string) => {
     if (onGotoMark) {
       onGotoMark(key);

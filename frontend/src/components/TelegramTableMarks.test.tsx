@@ -334,7 +334,7 @@ test('a goto on a colourless mark does not paint the goto colour', () => {
   expect(rows(container)[2].querySelector('[data-pin-outline]')).toBeTruthy();
 });
 
-test('a second goto moves the jump colour and leaves the previous mark', () => {
+test('a second goto drops the previous jump mark', () => {
   const first = TELEGRAMS[2];
   const second = TELEGRAMS[4];
   const { container, rerender } = renderTable({ gotoRequest: { id: 1, telegram: first } });
@@ -350,7 +350,7 @@ test('a second goto moves the jump colour and leaves the previous mark', () => {
       gotoRequest={{ id: 2, telegram: second }}
     />,
   );
-  expect(railMarked(container)[2]).toBe(true);
+  expect(railMarked(container)[2]).toBe(false);
   expect(railMarked(container)[4]).toBe(true);
   expect(swatch(rows(container)[2]).style.background).toBe(cssValue('background', 'transparent'));
   expect(swatch(rows(container)[4]).style.background).toBe(cssValue('background', GOTO_MARK_COLOR_HEX));

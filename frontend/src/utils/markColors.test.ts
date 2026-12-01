@@ -66,6 +66,15 @@ test('applyGotoMark adds an unmarked key and leaves an existing mark alone', () 
   expect(applyGotoMark(['jump'], { jump: 2 }, 'jump')).toBeNull();
 });
 
+test('applyGotoMark drops the previous jump rail and keeps a palette mark', () => {
+  const first = applyGotoMark(['keep'], { keep: 1 }, 'a');
+  expect(first).not.toBeNull();
+  const second = applyGotoMark(first!.keys, first!.colors, 'b');
+  expect(second).toEqual({ keys: ['keep', 'b'], colors: { keep: 1, b: GOTO_MARK_COLOR } });
+  const ontoPalette = applyGotoMark(second!.keys, second!.colors, 'keep');
+  expect(ontoPalette).toEqual({ keys: ['keep'], colors: { keep: 1 } });
+});
+
 test('goto colour is exclusive, outside the palette, and cycles like unset', () => {
   expect((MARK_COLOR_PALETTE as readonly string[]).includes(GOTO_MARK_COLOR_HEX)).toBe(false);
   expect(markColorFromIndex(GOTO_MARK_COLOR)).toBe(GOTO_MARK_COLOR_CSS);
