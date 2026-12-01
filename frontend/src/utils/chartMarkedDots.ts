@@ -335,37 +335,6 @@ export function pickMarkedDot(
   return best;
 }
 
-/** @deprecated Prefer {@link drawMarkedDotsFromSpecs} — kept for series.keys tests. */
-export function drawMarkedDotsOnPlot(
-  u: uPlot,
-  seriesKeys: readonly (readonly (string | null)[])[],
-  markedKeys: ReadonlySet<string> | undefined,
-  markColorIndices: MarkColorIndexMap | undefined,
-  skipSeries?: (sIdx: number) => boolean,
-): void {
-  if (!markedKeys || markedKeys.size === 0) return;
-  const { ctx } = u;
-  const { left, top, width, height } = u.bbox;
-  const xs = u.data[0] as number[];
-  const px = uPlot.pxRatio || 1;
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(left, top, width, height);
-  ctx.clip();
-  forEachMarkedPoint(seriesKeys, markedKeys, (sIdx, colIdx, key) => {
-    if (skipSeries?.(sIdx)) return;
-    const ys = u.data[sIdx + 1] as (number | null)[] | undefined;
-    const yVal = ys?.[colIdx];
-    if (yVal == null) return;
-    const x = u.valToPos(xs[colIdx]!, 'x', true);
-    const y = u.valToPos(yVal, 'y', true);
-    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-    if (x < left || x > left + width || y < top || y > top + height) return;
-    paintMarkedDot(ctx, x, y, markedDotColor(key, markColorIndices), px);
-  });
-  ctx.restore();
-}
-
 export type MarkedHoverCursorHideArgs = {
   seriesUiCount: number;
   addressAt: (sIdx: number) => string;

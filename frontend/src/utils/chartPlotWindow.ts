@@ -1,6 +1,6 @@
 /**
- * Limit how much of a full telegram buffer the chart matrices see: zoom window
- * (+ pad) and a cap on shared x-columns. Keeps visu responsive at large limits.
+ * Limit how much of a full telegram buffer the chart matrices see: plotted GAs
+ * and a cap on shared x-columns. Keeps visu responsive at large limits.
  */
 
 import type { Telegram } from '../hooks/useWebSocket';
@@ -8,25 +8,6 @@ import { telegramTimeMs } from './telegramTime';
 
 /** Soft cap on uPlot x-columns per bucket (~2× a wide plot). */
 export const MAX_CHART_COLUMNS = 2500;
-
-/**
- * Time window for chart matrices: the zoom selection (or the full buffer),
- * expanded by `padFraction` of its span, clipped to the buffer.
- */
-export function chartPlotWindow(
-  zoom: [number, number] | null | undefined,
-  bufferSpan: [number, number] | null,
-  padFraction = 0.08,
-): [number, number] | null {
-  if (!bufferSpan) return null;
-  const [b0, b1] = bufferSpan;
-  const useZoom = zoom != null && zoom[1] > zoom[0];
-  const z0 = useZoom ? zoom[0] : b0;
-  const z1 = useZoom ? zoom[1] : b1;
-  const span = Math.max(1, z1 - z0);
-  const pad = span * padFraction;
-  return [Math.max(b0, z0 - pad), Math.min(b1, z1 + pad)];
-}
 
 /**
  * Telegrams on plotted GAs inside `[startMs, endMs]` (inclusive).

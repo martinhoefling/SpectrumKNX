@@ -276,8 +276,6 @@ function App() {
     // Legacy tab=import / panel=database bookmarks open Settings (app + DB side by side).
     initialView ? 'history' : initialWorkspace?.tab === 'import' ? 'live' : (initialWorkspace?.tab ?? 'live'),
   );
-  const [monitorTabs, setMonitorTabs] = useState<{ id: string }[]>([{ id: PRIMARY_MONITOR_ID }]);
-  const monitorSeqRef = useRef(1);
   const [workspaceSel, setWorkspaceSel] = useState<WorkspaceSelection>(() => initialWorkspaceSelection({
     sharedView: initialView != null,
     sendPanelOpen: initialUiState.sendPanelOpen,
@@ -349,25 +347,6 @@ function App() {
   const [telegramFeed] = useState(createTelegramFeed);
   const goMonitor = useCallback((id?: string) => {
     setWorkspaceSel({ kind: 'monitor', id: id ?? PRIMARY_MONITOR_ID });
-  }, []);
-  const addMonitorTab = useCallback(() => {
-    monitorSeqRef.current += 1;
-    const id = `m${monitorSeqRef.current}`;
-    setMonitorTabs(tabs => [...tabs, { id }]);
-    setWorkspaceSel({ kind: 'monitor', id });
-    return id;
-  }, []);
-  const closeMonitorTab = useCallback((id: string) => {
-    setMonitorTabs(tabs => {
-      if (tabs.length <= 1 || tabs[0]?.id === id) return tabs;
-      const next = tabs.filter(t => t.id !== id);
-      setWorkspaceSel(sel => (
-        sel.kind === 'monitor' && sel.id === id
-          ? { kind: 'monitor', id: next[0]?.id ?? PRIMARY_MONITOR_ID }
-          : sel
-      ));
-      return next;
-    });
   }, []);
   const openWorkspaceSettings = useCallback(() => {
     setWorkspaceSel({ kind: 'fixed', id: 'settings' });
@@ -1848,9 +1827,6 @@ function App() {
           active={workspaceSel}
           showSend={writeEnabled}
           wsConnected={isConnected}
-          monitorTabs={monitorTabs}
-          onAddMonitor={addMonitorTab}
-          onCloseMonitor={closeMonitorTab}
           onSelect={(sel) => {
             setWorkspaceSel(sel);
             if (!(sel.kind === 'fixed' && sel.id === 'building')) setStatusDevice(null);

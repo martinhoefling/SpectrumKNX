@@ -75,10 +75,6 @@ export function applyToggle(
 }
 
 /**
- * Same as {@link applyToggle} for one or many targets (Focus multi-select).
- * Exclusive on → the set becomes exactly `targets`; exclusive off → drop them.
- */
-/**
  * Focus icon Ctrl/Cmd: exclusive on unless the targets are already the only
  * members of the set — then turn them off.
  */
@@ -111,6 +107,10 @@ export function applyToggleInDomain(
   return [...outside, ...applyToggleMany(inside, targets, turnOn, exclusive)];
 }
 
+/**
+ * Same as {@link applyToggle} for one or many targets (Focus multi-select).
+ * Exclusive on → the set becomes exactly `targets`; exclusive off → drop them.
+ */
 export function applyToggleMany(
   current: readonly string[],
   targets: readonly string[],

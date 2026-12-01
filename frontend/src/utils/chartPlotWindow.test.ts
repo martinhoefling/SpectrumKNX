@@ -1,25 +1,10 @@
 import { describe, expect, test } from 'vitest';
 import {
   chartPaceMs,
-  chartPlotWindow,
   telegramsForChartMatrix,
   thinSortedTimestamps,
 } from './chartPlotWindow';
 import { makeTelegram } from '../test/telegramFactory';
-
-describe('chartPlotWindow', () => {
-  test('pads the zoom and clips to the buffer', () => {
-    expect(chartPlotWindow([2000, 3000], [0, 10_000], 0.1)).toEqual([1900, 3100]);
-  });
-
-  test('uses the full buffer when zoom is null', () => {
-    expect(chartPlotWindow(null, [100, 500], 0.1)).toEqual([100, 500]);
-  });
-
-  test('is null without a buffer span', () => {
-    expect(chartPlotWindow([1, 2], null)).toBeNull();
-  });
-});
 
 describe('telegramsForChartMatrix', () => {
   test('keeps only selected GAs inside the window', () => {

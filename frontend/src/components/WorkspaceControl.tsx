@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
-import { BarChart2, Building2, Clock, LayoutDashboard, Plus, Send, Settings, X } from 'lucide-react';
+import { BarChart2, Building2, Clock, LayoutDashboard, Send, Settings } from 'lucide-react';
 
 export type FixedWorkspaceTab = 'settings' | 'building' | 'statistics' | 'send' | 'history';
 
@@ -13,14 +13,7 @@ function selectionKey(sel: WorkspaceSelection): string {
   return sel.kind === 'monitor' ? `monitor:${sel.id}` : sel.id;
 }
 
-function monitorLabel(index: number): string {
-  return index === 0 ? 'Monitor' : `Monitor ${index + 1}`;
-}
-
-/** Extra monitor tabs are not supported yet. Flip to re-enable the add button. */
-const ADD_MONITOR_ENABLED: boolean = false;
-
-/** Fixed tab strip order before dynamic monitors + add. */
+/** Fixed tab strip order before the monitor tab. */
 const FIXED_WORKSPACE_TABS: {
   id: FixedWorkspaceTab;
   label: string;
@@ -75,9 +68,6 @@ export const WorkspaceControl = ({
   children,
   showSend = false,
   wsConnected = false,
-  monitorTabs,
-  onAddMonitor,
-  onCloseMonitor,
 }: {
   active: WorkspaceSelection;
   onSelect: (sel: WorkspaceSelection) => void;
@@ -86,10 +76,6 @@ export const WorkspaceControl = ({
   showSend?: boolean;
   /** Live WebSocket: green LED on the Settings tab, red when down. */
   wsConnected?: boolean;
-  monitorTabs: { id: string }[];
-  /** Returns the new monitor id. */
-  onAddMonitor: () => string;
-  onCloseMonitor: (id: string) => void;
 }) => {
   const rootRef = useRef<HTMLDivElement>(null);
   const tabpanelRef = useRef<HTMLDivElement>(null);
@@ -109,12 +95,11 @@ export const WorkspaceControl = ({
     ? FIXED_WORKSPACE_TABS
     : FIXED_WORKSPACE_TABS.filter((t) => t.id !== 'send');
   const activeKey = selectionKey(active);
-  const tabCount = fixedTabs.length + monitorTabs.length + 1; // + add
+  const tabCount = fixedTabs.length + 1;
 
   type TabNavItem =
     | { key: string; kind: 'fixed'; id: FixedWorkspaceTab }
-    | { key: string; kind: 'monitor'; id: string }
-    | { key: 'add'; kind: 'add' };
+    | { key: string; kind: 'monitor'; id: string };
 
   const navItems = useMemo((): TabNavItem[] => {
     const items: TabNavItem[] = fixedTabs.map((t) => ({
@@ -122,12 +107,9 @@ export const WorkspaceControl = ({
       kind: 'fixed' as const,
       id: t.id,
     }));
-    for (const m of monitorTabs) {
-      items.push({ key: `monitor:${m.id}`, kind: 'monitor', id: m.id });
-    }
-    items.push({ key: 'add', kind: 'add' });
+    items.push({ key: `monitor:${PRIMARY_MONITOR_ID}`, kind: 'monitor', id: PRIMARY_MONITOR_ID });
     return items;
-  }, [fixedTabs, monitorTabs]);
+  }, [fixedTabs]);
 
   const updateChromeMetrics = useCallback(() => {
     const root = rootRef.current;
@@ -158,18 +140,10 @@ export const WorkspaceControl = ({
       return;
     }
 
-    // "+" is not a content tab — no SVG silhouette; glyph CSS owns its focus frame.
     const activeEl = document.activeElement as HTMLElement | null;
-    if (activeEl && root.contains(activeEl) && activeEl.closest('.ws-tab-add')) {
-      setFocusRing(null);
-      return;
-    }
-
     // During mousedown, focus moves before the panel switch (mouseup/click).
     const focusedEl = (
-      activeEl?.classList.contains('ws-tab') && !activeEl.classList.contains('ws-tab-add')
-        ? activeEl
-        : null
+      activeEl?.classList.contains('ws-tab') ? activeEl : null
     ) as HTMLElement | null;
     if (!focusedEl || !root.contains(focusedEl)) {
       setFocusRing(null);
@@ -194,7 +168,6 @@ export const WorkspaceControl = ({
     if (
       el instanceof HTMLElement
       && el.classList.contains('ws-tab')
-      && !el.classList.contains('ws-tab-add')
     ) {
       el.blur();
     }
@@ -235,27 +208,17 @@ export const WorkspaceControl = ({
   const onTablistKeyDown = useCallback((e: ReactKeyboardEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
     if (!target) return;
-    // Close affordance has its own keys; don't treat it as tab navigation.
-    if (target.closest('.ws-tab-close')) return;
     const tabBtn = target.closest('.ws-tab') as HTMLElement | null;
     if (!tabBtn || !tabBtn.classList.contains('ws-tab')) return;
 
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault();
-      const currentKey = tabBtn.classList.contains('ws-tab-add')
-        ? 'add'
-        : (Object.entries(tabRefs.current).find(([, el]) => el === tabBtn)?.[0] ?? activeKey);
+      const currentKey = Object.entries(tabRefs.current).find(([, el]) => el === tabBtn)?.[0] ?? activeKey;
       const idx = navItems.findIndex((item) => item.key === currentKey);
       if (idx < 0) return;
       const delta = e.key === 'ArrowRight' ? 1 : -1;
       const next = navItems[(idx + delta + navItems.length) % navItems.length];
       if (!next) return;
-      if (next.kind === 'add') {
-        setFocusRing(null);
-        focusTabKey('add');
-        requestAnimationFrame(updateChromeMetrics);
-        return;
-      }
       activateNavItem(next);
       return;
     }
@@ -265,32 +228,12 @@ export const WorkspaceControl = ({
       setFocusRing(null);
       focusFirstInPanel();
       requestAnimationFrame(updateChromeMetrics);
-      return;
-    }
-
-    // Delete removes a closable monitor tab (extras only — the first monitor stays).
-    if (e.key === 'Delete' && !tabBtn.classList.contains('ws-tab-add')) {
-      const currentKey = Object.entries(tabRefs.current).find(([, el]) => el === tabBtn)?.[0] ?? activeKey;
-      const navIdx = navItems.findIndex((n) => n.key === currentKey);
-      const item = navIdx >= 0 ? navItems[navIdx] : undefined;
-      if (!item || item.kind !== 'monitor') return;
-      const monitorIdx = monitorTabs.findIndex((m) => m.id === item.id);
-      if (monitorIdx <= 0) return;
-      e.preventDefault();
-      const focusAfter = navItems[navIdx - 1];
-      onCloseMonitor(item.id);
-      requestAnimationFrame(() => {
-        if (focusAfter && focusAfter.kind !== 'add') activateNavItem(focusAfter);
-        updateChromeMetrics();
-      });
     }
   }, [
     navItems,
     activeKey,
-    monitorTabs,
     activateNavItem,
     focusFirstInPanel,
-    onCloseMonitor,
     updateChromeMetrics,
   ]);
 
@@ -337,16 +280,14 @@ export const WorkspaceControl = ({
   useEffect(() => {
     const isContentTab = (el: EventTarget | null): el is HTMLElement =>
       el instanceof HTMLElement
-      && el.classList.contains('ws-tab')
-      && !el.classList.contains('ws-tab-add');
+      && el.classList.contains('ws-tab');
 
     const onPointerDown = (e: PointerEvent) => {
       const focused = document.activeElement;
       if (!isContentTab(focused)) return;
       const target = e.target;
       if (!(target instanceof Element)) return;
-      const hitTab = target.closest('.ws-tab');
-      if (hitTab && !hitTab.classList.contains('ws-tab-add')) return;
+      if (target.closest('.ws-tab')) return;
       dropTabFocusRing();
     };
 
@@ -369,7 +310,6 @@ export const WorkspaceControl = ({
       if (
         t instanceof HTMLElement
         && t.classList.contains('ws-tab')
-        && !t.classList.contains('ws-tab-add')
       ) {
         suppressFocusRingRef.current = false;
       }
@@ -382,7 +322,6 @@ export const WorkspaceControl = ({
       if (
         leaving instanceof HTMLElement
         && leaving.classList.contains('ws-tab')
-        && !leaving.classList.contains('ws-tab-add')
       ) {
         setFocusRing(null);
       }
@@ -411,14 +350,6 @@ export const WorkspaceControl = ({
         /* Selected tab / send-panel header fill. */
         --ws-tab-selected-bg:
           linear-gradient(var(--bg-panel), var(--bg-panel)),
-          var(--bg-dark);
-        --ws-tab-idle-bg: color-mix(in srgb, var(--bg-dark) 88%, var(--text-main) 12%);
-        /* Opaque halfway between the selected panel (over --bg-dark) and an idle tab. */
-        --ws-tab-add-bg:
-          linear-gradient(
-            color-mix(in srgb, var(--bg-panel) 50%, var(--ws-tab-idle-bg)),
-            color-mix(in srgb, var(--bg-panel) 50%, var(--ws-tab-idle-bg))
-          ),
           var(--bg-dark);
       }
       [data-workspace-control] .ws-tablist {
@@ -506,38 +437,11 @@ export const WorkspaceControl = ({
         z-index: var(--ws-tab-z, 0);
       }
       [data-workspace-control] .ws-tab.ws-tab-icon {
-        /* Wide enough that only the opaque ears overlap, not the icons. */
-        padding: 0.55rem 1.15rem;
-        min-width: 3.4rem;
-      }
-      /* Icon sits left of center so the tab's right side stays free. */
-      [data-workspace-control] .ws-tab.ws-tab-icon:not(.ws-tab-add) {
+        /* Wide enough that only the opaque ears overlap, not the icons.
+           Icon sits left of center so the tab's right side stays free. */
         justify-content: flex-start;
         padding: 0.55rem 1.5rem 0.6rem 0.7rem;
-      }
-      [data-workspace-control] .ws-tab.ws-tab-icon.ws-tab-add {
-        padding: 0.32rem 0.7rem;
-        min-width: 2.35rem;
-        border-radius: 8px 8px 0 0;
-        color: color-mix(in srgb, var(--text-dim) 62%, transparent);
-        border-color: color-mix(in srgb, var(--border-color) 55%, transparent);
-        background: var(--ws-tab-add-bg);
-      }
-      /* Extra monitors are not supported yet — keep the affordance, block it. */
-      [data-workspace-control] .ws-tab.ws-tab-add[aria-disabled="true"] {
-        cursor: not-allowed;
-        opacity: 0.4;
-      }
-      [data-workspace-control] .ws-tab.ws-tab-add[aria-disabled="true"]:hover {
-        color: color-mix(in srgb, var(--text-dim) 62%, transparent);
-      }
-      [data-workspace-control] .ws-tab.ws-tab-add svg {
-        width: 15px;
-        height: 15px;
-      }
-      [data-workspace-control] .ws-tab.ws-tab-monitor {
-        padding: 0.55rem 0.7rem 0.6rem 1.05rem;
-        min-width: 0;
+        min-width: 3.4rem;
       }
       [data-workspace-control] .ws-tab + .ws-tab {
         margin-left: -0.45rem;
@@ -560,9 +464,6 @@ export const WorkspaceControl = ({
         padding: 0.72rem 1.7rem 0.68rem 0.85rem;
         min-width: 3.75rem;
       }
-      [data-workspace-control] .ws-tab.ws-tab-monitor[aria-selected="true"] {
-        padding: 0.72rem 0.85rem 0.68rem 1.28rem;
-      }
       [data-workspace-control] .ws-tab[aria-selected="true"] svg {
         width: 20px;
         height: 20px;
@@ -583,8 +484,8 @@ export const WorkspaceControl = ({
       [data-workspace-control] .ws-tab-led[data-on="false"] {
         color: var(--error);
       }
-      [data-workspace-control]:has(.ws-tab:not(.ws-tab-add):focus:not([aria-selected="true"])) .ws-tab[aria-selected="true"]:not(:focus),
-      [data-workspace-control]:has(.ws-tab:not(.ws-tab-add):active:not([aria-selected="true"])) .ws-tab[aria-selected="true"]:not(:active) {
+      [data-workspace-control]:has(.ws-tab:focus:not([aria-selected="true"])) .ws-tab[aria-selected="true"]:not(:focus),
+      [data-workspace-control]:has(.ws-tab:active:not([aria-selected="true"])) .ws-tab[aria-selected="true"]:not(:active) {
         z-index: var(--ws-tab-z, 0);
         color: var(--text-dim);
         background:
@@ -595,9 +496,9 @@ export const WorkspaceControl = ({
           var(--bg-dark);
       }
       /* Focus ring is the SVG silhouette — no per-side borders (avoids corner gaps). */
-      [data-workspace-control] .ws-tab:not(.ws-tab-add):focus,
-      [data-workspace-control] .ws-tab:not(.ws-tab-add):focus-visible,
-      [data-workspace-control] .ws-tab:not(.ws-tab-add):active {
+      [data-workspace-control] .ws-tab:focus,
+      [data-workspace-control] .ws-tab:focus-visible,
+      [data-workspace-control] .ws-tab:active {
         outline: none;
         z-index: 101;
         background:
@@ -627,47 +528,9 @@ export const WorkspaceControl = ({
           linear-gradient(var(--bg-panel), var(--bg-panel)),
           var(--bg-dark);
       }
-      [data-workspace-control]:has(.ws-tab:not(.ws-tab-add):focus:not([aria-selected="true"])) .ws-tab[aria-selected="true"]:not(:focus)::after,
-      [data-workspace-control]:has(.ws-tab:not(.ws-tab-add):active:not([aria-selected="true"])) .ws-tab[aria-selected="true"]:not(:active)::after {
+      [data-workspace-control]:has(.ws-tab:focus:not([aria-selected="true"])) .ws-tab[aria-selected="true"]:not(:focus)::after,
+      [data-workspace-control]:has(.ws-tab:active:not([aria-selected="true"])) .ws-tab[aria-selected="true"]:not(:active)::after {
         content: none;
-      }
-      /* "+" keeps idle tab chrome; focus frames the glyph only (no SVG silhouette). */
-      [data-workspace-control] .ws-tab-add:focus,
-      [data-workspace-control] .ws-tab-add:focus-visible {
-        outline: none;
-        box-shadow: none;
-        color: var(--text-dim);
-        border-color: color-mix(in srgb, var(--border-color) 55%, transparent);
-        border-bottom-color: transparent;
-        background: var(--ws-tab-add-bg);
-      }
-      [data-workspace-control] .ws-tab-add-glyph {
-        display: inline-flex;
-        line-height: 0;
-        border-radius: 3px;
-      }
-      [data-workspace-control] .ws-tab-add:focus .ws-tab-add-glyph,
-      [data-workspace-control] .ws-tab-add:focus-visible .ws-tab-add-glyph {
-        outline: 1px solid var(--focus-ring);
-        outline-offset: 3px;
-      }
-      [data-workspace-control] .ws-tab-close {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        margin: 0;
-        padding: 0.05rem;
-        border: none;
-        border-radius: 4px;
-        background: transparent;
-        color: inherit;
-        cursor: pointer;
-        opacity: 0.55;
-        line-height: 0;
-      }
-      [data-workspace-control] .ws-tab-close:hover {
-        opacity: 1;
-        background: color-mix(in srgb, var(--text-main) 12%, transparent);
       }
       [data-workspace-control] .ws-tabpanel {
         position: relative;
@@ -732,77 +595,21 @@ export const WorkspaceControl = ({
           </button>
           );
         })}
-        {monitorTabs.map(({ id }, index) => {
-          const z = zCursor--;
-          const label = monitorLabel(index);
-          const selected = active.kind === 'monitor' && active.id === id;
-          const closable = index > 0;
-          const key = `monitor:${id}`;
-          return (
-          <button
-            key={key}
-            ref={(el) => { tabRefs.current[key] = el; }}
-            type="button"
-            role="tab"
-            className={`ws-tab${closable ? ' ws-tab-monitor' : ' ws-tab-icon'}`}
-            aria-selected={selected}
-            tabIndex={selected ? 0 : -1}
-            aria-label={label}
-            title={label}
-            style={{
-              ['--ws-tab-z' as string]: z,
-            }}
-            onClick={() => selectMonitor(id)}
-          >
-            <LayoutDashboard size={18} strokeWidth={2.25} aria-hidden />
-            {closable && <span>{label}</span>}
-            {closable && (
-              <span
-                role="button"
-                tabIndex={-1}
-                className="ws-tab-close"
-                title="Close monitor tab"
-                aria-label={`Close ${label}`}
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  onCloseMonitor(id);
-                }}
-                onMouseDown={(e) => {
-                  // Keep focus on the tab strip; don't steal selection mid-click.
-                  e.preventDefault();
-                  e.stopPropagation();
-                }}
-              >
-                <X size={14} strokeWidth={2.5} aria-hidden />
-              </span>
-            )}
-          </button>
-          );
-        })}
         <button
           type="button"
-          ref={(el) => { tabRefs.current.add = el; }}
-          className="ws-tab ws-tab-icon ws-tab-add"
-          tabIndex={-1}
-          aria-disabled={ADD_MONITOR_ENABLED ? undefined : true}
-          aria-label={ADD_MONITOR_ENABLED ? 'Add monitor tab' : 'Add monitor tab (not supported yet)'}
-          title={ADD_MONITOR_ENABLED ? 'Add monitor tab' : 'Not supported yet'}
+          ref={(el) => { tabRefs.current[`monitor:${PRIMARY_MONITOR_ID}`] = el; }}
+          role="tab"
+          className="ws-tab ws-tab-icon"
+          aria-selected={active.kind === 'monitor'}
+          tabIndex={active.kind === 'monitor' ? 0 : -1}
+          aria-label="Monitor"
+          title="Monitor"
           style={{
             ['--ws-tab-z' as string]: zCursor--,
           }}
-          onClick={() => {
-            if (!ADD_MONITOR_ENABLED) return;
-            const id = onAddMonitor();
-            requestAnimationFrame(() => {
-              focusTabKey(`monitor:${id}`);
-              updateChromeMetrics();
-            });
-          }}
+          onClick={() => selectMonitor(PRIMARY_MONITOR_ID)}
         >
-          <span className="ws-tab-add-glyph">
-            <Plus size={15} strokeWidth={2.25} aria-hidden />
-          </span>
+          <LayoutDashboard size={18} strokeWidth={2.25} aria-hidden />
         </button>
       </div>
       <div className="ws-brand">
