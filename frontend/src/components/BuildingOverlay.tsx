@@ -1,12 +1,12 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
-  X, RefreshCw, Building2, ChevronDown, ChevronRight, Cpu, Layers, Filter, ListFilter, Clock, Activity, Sparkles,
+  RefreshCw, Building2, ChevronDown, ChevronRight, Cpu, Layers, Filter, ListFilter, Clock, Activity, Sparkles,
   LineChart,
   ListChecks, ListX, Folder, Briefcase,
 } from 'lucide-react';
 import { apiUrl } from '../utils/basePath';
 import { ClearableFieldFrame, FIELD_CLEAR_PAD_RIGHT } from './FieldClearButton';
-import { useExpanded } from '../utils/buildingExpansion';
+import { registerDescendants, useExpanded } from '../utils/buildingExpansion';
 import { clearDeviceSelection, setOnlySelected, useBuildingSelection, useDeviceSelected } from '../utils/buildingSelection';
 import { GaNameWidthContext } from '../utils/gaNameWidth';
 import { useLastSeenValues } from '../hooks/useLastSeenValues';
@@ -119,13 +119,12 @@ export interface BuildingData {
 }
 
 interface BuildingOverlayProps {
-  onClose: () => void;
-  /** Add a device's individual address to the source filter. */
-  onFilterDevice: (pa: string) => void;
+  /** Add a device's individual address to the source filter. Ctrl keeps the others. */
+  onFilterDevice: (pa: string, exclusive?: boolean) => void;
   /** Add several devices to the source filter, e.g. all of a trade (#420). */
-  onFilterDevices?: (pas: string[]) => void;
+  onFilterDevices?: (pas: string[], exclusive?: boolean) => void;
   /** Add a set of connected group addresses to the target filter. */
-  onFilterGAs: (addresses: string[]) => void;
+  onFilterGAs: (addresses: string[], exclusive?: boolean) => void;
   /** Open the last-seen overlay for one or more addresses. */
   onLastSeen: (address: string | string[], mode: 'ga' | 'pa') => void;
   /** Open the visualization panel plotting one or more group addresses (#307). */
@@ -196,6 +195,65 @@ const sortSpaces = (spaces: SpaceNode[]): SpaceNode[] =>
     const nameB = b.name || b.type || '';
     return nameA.localeCompare(nameB, undefined, { numeric: true, sensitivity: 'base' });
   });
+
+function koTreeDescendantKeys(path: string, node: KoTreeNode, byId: Map<string, Ko>): string[] {
+  const keys: string[] = [];
+  node.nodes.forEach((child, i) => {
+    const childPath = `${path}/${child.id}#${i}`;
+    keys.push(`tree:${childPath}`, ...koTreeDescendantKeys(childPath, child, byId));
+  });
+  sortKos(node.ko_ids.map(id => byId.get(id)).filter((k): k is Ko => !!k))
+    .forEach((ko, i) => keys.push(`ko:${path}:${ko.id ?? ko.number}-${i}`));
+  return keys;
+}
+
+function deviceDescendantKeys(device: DeviceNode): string[] {
+  if (device.tree && device.tree.length > 0) {
+    const byId = kosById(device);
+    const keys: string[] = [];
+    device.tree.forEach((node, i) => {
+      const path = `${device.address}:${node.id}#${i}`;
+      keys.push(`tree:${path}`, ...koTreeDescendantKeys(path, node, byId));
+    });
+    const inTree = treeKoIds(device.tree);
+    const loose = sortKos([...device.channels.flatMap(c => c.kos), ...device.kos]
+      .filter(k => !k.id || !inTree.has(k.id)));
+    loose.forEach((ko, i) => keys.push(`ko:${device.address}:${ko.id ?? ko.number}-${i}`));
+    return keys;
+  }
+  const keys: string[] = [];
+  for (const ch of device.channels) {
+    keys.push(`ch:${device.address}:${ch.id}`);
+    sortKos(ch.kos).forEach((ko, i) => keys.push(`ko:${device.address}:${ch.id}:${ko.number}-${i}`));
+  }
+  sortKos(device.kos).forEach((ko, i) => keys.push(`ko:${device.address}:${ko.number}-${i}`));
+  return keys;
+}
+
+function spaceDescendantKeys(space: SpaceNode, path: string): string[] {
+  const keys: string[] = [];
+  sortSpaces(space.spaces).forEach((sub, i) => {
+    const subPath = `${path}/${sub.type}:${sub.name}#${i}`;
+    keys.push(`space:${subPath}`, ...spaceDescendantKeys(sub, subPath));
+  });
+  for (const func of space.functions ?? []) keys.push(`func:${func.id}`);
+  for (const device of space.devices) keys.push(`dev:${device.address}`, ...deviceDescendantKeys(device));
+  return keys;
+}
+
+function tradeDescendantKeys(trade: TradeNode, path: string, byAddress: Map<string, DeviceNode>): string[] {
+  const keys: string[] = [];
+  trade.trades.forEach((sub, i) => {
+    const subPath = `${path}/${sub.id}#${i}`;
+    keys.push(`trade:${subPath}`, ...tradeDescendantKeys(sub, subPath, byAddress));
+  });
+  for (const addr of trade.devices) {
+    keys.push(`dev:${addr}`);
+    const device = byAddress.get(addr);
+    if (device) keys.push(...deviceDescendantKeys(device));
+  }
+  return keys;
+}
 
 // ── Search matching helpers ─────────────────────────────────────────────────────
 
@@ -300,7 +358,7 @@ const KoRow: React.FC<{
   ko: Ko;
   koKey: string;
   depth: number;
-  onFilterGAs: (addresses: string[]) => void;
+  onFilterGAs: (addresses: string[], exclusive?: boolean) => void;
   onLastSeen: (address: string | string[], mode: 'ga' | 'pa') => void;
   onVisualizeGAs: (addresses: string[]) => void;
   onGotoTelegram?: (telegram: Telegram) => void;
@@ -308,9 +366,11 @@ const KoRow: React.FC<{
   sendPanelAddresses?: ReadonlySet<string>;
   activeSendJobAddresses?: ReadonlySet<string>;
   latestTelegram?: Telegram | null;
+  siblingKeys?: readonly string[];
 }> = ({ ko, koKey, depth, onFilterGAs, onLastSeen, onVisualizeGAs, onGotoTelegram, writeEnabled,
-  sendPanelAddresses, activeSendJobAddresses, latestTelegram }) => {
+  sendPanelAddresses, activeSendJobAddresses, latestTelegram, siblingKeys = [] }) => {
   const [open, toggle] = useExpanded(`ko:${koKey}`, false);
+  registerDescendants(`ko:${koKey}`, []);
   const dpt = formatDpt(ko.dpts);
   const gaAddresses = useMemo(() => ko.group_addresses.map(g => g.address), [ko.group_addresses]);
   const hasGAs = gaAddresses.length > 0;
@@ -345,7 +405,7 @@ const KoRow: React.FC<{
     <div>
     <div
       style={{ ...rowStyle(depth), cursor: hasGAs ? 'pointer' : 'default' }}
-      onClick={() => hasGAs && toggle()}
+      onClick={e => hasGAs && toggle(e, siblingKeys)}
       onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-hover)')}
       onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
     >
@@ -474,7 +534,7 @@ const KoRow: React.FC<{
           <button
             style={iconBtnStyle}
             title={`Filter by connected group address${gaAddresses.length > 1 ? 'es' : ''}`}
-            onClick={e => { e.stopPropagation(); onFilterGAs(gaAddresses); }}
+            onClick={e => { e.stopPropagation(); onFilterGAs(gaAddresses, !(e.ctrlKey || e.metaKey)); }}
             onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
             onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
           >
@@ -521,8 +581,8 @@ const DeviceRow: React.FC<{
   device: DeviceNode;
   depth: number;
   query: string;
-  onFilterDevice: (pa: string) => void;
-  onFilterGAs: (addresses: string[]) => void;
+  onFilterDevice: (pa: string, exclusive?: boolean) => void;
+  onFilterGAs: (addresses: string[], exclusive?: boolean) => void;
   onLastSeen: (address: string | string[], mode: 'ga' | 'pa') => void;
   onVisualizeGAs: (addresses: string[]) => void;
   onDeviceStatus: (device: DeviceNode) => void;
@@ -531,20 +591,29 @@ const DeviceRow: React.FC<{
   sendPanelAddresses?: ReadonlySet<string>;
   activeSendJobAddresses?: ReadonlySet<string>;
   latestTelegram?: Telegram | null;
+  siblingKeys?: readonly string[];
 }> = ({ device, depth, query, onFilterDevice, onFilterGAs, onLastSeen, onVisualizeGAs, onDeviceStatus, onGotoTelegram, writeEnabled,
-  sendPanelAddresses, activeSendJobAddresses, latestTelegram }) => {
+  sendPanelAddresses, activeSendJobAddresses, latestTelegram, siblingKeys = [] }) => {
   const [open, toggle] = useExpanded(`dev:${device.address}`, false);
+  registerDescendants(`dev:${device.address}`, deviceDescendantKeys(device));
   const koCount = device.channels.reduce((s, c) => s + c.kos.length, 0) + device.kos.length;
   const hasChildren = koCount > 0;
   const effectiveOpen = open || !!query;
   const allGAs = useMemo(() => deviceGAs(device), [device]);
   const [ticked, toggleTicked] = useDeviceSelected(device.address);
+  const hasTree = !!(device.tree && device.tree.length > 0);
+  const channelRows = hasTree ? [] : device.channels
+    .map(ch => ({ ch, visibleKos: sortKos(query ? ch.kos.filter(k => koMatches(k, query)) : ch.kos) }))
+    .filter(row => row.visibleKos.length > 0);
+  const channelSiblingKeys = channelRows.map(row => `ch:${device.address}:${row.ch.id}`);
+  const looseKos = hasTree ? [] : sortKos(query ? device.kos.filter(k => koMatches(k, query)) : device.kos);
+  const looseKoKeys = looseKos.map((ko, i) => `ko:${device.address}:${ko.number}-${i}`);
 
   return (
     <div>
       <div
         style={{ ...rowStyle(depth), cursor: hasChildren ? 'pointer' : 'default' }}
-        onClick={() => hasChildren && toggle()}
+        onClick={e => hasChildren && toggle(e, siblingKeys)}
         onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-hover)')}
         onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
       >
@@ -573,7 +642,7 @@ const DeviceRow: React.FC<{
         <button
           style={iconBtnStyle}
           title="Filter by this device (source)"
-          onClick={e => { e.stopPropagation(); onFilterDevice(device.address); }}
+          onClick={e => { e.stopPropagation(); onFilterDevice(device.address, !(e.ctrlKey || e.metaKey)); }}
           onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
           onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
         >
@@ -583,7 +652,7 @@ const DeviceRow: React.FC<{
           <button
             style={iconBtnStyle}
             title={`Filter all ${allGAs.length} group address${allGAs.length > 1 ? 'es' : ''} of this device (targets)`}
-            onClick={e => { e.stopPropagation(); onFilterGAs(allGAs); }}
+            onClick={e => { e.stopPropagation(); onFilterGAs(allGAs, !(e.ctrlKey || e.metaKey)); }}
             onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
             onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
           >
@@ -629,22 +698,20 @@ const DeviceRow: React.FC<{
           onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} latestTelegram={latestTelegram}
         />
       )}
-      {effectiveOpen && hasChildren && !(device.tree && device.tree.length > 0) && (
+      {effectiveOpen && hasChildren && !hasTree && (
         <div>
-          {device.channels.map(ch => {
-            const visibleKos = sortKos(query ? ch.kos.filter(k => koMatches(k, query)) : ch.kos);
-            if (visibleKos.length === 0) return null;
-            return (
-              <ChannelRow
-                key={ch.id} channel={ch} deviceAddress={device.address} visibleKos={visibleKos} depth={depth + 1}
-                query={query} onFilterGAs={onFilterGAs} onLastSeen={onLastSeen} onVisualizeGAs={onVisualizeGAs}
-                onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} sendPanelAddresses={sendPanelAddresses} activeSendJobAddresses={activeSendJobAddresses} latestTelegram={latestTelegram}
-              />
-            );
-          })}
-          {sortKos(query ? device.kos.filter(k => koMatches(k, query)) : device.kos).map((ko, i) => (
+          {channelRows.map(({ ch, visibleKos }) => (
+            <ChannelRow
+              key={ch.id} channel={ch} deviceAddress={device.address} visibleKos={visibleKos} depth={depth + 1}
+              siblingKeys={channelSiblingKeys}
+              query={query} onFilterGAs={onFilterGAs} onLastSeen={onLastSeen} onVisualizeGAs={onVisualizeGAs}
+              onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} sendPanelAddresses={sendPanelAddresses} activeSendJobAddresses={activeSendJobAddresses} latestTelegram={latestTelegram}
+            />
+          ))}
+          {looseKos.map((ko, i) => (
             <KoRow
               key={`${ko.number}-${i}`} ko={ko} koKey={`${device.address}:${ko.number}-${i}`}
+              siblingKeys={looseKoKeys}
               depth={depth + 1} onFilterGAs={onFilterGAs} onLastSeen={onLastSeen} onVisualizeGAs={onVisualizeGAs}
               onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} sendPanelAddresses={sendPanelAddresses} activeSendJobAddresses={activeSendJobAddresses} latestTelegram={latestTelegram}
             />
@@ -656,7 +723,7 @@ const DeviceRow: React.FC<{
 };
 
 type KoRowHandlers = {
-  onFilterGAs: (addresses: string[]) => void;
+  onFilterGAs: (addresses: string[], exclusive?: boolean) => void;
   onLastSeen: (address: string | string[], mode: 'ga' | 'pa') => void;
   onVisualizeGAs: (addresses: string[]) => void;
   onGotoTelegram?: (telegram: Telegram) => void;
@@ -673,16 +740,21 @@ const DeviceKoTree: React.FC<{ device: DeviceNode; depth: number; query: string 
     const inTree = treeKoIds(device.tree ?? []);
     return [...device.channels.flatMap(c => c.kos), ...device.kos].filter(k => !k.id || !inTree.has(k.id));
   }, [device]);
+  const tree = device.tree ?? [];
+  const treeKeys = tree.map((node, i) => `tree:${device.address}:${node.id}#${i}`);
+  const looseShown = sortKos(query ? loose.filter(k => koMatches(k, query)) : loose);
+  const looseKeys = looseShown.map((ko, i) => `ko:${device.address}:${ko.id ?? ko.number}-${i}`);
   return (
     <div>
-      {(device.tree ?? []).map((node, i) => (
+      {tree.map((node, i) => (
         <KoTreeRow
           key={`${node.id}-${i}`} node={node} byId={byId} path={`${device.address}:${node.id}#${i}`}
+          siblingKeys={treeKeys}
           depth={depth} query={query} {...handlers}
         />
       ))}
-      {sortKos(query ? loose.filter(k => koMatches(k, query)) : loose).map((ko, i) => (
-        <KoRow key={`${ko.id ?? ko.number}-${i}`} ko={ko} koKey={`${device.address}:${ko.id ?? ko.number}-${i}`} depth={depth} {...handlers} />
+      {looseShown.map((ko, i) => (
+        <KoRow key={`${ko.id ?? ko.number}-${i}`} ko={ko} koKey={`${device.address}:${ko.id ?? ko.number}-${i}`} siblingKeys={looseKeys} depth={depth} {...handlers} />
       ))}
     </div>
   );
@@ -694,19 +766,22 @@ const KoTreeRow: React.FC<{
   path: string;
   depth: number;
   query: string;
-} & KoRowHandlers> = ({ node, byId, path, depth, query, ...handlers }) => {
+} & KoRowHandlers & { siblingKeys?: readonly string[] }> = ({ node, byId, path, depth, query, siblingKeys = [], ...handlers }) => {
   const [open, toggle] = useExpanded(`tree:${path}`, false);
+  registerDescendants(`tree:${path}`, koTreeDescendantKeys(path, node, byId));
   const count = useMemo(() => nodeKoCount(node, byId, query), [node, byId, query]);
   const allGAs = useMemo(() => nodeGAs(node, byId), [node, byId]);
   if (count === 0) return null;
   const effectiveOpen = open || !!query;
   const Icon = node.type === 'Channel' ? Layers : Folder;
   const kos = sortKos(nodeKos(node, byId, query));
+  const childKeys = node.nodes.map((child, i) => `tree:${path}/${child.id}#${i}`);
+  const koKeys = kos.map((ko, i) => `ko:${path}:${ko.id ?? ko.number}-${i}`);
   return (
     <div>
       <div
         style={{ ...rowStyle(depth), cursor: 'pointer' }}
-        onClick={() => toggle()}
+        onClick={e => toggle(e, siblingKeys)}
         onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-hover)')}
         onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
       >
@@ -725,7 +800,7 @@ const KoTreeRow: React.FC<{
           <button
             style={iconBtnStyle}
             title={`Filter all ${allGAs.length} group address${allGAs.length > 1 ? 'es' : ''} in this ${node.type === 'Channel' ? 'channel' : 'folder'} (targets)`}
-            onClick={e => { e.stopPropagation(); handlers.onFilterGAs(allGAs); }}
+            onClick={e => { e.stopPropagation(); handlers.onFilterGAs(allGAs, !(e.ctrlKey || e.metaKey)); }}
             onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
             onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
           >
@@ -738,11 +813,12 @@ const KoTreeRow: React.FC<{
           {node.nodes.map((child, i) => (
             <KoTreeRow
               key={`${child.id}-${i}`} node={child} byId={byId} path={`${path}/${child.id}#${i}`}
+              siblingKeys={childKeys}
               depth={depth + 1} query={query} {...handlers}
             />
           ))}
           {kos.map((ko, i) => (
-            <KoRow key={`${ko.id ?? ko.number}-${i}`} ko={ko} koKey={`${path}:${ko.id ?? ko.number}-${i}`} depth={depth + 1} {...handlers} />
+            <KoRow key={`${ko.id ?? ko.number}-${i}`} ko={ko} koKey={`${path}:${ko.id ?? ko.number}-${i}`} siblingKeys={koKeys} depth={depth + 1} {...handlers} />
           ))}
         </div>
       )}
@@ -756,7 +832,7 @@ const ChannelRow: React.FC<{
   visibleKos: Ko[];
   depth: number;
   query: string;
-  onFilterGAs: (addresses: string[]) => void;
+  onFilterGAs: (addresses: string[], exclusive?: boolean) => void;
   onLastSeen: (address: string | string[], mode: 'ga' | 'pa') => void;
   onVisualizeGAs: (addresses: string[]) => void;
   onGotoTelegram?: (telegram: Telegram) => void;
@@ -764,16 +840,22 @@ const ChannelRow: React.FC<{
   sendPanelAddresses?: ReadonlySet<string>;
   activeSendJobAddresses?: ReadonlySet<string>;
   latestTelegram?: Telegram | null;
+  siblingKeys?: readonly string[];
 }> = ({ channel, deviceAddress, visibleKos, depth, query, onFilterGAs, onLastSeen, onVisualizeGAs, onGotoTelegram, writeEnabled,
-  sendPanelAddresses, activeSendJobAddresses, latestTelegram }) => {
+  sendPanelAddresses, activeSendJobAddresses, latestTelegram, siblingKeys = [] }) => {
   const [open, toggle] = useExpanded(`ch:${deviceAddress}:${channel.id}`, false);
+  registerDescendants(
+    `ch:${deviceAddress}:${channel.id}`,
+    visibleKos.map((ko, i) => `ko:${deviceAddress}:${channel.id}:${ko.number}-${i}`),
+  );
   const effectiveOpen = open || !!query;
   const allGAs = useMemo(() => channelGAs(channel), [channel]);
+  const koKeys = visibleKos.map((ko, i) => `ko:${deviceAddress}:${channel.id}:${ko.number}-${i}`);
   return (
     <div>
       <div
         style={{ ...rowStyle(depth), cursor: 'pointer' }}
-        onClick={() => toggle()}
+        onClick={e => toggle(e, siblingKeys)}
         onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-hover)')}
         onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
       >
@@ -789,7 +871,7 @@ const ChannelRow: React.FC<{
           <button
             style={iconBtnStyle}
             title={`Filter all ${allGAs.length} group address${allGAs.length > 1 ? 'es' : ''} in this channel (targets)`}
-            onClick={e => { e.stopPropagation(); onFilterGAs(allGAs); }}
+            onClick={e => { e.stopPropagation(); onFilterGAs(allGAs, !(e.ctrlKey || e.metaKey)); }}
             onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
             onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
           >
@@ -800,6 +882,7 @@ const ChannelRow: React.FC<{
       {effectiveOpen && visibleKos.map((ko, i) => (
         <KoRow
           key={`${ko.number}-${i}`} ko={ko} koKey={`${deviceAddress}:${channel.id}:${ko.number}-${i}`}
+          siblingKeys={koKeys}
           depth={depth + 1} onFilterGAs={onFilterGAs} onLastSeen={onLastSeen} onVisualizeGAs={onVisualizeGAs}
           onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} sendPanelAddresses={sendPanelAddresses} activeSendJobAddresses={activeSendJobAddresses} latestTelegram={latestTelegram}
         />
@@ -814,7 +897,7 @@ const FunctionRow: React.FC<{
   func: FunctionNode;
   depth: number;
   query: string;
-  onFilterGAs: (addresses: string[]) => void;
+  onFilterGAs: (addresses: string[], exclusive?: boolean) => void;
   onLastSeen: (address: string | string[], mode: 'ga' | 'pa') => void;
   onVisualizeGAs: (addresses: string[]) => void;
   onGotoTelegram?: (telegram: Telegram) => void;
@@ -822,9 +905,11 @@ const FunctionRow: React.FC<{
   sendPanelAddresses?: ReadonlySet<string>;
   activeSendJobAddresses?: ReadonlySet<string>;
   latestTelegram?: Telegram | null;
+  siblingKeys?: readonly string[];
 }> = ({ func, depth, query, onFilterGAs, onLastSeen, onVisualizeGAs, onGotoTelegram, writeEnabled,
-  sendPanelAddresses, activeSendJobAddresses, latestTelegram }) => {
+  sendPanelAddresses, activeSendJobAddresses, latestTelegram, siblingKeys = [] }) => {
   const [open, toggle] = useExpanded(`func:${func.id}`, false);
+  registerDescendants(`func:${func.id}`, []);
   const effectiveOpen = open || !!query;
   const allGAs = useMemo(() => func.group_addresses.map(g => g.address), [func]);
 
@@ -832,7 +917,7 @@ const FunctionRow: React.FC<{
     <div>
       <div
         style={{ ...rowStyle(depth), cursor: 'pointer' }}
-        onClick={() => toggle()}
+        onClick={e => toggle(e, siblingKeys)}
         onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-hover)')}
         onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
       >
@@ -878,7 +963,7 @@ const FunctionRow: React.FC<{
             <button
               style={iconBtnStyle}
               title={`Filter all ${allGAs.length} group address${allGAs.length > 1 ? 'es' : ''} of this function`}
-              onClick={e => { e.stopPropagation(); onFilterGAs(allGAs); }}
+              onClick={e => { e.stopPropagation(); onFilterGAs(allGAs, !(e.ctrlKey || e.metaKey)); }}
               onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
               onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
             >
@@ -925,8 +1010,8 @@ const SpaceRow: React.FC<{
   path: string;
   depth: number;
   query: string;
-  onFilterDevice: (pa: string) => void;
-  onFilterGAs: (addresses: string[]) => void;
+  onFilterDevice: (pa: string, exclusive?: boolean) => void;
+  onFilterGAs: (addresses: string[], exclusive?: boolean) => void;
   onLastSeen: (address: string | string[], mode: 'ga' | 'pa') => void;
   onVisualizeGAs: (addresses: string[]) => void;
   onDeviceStatus: (device: DeviceNode) => void;
@@ -935,9 +1020,11 @@ const SpaceRow: React.FC<{
   sendPanelAddresses?: ReadonlySet<string>;
   activeSendJobAddresses?: ReadonlySet<string>;
   latestTelegram?: Telegram | null;
+  siblingKeys?: readonly string[];
 }> = ({ space, path, depth, query, onFilterDevice, onFilterGAs, onLastSeen, onVisualizeGAs, onDeviceStatus, onGotoTelegram, writeEnabled,
-  sendPanelAddresses, activeSendJobAddresses, latestTelegram }) => {
+  sendPanelAddresses, activeSendJobAddresses, latestTelegram, siblingKeys = [] }) => {
   const [open, toggle] = useExpanded(`space:${path}`, depth < 2);
+  registerDescendants(`space:${path}`, spaceDescendantKeys(space, path));
   const { selected, hideOthers } = useBuildingSelection();
   if (query && !spaceMatches(space, query)) return null;
   // Only ticked devices (#505): spaces without one disappear, the rest open
@@ -951,12 +1038,16 @@ const SpaceRow: React.FC<{
   const visibleFunctions = !space.functions || hideOthers
     ? []
     : (query ? space.functions.filter(f => functionMatches(f, query)) : space.functions);
+  const subSpaces = sortSpaces(space.spaces);
+  const spaceKeys = subSpaces.map((sub, i) => `space:${path}/${sub.type}:${sub.name}#${i}`);
+  const funcKeys = visibleFunctions.map(func => `func:${func.id}`);
+  const deviceKeys = visibleDevices.map(d => `dev:${d.address}`);
 
   return (
     <div>
       <div
         style={{ ...rowStyle(depth), cursor: hasChildren ? 'pointer' : 'default' }}
-        onClick={() => hasChildren && toggle()}
+        onClick={e => hasChildren && toggle(e, siblingKeys)}
         onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-hover)')}
         onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
       >
@@ -973,9 +1064,10 @@ const SpaceRow: React.FC<{
       </div>
       {effectiveOpen && (
         <div>
-          {sortSpaces(space.spaces).map((sub, i) => (
+          {subSpaces.map((sub, i) => (
             <SpaceRow
               key={`${sub.name}-${i}`} space={sub} path={`${path}/${sub.type}:${sub.name}#${i}`} depth={depth + 1} query={query}
+              siblingKeys={spaceKeys}
               onFilterDevice={onFilterDevice} onFilterGAs={onFilterGAs} onLastSeen={onLastSeen} onVisualizeGAs={onVisualizeGAs}
               onDeviceStatus={onDeviceStatus} onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} sendPanelAddresses={sendPanelAddresses} activeSendJobAddresses={activeSendJobAddresses} latestTelegram={latestTelegram}
             />
@@ -983,6 +1075,7 @@ const SpaceRow: React.FC<{
           {visibleFunctions.map((func, i) => (
             <FunctionRow
               key={`${func.id}-${i}`} func={func} depth={depth + 1} query={query}
+              siblingKeys={funcKeys}
               onFilterGAs={onFilterGAs} onLastSeen={onLastSeen} onVisualizeGAs={onVisualizeGAs}
               onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} sendPanelAddresses={sendPanelAddresses} activeSendJobAddresses={activeSendJobAddresses} latestTelegram={latestTelegram}
             />
@@ -990,6 +1083,7 @@ const SpaceRow: React.FC<{
           {visibleDevices.map(device => (
             <DeviceRow
               key={device.address} device={device} depth={depth + 1} query={query}
+              siblingKeys={deviceKeys}
               onFilterDevice={onFilterDevice} onFilterGAs={onFilterGAs} onLastSeen={onLastSeen} onVisualizeGAs={onVisualizeGAs}
               onDeviceStatus={onDeviceStatus} onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} sendPanelAddresses={sendPanelAddresses} activeSendJobAddresses={activeSendJobAddresses} latestTelegram={latestTelegram}
             />
@@ -1017,17 +1111,19 @@ const TradeRow: React.FC<{
   depth: number;
   query: string;
   byAddress: Map<string, DeviceNode>;
-  onFilterDevice: (pa: string) => void;
-  onFilterDevices?: (pas: string[]) => void;
-  onFilterGAs: (addresses: string[]) => void;
+  onFilterDevice: (pa: string, exclusive?: boolean) => void;
+  onFilterDevices?: (pas: string[], exclusive?: boolean) => void;
+  onFilterGAs: (addresses: string[], exclusive?: boolean) => void;
   onLastSeen: (address: string | string[], mode: 'ga' | 'pa') => void;
   onVisualizeGAs: (addresses: string[]) => void;
   onDeviceStatus: (device: DeviceNode) => void;
   onGotoTelegram?: (telegram: Telegram) => void;
   writeEnabled?: boolean;
   latestTelegram?: Telegram | null;
-}> = ({ trade, path, depth, query, byAddress, onFilterDevices, ...rest }) => {
+  siblingKeys?: readonly string[];
+}> = ({ trade, path, depth, query, byAddress, onFilterDevices, siblingKeys = [], ...rest }) => {
   const [open, toggle] = useExpanded(`trade:${path}`, depth < 1);
+  registerDescendants(`trade:${path}`, tradeDescendantKeys(trade, path, byAddress));
   const { selected, hideOthers } = useBuildingSelection();
   const addresses = useMemo(() => tradeDevices(trade), [trade]);
   const allGAs = useMemo(
@@ -1043,12 +1139,14 @@ const TradeRow: React.FC<{
     .filter((d): d is DeviceNode => !!d)
     .filter(d => !query || deviceMatches(d, query))
     .filter(d => !hideOthers || selected.has(d.address));
+  const tradeKeys = trade.trades.map((sub, i) => `trade:${path}/${sub.id}#${i}`);
+  const deviceKeys = devices.map(device => `dev:${device.address}`);
 
   return (
     <div>
       <div
         style={{ ...rowStyle(depth), cursor: hasChildren ? 'pointer' : 'default' }}
-        onClick={() => hasChildren && toggle()}
+        onClick={e => hasChildren && toggle(e, siblingKeys)}
         onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-hover)')}
         onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
       >
@@ -1072,7 +1170,7 @@ const TradeRow: React.FC<{
           <button
             style={iconBtnStyle}
             title={`Filter by the ${addresses.length} device${addresses.length > 1 ? 's' : ''} of this trade (sources)`}
-            onClick={e => { e.stopPropagation(); onFilterDevices(addresses); }}
+            onClick={e => { e.stopPropagation(); onFilterDevices(addresses, !(e.ctrlKey || e.metaKey)); }}
             onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
             onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
           >
@@ -1083,7 +1181,7 @@ const TradeRow: React.FC<{
           <button
             style={iconBtnStyle}
             title={`Filter all ${allGAs.length} group address${allGAs.length > 1 ? 'es' : ''} of this trade's devices (targets)`}
-            onClick={e => { e.stopPropagation(); rest.onFilterGAs(allGAs); }}
+            onClick={e => { e.stopPropagation(); rest.onFilterGAs(allGAs, !(e.ctrlKey || e.metaKey)); }}
             onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
             onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
           >
@@ -1096,11 +1194,12 @@ const TradeRow: React.FC<{
           {trade.trades.map((sub, i) => (
             <TradeRow
               key={`${sub.id}-${i}`} trade={sub} path={`${path}/${sub.id}#${i}`} depth={depth + 1} query={query}
+              siblingKeys={tradeKeys}
               byAddress={byAddress} onFilterDevices={onFilterDevices} {...rest}
             />
           ))}
           {devices.map(device => (
-            <DeviceRow key={device.address} device={device} depth={depth + 1} query={query} {...rest} />
+            <DeviceRow key={device.address} device={device} depth={depth + 1} query={query} siblingKeys={deviceKeys} {...rest} />
           ))}
         </div>
       )}
@@ -1123,7 +1222,7 @@ const devicesByAddress = (data: BuildingData): Map<string, DeviceNode> => {
 // ── Main overlay ────────────────────────────────────────────────────────────────
 
 export const BuildingOverlay: React.FC<BuildingOverlayProps> = ({
-  onClose, onFilterDevice, onFilterDevices, onFilterGAs, onLastSeen, onVisualizeGAs, onDeviceStatus, onGotoTelegram, writeEnabled,
+  onFilterDevice, onFilterDevices, onFilterGAs, onLastSeen, onVisualizeGAs, onDeviceStatus, onGotoTelegram, writeEnabled,
   sendPanelAddresses, activeSendJobAddresses, latestTelegram,
   searchQuery: searchQueryProp, onSearchQueryChange,
 }) => {
@@ -1192,11 +1291,19 @@ export const BuildingOverlay: React.FC<BuildingOverlayProps> = ({
       {/* Header */}
       <div style={{
         display: 'flex', alignItems: 'center', gap: '0.75rem',
-        padding: '0.75rem 1rem', borderBottom: '1px solid var(--border-color)',
-        flexShrink: 0, background: 'var(--bg-subtle)',
+        boxSizing: 'border-box', height: 39,
+        padding: '0.45rem 0.85rem 0.35rem',
+        flexShrink: 0, minWidth: 0,
+        background: 'linear-gradient(var(--bg-panel), var(--bg-panel)), var(--bg-dark)',
       }}>
-        <Building2 size={16} style={{ color: 'var(--accent-primary)', flexShrink: 0 }} />
-        <span style={{ fontWeight: 700, fontSize: '0.9rem', color: 'var(--text-main)' }}>Building Structure</span>
+        <span style={{
+          display: 'flex', alignItems: 'center', gap: '0.45rem',
+          fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-main)',
+          whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0,
+        }}>
+          <Building2 size={16} style={{ color: 'var(--accent-primary)', flexShrink: 0 }} aria-hidden />
+          Building Structure
+        </span>
         {trades.length > 0 && (
           <div role="group" aria-label="Organise by" style={{ display: 'flex', border: '1px solid var(--border-color)', borderRadius: 6, overflow: 'hidden' }}>
             {(['locations', 'trades'] as const).map(v => (
@@ -1265,9 +1372,6 @@ export const BuildingOverlay: React.FC<BuildingOverlayProps> = ({
         >
           <RefreshCw size={14} style={isLoading ? { animation: 'spin 1s linear infinite' } : undefined} />
         </button>
-        <button onClick={onClose} style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--text-dim)', padding: '0.2rem', display: 'flex' }}>
-          <X size={16} />
-        </button>
       </div>
 
       {/* Content */}
@@ -1287,6 +1391,7 @@ export const BuildingOverlay: React.FC<BuildingOverlayProps> = ({
               {trades.map((trade, i) => (
                 <TradeRow
                   key={`${trade.id}-${i}`} trade={trade} path={`${trade.id}#${i}`} depth={0} query={query} byAddress={byAddress}
+                  siblingKeys={trades.map((row, n) => `trade:${row.id}#${n}`)}
                   onFilterDevice={onFilterDevice} onFilterDevices={onFilterDevices} onFilterGAs={onFilterGAs} onLastSeen={onLastSeen}
                   onVisualizeGAs={onVisualizeGAs} onDeviceStatus={onDeviceStatus} onGotoTelegram={onGotoTelegram}
                   writeEnabled={writeEnabled} latestTelegram={latestTelegram}
@@ -1300,6 +1405,7 @@ export const BuildingOverlay: React.FC<BuildingOverlayProps> = ({
                   {withoutTrade.map(device => (
                     <DeviceRow
                       key={device.address} device={device} depth={1} query={query}
+                      siblingKeys={withoutTrade.map(row => `dev:${row.address}`)}
                       onFilterDevice={onFilterDevice} onFilterGAs={onFilterGAs} onLastSeen={onLastSeen} onVisualizeGAs={onVisualizeGAs}
                       onDeviceStatus={onDeviceStatus} onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} latestTelegram={latestTelegram}
                     />
@@ -1308,9 +1414,10 @@ export const BuildingOverlay: React.FC<BuildingOverlayProps> = ({
               )}
             </>
           )}
-          {!showTrades && sortSpaces(data.tree).map((space, i) => (
+          {!showTrades && sortSpaces(data.tree).map((space, i, spaces) => (
             <SpaceRow
               key={`${space.name}-${i}`} space={space} path={`${space.type}:${space.name}#${i}`} depth={0} query={query}
+              siblingKeys={spaces.map((row, n) => `space:${row.type}:${row.name}#${n}`)}
               onFilterDevice={onFilterDevice} onFilterGAs={onFilterGAs} onLastSeen={onLastSeen} onVisualizeGAs={onVisualizeGAs}
               onDeviceStatus={onDeviceStatus} onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} sendPanelAddresses={sendPanelAddresses} activeSendJobAddresses={activeSendJobAddresses} latestTelegram={latestTelegram}
             />
@@ -1324,6 +1431,7 @@ export const BuildingOverlay: React.FC<BuildingOverlayProps> = ({
               {visibleUnassigned.map(device => (
                 <DeviceRow
                   key={device.address} device={device} depth={1} query={query}
+                  siblingKeys={visibleUnassigned.map(row => `dev:${row.address}`)}
                   onFilterDevice={onFilterDevice} onFilterGAs={onFilterGAs} onLastSeen={onLastSeen} onVisualizeGAs={onVisualizeGAs}
                   onDeviceStatus={onDeviceStatus} onGotoTelegram={onGotoTelegram} writeEnabled={writeEnabled} sendPanelAddresses={sendPanelAddresses} activeSendJobAddresses={activeSendJobAddresses} latestTelegram={latestTelegram}
                 />

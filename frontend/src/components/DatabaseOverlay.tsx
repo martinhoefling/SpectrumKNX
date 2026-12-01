@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { X, RefreshCw, Database, Trash2, HardDrive, AlertTriangle } from 'lucide-react';
+import { X, RefreshCw, Trash2, HardDrive, AlertTriangle } from 'lucide-react';
 import { apiUrl } from '../utils/basePath';
 import { ClearableFieldFrame, FIELD_CLEAR_PAD_RIGHT } from './FieldClearButton';
+import { TelegramExportSection, TelegramImportSection } from './ImportExportView';
 
 interface DatabaseInfo {
   backend: string;
@@ -21,7 +22,8 @@ interface PurgePreview {
 }
 
 interface DatabaseOverlayProps {
-  onClose: () => void;
+  /** When set, shows a close control in the header. */
+  onClose?: () => void;
 }
 
 function formatBytes(bytes: number | null): string {
@@ -149,15 +151,9 @@ export const DatabaseOverlay: React.FC<DatabaseOverlayProps> = ({ onClose }) => 
   const busy = isPurging || isOptimizing;
 
   return (
-    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-      {/* Header */}
-      <div style={{
-        display: 'flex', alignItems: 'center', gap: '0.75rem',
-        padding: '0.75rem 1rem', borderBottom: '1px solid var(--border-color)',
-        flexShrink: 0, background: 'var(--bg-subtle)',
-      }}>
-        <Database size={16} style={{ color: 'var(--accent-primary)', flexShrink: 0 }} />
-        <span style={{ fontWeight: 700, fontSize: '0.9rem', color: 'var(--text-main)' }}>Database Maintenance</span>
+    <div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1.5rem' }}>
+        <h2 style={{ margin: 0, fontSize: '1.1rem' }}>Storage</h2>
         {info && (
           <span style={{ fontSize: '0.75rem', color: 'var(--text-dim)', background: 'var(--bg-tag)', padding: '0.15rem 0.5rem', borderRadius: '999px', border: '1px solid var(--border-color)' }}>
             {info.backend}
@@ -176,14 +172,16 @@ export const DatabaseOverlay: React.FC<DatabaseOverlayProps> = ({ onClose }) => 
         >
           <RefreshCw size={14} style={isLoading ? { animation: 'spin 1s linear infinite' } : undefined} />
         </button>
-        <button onClick={onClose} style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--text-dim)', padding: '0.2rem', display: 'flex' }}>
-          <X size={16} />
-        </button>
+        {onClose && (
+          <button onClick={onClose} style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--text-dim)', padding: '0.2rem', display: 'flex' }}>
+            <X size={16} />
+          </button>
+        )}
       </div>
 
-      {/* Content */}
-      <div style={{ flex: 1, overflowY: 'auto', padding: '1.5rem' }}>
-        <div style={{ maxWidth: 720, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '2rem' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem' }}>
+          <TelegramImportSection />
+
           {!info && isLoading && (
             <div style={{ textAlign: 'center', color: 'var(--text-dim)', padding: '3rem' }}>Loading…</div>
           )}
@@ -191,15 +189,12 @@ export const DatabaseOverlay: React.FC<DatabaseOverlayProps> = ({ onClose }) => 
           {info && (
             <>
               {/* Info tiles */}
-              <div>
-                <h3 style={sectionTitleStyle}>Storage</h3>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: '0.75rem' }}>
-                  <InfoTile label="Telegrams" value={info.telegram_count.toLocaleString()} />
-                  <InfoTile label="Size" value={info.supports_size_stats ? formatBytes(info.size_bytes) : 'n/a'} />
-                  <InfoTile label="Oldest telegram" value={formatTimestamp(info.oldest_timestamp)} />
-                  <InfoTile label="Newest telegram" value={formatTimestamp(info.newest_timestamp)} />
-                  <InfoTile label="Retention" value={info.retention_days ? `${info.retention_days} days` : 'unlimited'} />
-                </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: '0.75rem' }}>
+                <InfoTile label="Telegrams" value={info.telegram_count.toLocaleString()} />
+                <InfoTile label="Size" value={info.supports_size_stats ? formatBytes(info.size_bytes) : 'n/a'} />
+                <InfoTile label="Oldest telegram" value={formatTimestamp(info.oldest_timestamp)} />
+                <InfoTile label="Newest telegram" value={formatTimestamp(info.newest_timestamp)} />
+                <InfoTile label="Retention" value={info.retention_days ? `${info.retention_days} days` : 'unlimited'} />
               </div>
 
               {/* Read-only note */}
@@ -328,7 +323,8 @@ export const DatabaseOverlay: React.FC<DatabaseOverlayProps> = ({ onClose }) => 
               )}
             </>
           )}
-        </div>
+
+          <TelegramExportSection />
       </div>
 
       <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>

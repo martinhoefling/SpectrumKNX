@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { peakRate } from './peakRate';
+import { peakRate, troughRate, peakAndTroughRate, RATE_WINDOW_MINUTE_MS } from './peakRate';
 
 test('empty input has no peak', () => {
   expect(peakRate([])).toBeNull();
@@ -41,4 +41,31 @@ test('identical timestamps all count', () => {
 
 test('honours a custom window', () => {
   expect(peakRate([0, 30_000, 59_999, 120_000], 60_000)).toEqual({ count: 3, startIdx: 0 });
+});
+
+test('troughRate finds the sparsest window', () => {
+  // Dense cluster at 0–400, then a lone telegram at 90s. Forward windows:
+  // start@200 → only itself (90s is ≥1min away); start@90s → only itself.
+  // Ties keep the earliest → index 2.
+  const t = [0, 100, 200, 90_000];
+  expect(troughRate(t, RATE_WINDOW_MINUTE_MS)).toEqual({ count: 1, startIdx: 2 });
+  expect(peakRate(t, RATE_WINDOW_MINUTE_MS)).toEqual({ count: 3, startIdx: 0 });
+});
+
+test('troughRate on a single telegram is one', () => {
+  expect(troughRate([5000])).toEqual({ count: 1, startIdx: 0 });
+});
+
+test('a series shorter than the window is its own trough', () => {
+  // Four points inside 3s, window 5s. Every forward window runs past the last
+  // telegram, so the trough is the whole series rather than the trailing 1.
+  const t = [0, 1000, 2000, 3000];
+  expect(troughRate(t, 5000)).toEqual({ count: 4, startIdx: 0 });
+});
+
+test('peakAndTroughRate matches the separate peak and trough helpers', () => {
+  const t = [0, 100, 200, 90_000];
+  const both = peakAndTroughRate(t, RATE_WINDOW_MINUTE_MS);
+  expect(both?.peak).toEqual(peakRate(t, RATE_WINDOW_MINUTE_MS));
+  expect(both?.trough).toEqual(troughRate(t, RATE_WINDOW_MINUTE_MS));
 });

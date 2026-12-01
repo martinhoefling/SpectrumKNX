@@ -1,142 +1,94 @@
+import { isSeriesHidden, setSeriesHidden } from './legendVisibility';
+import { keepSeriesLineColor } from './seriesColors';
 import {
-  isSeriesHidden,
-  setClearSeriesHiddenHook,
-  setSeriesHidden,
-} from './legendVisibility';
+  assignTargetColors,
+  clearTargetColors,
+  nextTargetColor,
+} from './targetColors';
 
-/**
- * Same-colour GAs in one chart: only one series is plotted by default.
- * Ctrl/Cmd-click can force additional siblings visible alongside it.
- */
-
-/** Addresses the user Ctrl-enabled despite sharing a colour with another series. */
-const colorGroupExtras = new Set<string>();
-
-export function isColorGroupExtra(address: string): boolean {
-  return colorGroupExtras.has(address);
-}
-
-export function clearColorGroupExtras(addresses?: Iterable<string>): void {
-  if (!addresses) {
-    colorGroupExtras.clear();
-    return;
-  }
-  for (const a of addresses) colorGroupExtras.delete(a);
-}
-
-// When a target is deselected, drop its Ctrl-extra flag with the hide flag.
-setClearSeriesHiddenHook((addresses) => clearColorGroupExtras(addresses));
-
-/** Group chart addresses by paint colour (insertion order preserved). */
-export function groupAddressesByColor(
-  addresses: readonly string[],
-  colorOf: (address: string) => string,
-): Map<string, string[]> {
-  const groups = new Map<string, string[]>();
-  for (const address of addresses) {
-    const color = colorOf(address);
-    const list = groups.get(color);
-    if (list) list.push(address);
-    else groups.set(color, [address]);
-  }
-  return groups;
-}
-
-/**
- * Same-colour GAs in one chart: at most one primary visible (plus Ctrl extras).
- * An intentionally fully-hidden colour group stays hidden — enforce must not
- * revive a series. Returns whether any hide flag changed.
- */
-export function enforceColorGroupVisibility(
-  addresses: readonly string[],
-  colorOf: (address: string) => string,
-): boolean {
-  let changed = false;
-  for (const group of groupAddressesByColor(addresses, colorOf).values()) {
-    if (group.length < 2) continue;
-
-    const visible = group.filter((a) => !isSeriesHidden(a));
-    // User hid every member of this colour — leave the group dark.
-    if (visible.length === 0) continue;
-
-    const primary =
-      visible.find((a) => !colorGroupExtras.has(a))
-      ?? visible[0]!;
-
-    for (const address of group) {
-      const shouldShow = address === primary || colorGroupExtras.has(address);
-      const hidden = isSeriesHidden(address);
-      if (shouldShow && hidden) {
-        setSeriesHidden(address, false);
-        changed = true;
-      } else if (!shouldShow && !hidden) {
-        setSeriesHidden(address, true);
-        changed = true;
-      }
-    }
-  }
-  return changed;
-}
-
-export type ColorGroupClickResult = {
+export type LegendVisibility = {
   /** Addresses whose visibility should be applied to the live chart. */
   visibility: Map<string, boolean>;
 };
 
 /**
- * Legend colour-dot click within one chart.
- * - Plain on hidden: make this the sole visible member of the colour group.
- * - Plain on visible: hide every GA of that colour (incl. Ctrl-extras).
- * - Ctrl/Cmd: toggle this series without changing siblings (extra member).
+ * Alt-click show or hide. The clicked GA's next visibility is applied to
+ * `targets` (the selection, when the click lands inside it). Every other
+ * series stays as it is. Nothing else shows or hides a legend GA.
  */
-export function colorGroupLegendClick(
+export function toggleLegendSeries(
   address: string,
-  chartAddresses: readonly string[],
-  colorOf: (address: string) => string,
-  opts: { ctrlKey?: boolean; metaKey?: boolean },
-): ColorGroupClickResult {
+  scope?: string,
+  targets?: readonly string[],
+): LegendVisibility {
   const visibility = new Map<string, boolean>();
-  const color = colorOf(address);
-  const siblings = chartAddresses.filter((a) => colorOf(a) === color);
-  const multi = siblings.length > 1;
-  const modifier = !!(opts.ctrlKey || opts.metaKey);
-
-  if (modifier && multi) {
-    const nextShow = isSeriesHidden(address);
-    if (nextShow) colorGroupExtras.add(address);
-    else colorGroupExtras.delete(address);
-    setSeriesHidden(address, !nextShow);
-    visibility.set(address, nextShow);
-    return { visibility };
-  }
-
-  if (multi && isSeriesHidden(address)) {
-    // Switch primary to this address; drop extras on siblings.
-    for (const sibling of siblings) {
-      colorGroupExtras.delete(sibling);
-      const show = sibling === address;
-      if (isSeriesHidden(sibling) === show) {
-        setSeriesHidden(sibling, !show);
-      }
-      visibility.set(sibling, show);
+  const applyTo = targets && targets.length > 0 ? targets : [address];
+  const nextShow = isSeriesHidden(address, scope);
+  for (const target of applyTo) {
+    const hiddenNow = isSeriesHidden(target, scope);
+    if (nextShow) {
+      if (hiddenNow) setSeriesHidden(target, false, scope);
+    } else if (!hiddenNow) {
+      setSeriesHidden(target, true, scope);
     }
-    return { visibility };
+    visibility.set(target, nextShow);
   }
-
-  if (multi && !isSeriesHidden(address)) {
-    // Hide the whole colour group — every sibling, including Ctrl-extras.
-    for (const sibling of siblings) {
-      colorGroupExtras.delete(sibling);
-      if (!isSeriesHidden(sibling)) setSeriesHidden(sibling, true);
-      visibility.set(sibling, false);
-    }
-    return { visibility };
-  }
-
-  // Solo colour toggle.
-  colorGroupExtras.delete(address);
-  const nextShow = isSeriesHidden(address);
-  setSeriesHidden(address, !nextShow);
-  visibility.set(address, nextShow);
   return { visibility };
+}
+
+export type LegendSwatchAction = 'paint' | 'clear' | 'hide' | 'none';
+
+/** Plain click paints, Ctrl/Cmd clears, Alt shows or hides. Shift does neither. */
+export function legendSwatchAction(
+  e: { altKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean },
+  canHide: boolean,
+): LegendSwatchAction {
+  if (e.shiftKey) return 'none';
+  const alt = !!e.altKey;
+  const ctrl = !!(e.ctrlKey || e.metaKey);
+  if (alt && !ctrl) return canHide ? 'hide' : 'none';
+  if (ctrl && !alt) return 'clear';
+  if (alt || ctrl) return 'none';
+  return 'paint';
+}
+
+/** First click keeps the colour the swatch already shows; a later click advances the palette. */
+export function swatchColorFor(
+  address: string,
+  shownColor: string,
+  targetColors: Record<string, string>,
+): string {
+  if (!targetColors[address]) return shownColor;
+  return nextTargetColor(targetColors, address);
+}
+
+export function legendSwatchTitle(hasColor: boolean, canHide: boolean, hidden = false): string {
+  const colour = hasColor
+    ? 'Next colour. Ctrl-click clears it'
+    : 'Give this GA this colour';
+  if (!canHide) return colour;
+  const vis = hidden ? 'Alt-click shows this series' : 'Alt-click hides this series';
+  return `${colour}. ${vis}`;
+}
+
+/** Paint or clear the swatch. Visibility is left to Alt-click. */
+export function commitLegendSwatch(
+  action: 'paint' | 'clear',
+  address: string,
+  shownColor: string,
+  targetColors: Record<string, string>,
+  targets: readonly string[],
+): void {
+  if (action === 'clear') {
+    // The dot shrinks, the line keeps the colour the swatch just released.
+    for (const target of targets) {
+      const color = targetColors[target];
+      if (color) keepSeriesLineColor(target, color);
+    }
+    clearTargetColors(targets);
+    return;
+  }
+  const color = swatchColorFor(address, shownColor, targetColors);
+  // Cycling or first paint changes only the clicked GA.
+  assignTargetColors([address], color);
 }

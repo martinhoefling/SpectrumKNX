@@ -532,10 +532,6 @@ export function withTimeDelta(f: ActiveFilters, td: TimeDeltaContextMax): Active
   };
 }
 
-export function timeDeltaHasSelections(td: TimeDeltaContextMax): boolean {
-  return (td.beforeMs || 0) > 0 || (td.afterMs || 0) > 0;
-}
-
 // ─── Multi filter-set OR (#370 / multi-filter-set-or) ────────────────────────
 
 /** One named AND-combined filter instance; sets OR together when matching. */
@@ -575,8 +571,92 @@ export function newFilterSetId(): string {
   return `fs-${Date.now().toString(36)}-${filterSetSeq}`;
 }
 
-/** Default name / input placeholder for a filter set (`Set 1`, then `Set 2`, …). */
+/** Name of the initial / URL-materialized filter set. */
+export const DEFAULT_FILTER_SET_NAME = 'Default';
+
+/**
+ * Empty-name fallback and input placeholder (`Set 1`).
+ * Not the initial set — that is {@link DEFAULT_FILTER_SET_NAME}. New sets from
+ * "+" use the next free `Set N` via `nextFilterSetName`.
+ */
 export const FILTER_SET_NAME_PLACEHOLDER = 'Set 1';
+
+/**
+ * Named filter set owned by the Telegram List row filter icons.
+ * Created on first icon toggle when missing.
+ */
+export const TELEGRAM_LIST_FILTER_SET_NAME = 'Telegram List';
+export const BUILDING_STRUCTURE_FILTER_SET_NAME = 'Building Structure';
+export const HISTORY_SEARCH_FILTER_SET_NAME = 'History Search';
+export const LAST_SEEN_FILTER_SET_NAME = 'Last Seen';
+export const VISUALIZATION_FILTER_SET_NAME = 'Visualization';
+
+export function findFilterSetByName(
+  sets: readonly FilterSet[],
+  name: string,
+): FilterSet | undefined {
+  const want = name.trim();
+  if (!want) return undefined;
+  return sets.find(s => s.name.trim() === want);
+}
+
+/**
+ * Toggle a category value on the named filter set. Creates the set (empty,
+ * then with the value) when it is missing. Returns the updated list and the
+ * set id to select.
+ */
+export function toggleNamedFilterSetValue(
+  sets: FilterSet[],
+  name: string,
+  key: 'sources' | 'targets' | 'types' | 'dpts',
+  value: string | number,
+  opts?: { exclusive?: boolean },
+): { sets: FilterSet[]; activeId: string } {
+  return writeNamedFilterSetValues(sets, name, key, [value], opts?.exclusive ? 'exclusive' : 'toggle');
+}
+
+/**
+ * Write one or many category values on a named set. Creates the set when missing.
+ * `exclusive` replaces the category with `values` (clears it when that is already
+ * the whole category). `add` unions. `toggle` flips a single value.
+ */
+export function writeNamedFilterSetValues(
+  sets: FilterSet[],
+  name: string,
+  key: 'sources' | 'targets' | 'types' | 'dpts',
+  values: readonly (string | number)[],
+  mode: 'exclusive' | 'add' | 'toggle' | 'collect',
+): { sets: FilterSet[]; activeId: string } {
+  const existing = findFilterSetByName(sets, name);
+  const target = existing ?? createFilterSet({ name: name.trim() || FILTER_SET_NAME_PLACEHOLDER });
+  const list = existing ? sets : [...sets, target];
+  const prevFilters = target.filters;
+  const current = prevFilters[key] as (string | number)[];
+  let nextValues: (string | number)[];
+  if (mode === 'add' || mode === 'collect') {
+    const allOn = values.length > 0 && values.every(v => current.includes(v as never));
+    nextValues = mode === 'collect' && allOn
+      ? current.filter(v => !values.includes(v as never))
+      : [...new Set([...current, ...values])];
+  } else if (mode === 'exclusive') {
+    const same = values.length === current.length && values.every(v => current.includes(v as never));
+    nextValues = same ? [] : [...values];
+  } else {
+    const value = values[0];
+    const present = value !== undefined && current.includes(value as never);
+    nextValues = present ? current.filter(v => v !== value) : (value === undefined ? current : [...current, value]);
+  }
+  const nextFilters = pruneDisabled({ ...prevFilters, [key]: nextValues as ActiveFilters[typeof key] });
+  const updated = withFilterSetEnabledFromCategories(
+    { ...target, filters: nextFilters },
+    nextFilters,
+    prevFilters,
+  );
+  return {
+    sets: list.map(s => (s.id === updated.id ? updated : s)),
+    activeId: updated.id,
+  };
+}
 
 export function createFilterSet(
   partial?: Partial<Pick<FilterSet, 'id' | 'name' | 'enabled' | 'filters'>>,
@@ -598,13 +678,45 @@ export function createFilterSet(
 
 /** Single empty set — default workspace / first paint. */
 export function defaultFilterSets(): FilterSet[] {
-  return [createFilterSet({ id: 'fs-default', name: FILTER_SET_NAME_PLACEHOLDER })];
+  return [createFilterSet({ id: 'fs-default', name: DEFAULT_FILTER_SET_NAME })];
 }
 
-/** Wrap a legacy single `ActiveFilters` as one set. */
+export const DEFAULT_FILTER_SET_ID = 'fs-default';
+
+/** The set that stays first and keeps the name Default. */
+export function pinnedFilterSetId(sets: readonly FilterSet[]): string | null {
+  if (sets.length === 0) return null;
+  const byId = sets.find(s => s.id === DEFAULT_FILTER_SET_ID);
+  if (byId) return byId.id;
+  const byName = sets.find(s => s.name === DEFAULT_FILTER_SET_NAME);
+  if (byName) return byName.id;
+  return sets[0]!.id;
+}
+
+export function isPinnedFilterSet(sets: readonly FilterSet[], id: string): boolean {
+  return pinnedFilterSetId(sets) === id;
+}
+
+/**
+ * The pinned set is index 0 and named Default. Same array when that already holds.
+ */
+export function pinDefaultFilterSet(sets: FilterSet[]): FilterSet[] {
+  if (sets.length === 0) return sets;
+  const id = pinnedFilterSetId(sets);
+  const index = sets.findIndex(s => s.id === id);
+  if (index < 0) return sets;
+  const current = sets[index]!;
+  const named = current.name === DEFAULT_FILTER_SET_NAME
+    ? current
+    : { ...current, name: DEFAULT_FILTER_SET_NAME };
+  if (index === 0 && named === current) return sets;
+  return [named, ...sets.slice(0, index), ...sets.slice(index + 1)];
+}
+
+/** Wrap a legacy single `ActiveFilters` as one set (flat URL target). */
 export function filterSetsFromFilters(
   filters: ActiveFilters,
-  name = FILTER_SET_NAME_PLACEHOLDER,
+  name = DEFAULT_FILTER_SET_NAME,
 ): FilterSet[] {
   return [createFilterSet({ id: 'fs-default', name, filters })];
 }
@@ -646,14 +758,14 @@ export type AddFilterSetOpts = {
   afterId?: string;
   /** Clone this set (kept for API callers; UI + always inserts empty). */
   duplicateId?: string;
-  /** Header +: insert at the top of the stack. */
+  /** Insert on the line after the pinned first set. */
   atStart?: boolean;
 };
 
 /**
  * Insert a new filter set (empty, or a clone when `duplicateId` is set) and
- * select it. `atStart` → first row; `afterId` / duplicate → following line;
- * otherwise append.
+ * select it. `atStart` inserts after the pinned first set; `afterId` /
+ * duplicate → following line; otherwise append.
  */
 export function addFilterSet(
   sets: FilterSet[],
@@ -668,12 +780,14 @@ export function addFilterSet(
   const created = src
     ? cloneFilterSet(src, { name: nextFilterSetName(sets) })
     : createFilterSet({ name: nextFilterSetName(sets) });
+  const base = pinDefaultFilterSet(sets);
   if (opts?.atStart) {
-    return { sets: [created, ...sets], activeId: created.id };
+    if (base.length === 0) return { sets: [created], activeId: created.id };
+    return { sets: [base[0]!, created, ...base.slice(1)], activeId: created.id };
   }
   const afterId = opts?.afterId ?? opts?.duplicateId;
   return {
-    sets: insertAfterFilterSet(sets, afterId, created),
+    sets: pinDefaultFilterSet(insertAfterFilterSet(base, afterId, created)),
     activeId: created.id,
   };
 }
@@ -686,13 +800,18 @@ export function removeFilterSet(
   sets: FilterSet[];
   activeId: string;
 } {
-  if (sets.length <= 1) {
-    const only = sets[0] ?? createFilterSet({ id: 'fs-default', name: FILTER_SET_NAME_PLACEHOLDER });
-    return { sets: [only], activeId: only.id };
+  const pinned = pinDefaultFilterSet(sets);
+  if (pinnedFilterSetId(pinned) === removeId || pinned.length <= 1) {
+    const only = pinned[0] ?? createFilterSet({ id: DEFAULT_FILTER_SET_ID, name: DEFAULT_FILTER_SET_NAME });
+    const list = pinned.length > 0 ? pinned : [only];
+    const activeId = currentActiveId && list.some(s => s.id === currentActiveId)
+      ? currentActiveId
+      : list[0]!.id;
+    return { sets: list, activeId };
   }
-  const removeIdx = sets.findIndex(s => s.id === removeId);
-  const next = sets.filter(s => s.id !== removeId);
-  const list = next.length > 0 ? next : defaultFilterSets();
+  const removeIdx = pinned.findIndex(s => s.id === removeId);
+  const next = pinned.filter(s => s.id !== removeId);
+  const list = pinDefaultFilterSet(next.length > 0 ? next : defaultFilterSets());
   if (currentActiveId && currentActiveId !== removeId && list.some(s => s.id === currentActiveId)) {
     return { sets: list, activeId: currentActiveId };
   }
@@ -735,11 +854,6 @@ export function appliedFilterSetsForFacets(sets: readonly FilterSet[]): ActiveFi
     if (hasActiveFilters(applied)) out.push(applied);
   }
   return out;
-}
-
-/** True when at least one set currently filters. */
-export function hasActiveFilterSets(sets: readonly FilterSet[]): boolean {
-  return appliedFilterSets(sets).length > 0;
 }
 
 /** Sum of leaf selections across all sets (badge total). */
@@ -920,11 +1034,6 @@ export function focusAddressesFromAppliedFilters(
   return limits;
 }
 
-/** True when any Power-on set has a category Power on (legacy category sync). */
-export function hasActiveFilterSetsCategoryPower(sets: readonly FilterSet[]): boolean {
-  return sets.some(s => s.enabled !== false && hasActiveCategoryPower(s.filters));
-}
-
 /**
  * Telegram matches when it matches any applied set (OR).
  * No applied sets ⇒ false (OR of zero predicates). Display paths treat an
@@ -1031,7 +1140,8 @@ export interface DeltaContextOpts {
   filtersEnabled?: boolean;
   /**
    * Quick-Filter bar is open and its power is off. No context is shown,
-   * including the side-panel window. The side-panel checkbox is separate.
+   * including the side-panel window, unless the Focus filter is filtering.
+   * The side-panel checkbox is separate.
    */
   quickFilterOpenPowerOff?: boolean;
   /**
@@ -1040,22 +1150,37 @@ export interface DeltaContextOpts {
    * the side-panel power alone (history load).
    */
   contextPowerHidesSp?: boolean;
+  /**
+   * A Focus header power is on and has at least one address. Focus matches
+   * are anchors. An open Quick Filter still uses its own window; a closed
+   * one uses the side-panel window.
+   */
+  focusFilterActive?: boolean;
+}
+
+/**
+ * The Quick-Filter window is the context source: the Quick Filter is
+ * filtering, or its bar is open and the Focus filter is. An open bar never
+ * falls back to the side-panel window.
+ */
+function qfWindowOwnsContext(opts?: DeltaContextOpts): boolean {
+  return !!opts?.quickFilterActive || !!(opts?.quickFilterOpen && opts.focusFilterActive);
 }
 
 /**
  * A Time-Delta context exists only while something is actually filtering:
- * the side panel (master on and a selection) or the Quick Filter.
- * An open Quick Filter never uses the side-panel window. If it filters
- * nothing (global power off, or no column power on), there is no context.
+ * the side panel (master on and a selection), the Quick Filter, or the
+ * Focus filter. An open Quick Filter never uses the side-panel window.
+ * If it filters nothing and Focus does not either, there is no context.
  * `quickFilterActive` is `activeQuickFilter(...) !== null`.
  */
 export function deltaContextPossible(
   f: ActiveFilters,
   opts?: DeltaContextOpts,
 ): boolean {
-  if (opts?.quickFilterOpen && !opts.quickFilterActive) return false;
-  if (opts?.quickFilterOpenPowerOff) return false;
-  if (opts?.quickFilterActive) return true;
+  if (opts?.quickFilterOpen && !opts.quickFilterActive && !opts.focusFilterActive) return false;
+  if (opts?.quickFilterOpenPowerOff && !opts.focusFilterActive) return false;
+  if (opts?.quickFilterActive || opts?.focusFilterActive) return true;
   if (opts?.filtersEnabled === false) return false;
   return hasActiveFilters(enabledFilters(f));
 }
@@ -1063,19 +1188,20 @@ export function deltaContextPossible(
 /**
  * The before/after window actually in effect. No window while context is not
  * possible ({@link deltaContextPossible}).
- * - Quick Filter open and filtering, with context-power on → QF values
- *   (SP-capped only while the SP window is in play). An open Quick Filter
- *   never falls back to the side-panel window.
+ * - Quick Filter filtering, or its bar open while Focus filters, with
+ *   context-power on → QF values (SP-capped only while the SP window is in
+ *   play). An open Quick Filter never falls back to the side-panel window.
  * - Context-power off hides the side-panel window in the table
  *   ({@link DeltaContextOpts.contextPowerHidesSp}).
  * - Otherwise the side-panel window, and only while its context-power is on.
+ *   Focus filtering is enough; a side-panel selection is not required.
  */
 export function effectiveDeltaContext(
   f: ActiveFilters,
   opts?: DeltaContextOpts,
 ): { before: number; after: number } {
   if (!deltaContextPossible(f, opts)) return { before: 0, after: 0 };
-  if (opts?.quickFilterActive && f.qfDeltaContextEnabled) {
+  if (qfWindowOwnsContext(opts) && f.qfDeltaContextEnabled) {
     const clamped = clampQfDeltaToMax(f);
     return { before: clamped.qfDeltaBeforeMs, after: clamped.qfDeltaAfterMs };
   }
@@ -1097,7 +1223,7 @@ export function deltaFlagsActive(
   opts?: DeltaContextOpts,
 ): boolean {
   if (!deltaContextPossible(f, opts)) return false;
-  if (opts?.quickFilterActive && f.qfDeltaContextEnabled) return true;
+  if (qfWindowOwnsContext(opts) && f.qfDeltaContextEnabled) return true;
   if (opts?.quickFilterOpen) return false;
   if (opts?.contextPowerHidesSp && !f.qfDeltaContextEnabled) return false;
   return f.deltaContextEnabled;
@@ -1215,11 +1341,6 @@ export function hasActiveFilters(f: ActiveFilters): boolean {
     f.directions.length > 0 ||
     f.dpts.length > 0
   );
-}
-
-/** The same filter settings with every selection cleared (master switch off). */
-export function withoutSelections(f: ActiveFilters): ActiveFilters {
-  return { ...f, sources: [], targets: [], types: [], directions: [], dpts: [], disabled: [], disabledCategories: [] };
 }
 
 export interface FilterCounts {

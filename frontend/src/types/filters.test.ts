@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { DEFAULT_FILTERS, READ_OUTCOME_ANSWERED_MULTI, READ_OUTCOME_ANSWERED_ONE, READ_OUTCOME_UNANSWERED, addressesFromSpMatchingTelegrams, adjustFilterCounts, answeredReadSelectionState, appliedFilterSets, appliedFilterSetsForFacets, buildTelegramMatchContext, categoryMasterState, clampQfDeltaToMax, clearCategorySelections, countFacetFilterOptions, countFilterOptions, countFilteredBufferOptions, countSelections, createFilterSet, dptKey, addFilterSet, removeFilterSet, ensureSoleFilterSetActive, effectiveDeltaContext, enabledFilters, ensureEmptyCategoriesDisabled, filterSetsFromFilters, filtersForFacetCounts, focusAddressesFromAppliedFilters, hasActiveCategoryPower, hasActiveFilters, hasAnyFilterSetEnabled, isCategoryEnabled, isFilterDisabled, masterEnabledFromFilterSetTransition, matchesAnyFilterSet, matchesDpt, matchesTelegram, needFilteredBufferCounts, pruneDisabled, readTypeSelectionState, resolveFilterCounts, setAllCategoriesEnabled, spCapsQfDelta, spFilterLeavesNothing, syncCategoryPowers, toggleAnsweredReadParent, toggleCategoryEnabled, toggleFilterDisabled, toggleReadOutcome, toggleReadTypeParent, typesForHistoryApi, unionAppliedFilterAddresses, withFilterSetEnabledFromCategories, withTimeDelta, type FilterSection } from './filters';
+import { DEFAULT_FILTERS, READ_OUTCOME_ANSWERED_MULTI, READ_OUTCOME_ANSWERED_ONE, READ_OUTCOME_UNANSWERED, addressesFromSpMatchingTelegrams, adjustFilterCounts, answeredReadSelectionState, appliedFilterSets, appliedFilterSetsForFacets, buildTelegramMatchContext, categoryMasterState, clampQfDeltaToMax, clearCategorySelections, countFacetFilterOptions, countFilterOptions, countFilteredBufferOptions, countSelections, createFilterSet, dptKey, addFilterSet, pinDefaultFilterSet, removeFilterSet, ensureSoleFilterSetActive, deltaFlagsActive, effectiveDeltaContext, enabledFilters, ensureEmptyCategoriesDisabled, filterSetsFromFilters, filtersForFacetCounts, findFilterSetByName, focusAddressesFromAppliedFilters, hasActiveCategoryPower, hasActiveFilters, hasAnyFilterSetEnabled, isCategoryEnabled, isFilterDisabled, masterEnabledFromFilterSetTransition, matchesAnyFilterSet, matchesDpt, matchesTelegram, needFilteredBufferCounts, pruneDisabled, readTypeSelectionState, resolveFilterCounts, setAllCategoriesEnabled, spCapsQfDelta, spFilterLeavesNothing, syncCategoryPowers, TELEGRAM_LIST_FILTER_SET_NAME, toggleAnsweredReadParent, toggleCategoryEnabled, toggleFilterDisabled, toggleNamedFilterSetValue, toggleReadOutcome, toggleReadTypeParent, typesForHistoryApi, unionAppliedFilterAddresses, withFilterSetEnabledFromCategories, withTimeDelta, type FilterSection } from './filters';
 
 describe('clearCategorySelections / syncCategoryPowers', () => {
   test('clears one category and forces empty Power off', () => {
@@ -370,6 +370,63 @@ describe('effectiveDeltaContext / clampQfDeltaToMax', () => {
       qfDeltaBeforeMs: 100,
       qfDeltaAfterMs: 50,
     });
+  });
+
+  test('open Quick Filter that filters nothing uses the QF window when Focus filters', () => {
+    const f = {
+      ...DEFAULT_FILTERS,
+      deltaBeforeMs: 10_000,
+      deltaAfterMs: 10_000,
+      deltaContextEnabled: true,
+      qfDeltaBeforeMs: 400,
+      qfDeltaAfterMs: 200,
+      qfDeltaContextEnabled: true,
+    };
+    const open = {
+      quickFilterOpen: true,
+      quickFilterActive: false,
+      focusFilterActive: true,
+      contextPowerHidesSp: true,
+    } as const;
+    expect(effectiveDeltaContext(f, open)).toEqual({ before: 400, after: 200 });
+    expect(effectiveDeltaContext(f, { ...open, quickFilterOpenPowerOff: true })).toEqual({
+      before: 400, after: 200,
+    });
+    expect(effectiveDeltaContext(
+      { ...f, qfDeltaContextEnabled: false },
+      open,
+    )).toEqual({ before: 0, after: 0 });
+    expect(deltaFlagsActive(f, open)).toBe(true);
+    expect(deltaFlagsActive({ ...f, qfDeltaContextEnabled: false }, open)).toBe(false);
+  });
+
+  test('closed Quick Filter uses the side-panel window when only Focus filters', () => {
+    const f = {
+      ...DEFAULT_FILTERS,
+      deltaBeforeMs: 500,
+      deltaAfterMs: 250,
+      deltaContextEnabled: true,
+      qfDeltaBeforeMs: 10_000,
+      qfDeltaAfterMs: 10_000,
+      qfDeltaContextEnabled: true,
+    };
+    const focus = {
+      quickFilterOpen: false,
+      quickFilterActive: false,
+      focusFilterActive: true,
+      filtersEnabled: false,
+      contextPowerHidesSp: true,
+    } as const;
+    expect(effectiveDeltaContext(f, focus)).toEqual({ before: 500, after: 250 });
+    expect(effectiveDeltaContext(
+      { ...f, qfDeltaContextEnabled: false },
+      focus,
+    )).toEqual({ before: 0, after: 0 });
+    expect(effectiveDeltaContext(
+      { ...f, deltaContextEnabled: false },
+      focus,
+    )).toEqual({ before: 0, after: 0 });
+    expect(spCapsQfDelta(f)).toBe(false);
   });
 
   test('open Quick Filter never uses the side-panel window', () => {
@@ -768,8 +825,9 @@ describe('filter sets OR (multi-filter-set-or)', () => {
     expect(middle.sets.map(s => s.id)).toEqual(['a', 'c']);
     expect(middle.activeId).toBe('a');
     const first = removeFilterSet([a, b, c], 'a', 'a');
-    expect(first.sets.map(s => s.id)).toEqual(['b', 'c']);
-    expect(first.activeId).toBe('b');
+    expect(first.sets.map(s => s.id)).toEqual(['a', 'b', 'c']);
+    expect(first.sets[0]!.name).toBe('Default');
+    expect(first.activeId).toBe('a');
   });
 
   test('addFilterSet appends an empty set and selects it', () => {
@@ -781,7 +839,55 @@ describe('filter sets OR (multi-filter-set-or)', () => {
     expect(sets[1]!.filters.targets).toEqual([]);
     expect(sets[1]!.enabled).toBe(true);
     expect(activeId).toBe(sets[1]!.id);
-    expect(sets[1]!.name).toBe('Set 2');
+    expect(sets[0]!.name).toBe('Default');
+    expect(sets[1]!.name).toBe('Set 1');
+  });
+
+  test('addFilterSet uses the next free Set N when Set 1 is taken', () => {
+    const base = [
+      createFilterSet({ id: 'fs-a', name: 'Default' }),
+      createFilterSet({ id: 'fs-b', name: 'Set 1' }),
+    ];
+    const { sets } = addFilterSet(base);
+    expect(sets[2]!.name).toBe('Set 2');
+  });
+
+  test('toggleNamedFilterSetValue creates Telegram List and toggles there', () => {
+    const base = [createFilterSet({ id: 'fs-a', name: 'Set 1' })];
+    const added = toggleNamedFilterSetValue(base, TELEGRAM_LIST_FILTER_SET_NAME, 'sources', '1.1.1');
+    expect(added.sets).toHaveLength(2);
+    expect(added.sets[0]!.filters.sources).toEqual([]);
+    const list = findFilterSetByName(added.sets, TELEGRAM_LIST_FILTER_SET_NAME)!;
+    expect(list.name).toBe('Telegram List');
+    expect(list.filters.sources).toEqual(['1.1.1']);
+    expect(list.enabled).toBe(true);
+    expect(added.activeId).toBe(list.id);
+
+    const cleared = toggleNamedFilterSetValue(added.sets, TELEGRAM_LIST_FILTER_SET_NAME, 'sources', '1.1.1');
+    expect(findFilterSetByName(cleared.sets, TELEGRAM_LIST_FILTER_SET_NAME)!.filters.sources).toEqual([]);
+    expect(cleared.sets).toHaveLength(2);
+  });
+
+  test('toggleNamedFilterSetValue does not touch other sets', () => {
+    const other = createFilterSet({
+      id: 'fs-other',
+      name: 'HVAC',
+      filters: { ...DEFAULT_FILTERS, targets: ['0/1/2'] },
+    });
+    const list = createFilterSet({
+      id: 'fs-list',
+      name: TELEGRAM_LIST_FILTER_SET_NAME,
+      filters: { ...DEFAULT_FILTERS, sources: ['1.1.1'] },
+    });
+    const next = toggleNamedFilterSetValue(
+      [other, list], TELEGRAM_LIST_FILTER_SET_NAME, 'targets', '9/9/9',
+    );
+    expect(next.sets.find(s => s.id === 'fs-other')!.filters.targets).toEqual(['0/1/2']);
+    expect(next.sets.find(s => s.id === 'fs-list')!.filters).toEqual({
+      ...DEFAULT_FILTERS,
+      sources: ['1.1.1'],
+      targets: ['9/9/9'],
+    });
   });
 
   test('addFilterSet empty set does not inherit the previous set’s selections', () => {
@@ -789,9 +895,11 @@ describe('filter sets OR (multi-filter-set-or)', () => {
     // Simulate a buggy in-place mutation of a shared sources array.
     base[0]!.filters.sources.push('9.9.9');
     const { sets } = addFilterSet(base, { atStart: true });
-    expect(sets[0]!.filters.sources).toEqual([]);
+    expect(sets[0]!.id).toBe(base[0]!.id);
+    expect(sets[0]!.name).toBe('Default');
+    expect(sets[0]!.filters.sources).toEqual(['1.1.1', '9.9.9']);
+    expect(sets[1]!.filters.sources).toEqual([]);
     expect(sets[0]!.filters.sources).not.toBe(sets[1]!.filters.sources);
-    expect(sets[1]!.filters.sources).toEqual(['1.1.1', '9.9.9']);
   });
 
   test('withTimeDelta gives each call its own leaf arrays', () => {
@@ -804,15 +912,16 @@ describe('filter sets OR (multi-filter-set-or)', () => {
     expect(a.filters.sources).toEqual(['1.1.1']);
   });
 
-  test('addFilterSet atStart inserts at the top; afterId on the following line', () => {
+  test('addFilterSet atStart inserts after the pinned set; afterId on the following line', () => {
     const a = filterSetsFromFilters({ ...DEFAULT_FILTERS, sources: ['1.1.1'] }, 'Licht')[0]!;
     const b = { ...createFilterSet({ id: 'fs-b', name: 'HVAC' }), filters: { ...DEFAULT_FILTERS, targets: ['0/1/2'] } };
     const top = addFilterSet([a, b], { atStart: true });
     expect(top.sets).toHaveLength(3);
-    expect(top.sets[0]!.filters).toEqual(DEFAULT_FILTERS);
-    expect(top.sets[1]!.id).toBe(a.id);
+    expect(top.sets[0]!.id).toBe(a.id);
+    expect(top.sets[0]!.name).toBe('Default');
+    expect(top.sets[1]!.filters).toEqual(DEFAULT_FILTERS);
     expect(top.sets[2]!.id).toBe(b.id);
-    expect(top.activeId).toBe(top.sets[0]!.id);
+    expect(top.activeId).toBe(top.sets[1]!.id);
 
     const inserted = addFilterSet([a, b], { afterId: a.id });
     expect(inserted.sets).toHaveLength(3);
@@ -829,9 +938,28 @@ describe('filter sets OR (multi-filter-set-or)', () => {
     expect(dup.sets[1]!.name).toBe('Set 1');
 
     const dupTop = addFilterSet([a, b], { duplicateId: a.id, atStart: true });
-    expect(dupTop.sets[0]!.filters.sources).toEqual(['1.1.1']);
-    expect(dupTop.sets[0]!.id).not.toBe(a.id);
-    expect(dupTop.sets[1]!.id).toBe(a.id);
+    expect(dupTop.sets[0]!.id).toBe(a.id);
+    expect(dupTop.sets[1]!.filters.sources).toEqual(['1.1.1']);
+    expect(dupTop.sets[1]!.id).not.toBe(a.id);
+  });
+
+  test('the pinned set stays first, keeps the name Default, and cannot be removed', () => {
+    const named = filterSetsFromFilters({ ...DEFAULT_FILTERS, sources: ['1.1.1'] }, 'Licht');
+    const pinned = pinDefaultFilterSet(named);
+    expect(pinned[0]!.id).toBe('fs-default');
+    expect(pinned[0]!.name).toBe('Default');
+    expect(pinned[0]!.filters.sources).toEqual(['1.1.1']);
+
+    const moved = pinDefaultFilterSet([
+      createFilterSet({ id: 'fs-b', name: 'HVAC' }),
+      { ...named[0]!, name: 'Other' },
+    ]);
+    expect(moved.map(s => s.id)).toEqual(['fs-default', 'fs-b']);
+    expect(moved[0]!.name).toBe('Default');
+
+    const kept = removeFilterSet(moved, 'fs-default', 'fs-b');
+    expect(kept.sets.map(s => s.id)).toEqual(['fs-default', 'fs-b']);
+    expect(kept.activeId).toBe('fs-b');
   });
 
   test('ensureSoleFilterSetActive leaves set enabled flags unchanged (no leaf coupling)', () => {

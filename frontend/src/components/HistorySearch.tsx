@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { saveDeltaContextPref } from '../utils/deltaContextPref';
+import { withDeltaContextEnabled, withDeltaContextWindow } from '../utils/deltaContextPref';
+import { applyToggleMany, flashLoss, lossGesture, soloExclusiveTurnOn, type ToggleGesture } from '../utils/toggleClick';
 import { TelegramTable, type ListGotoRequest, type SortConfig, type SortKey } from './TelegramTable';
 import { readSortConfigPref, writeSortConfigPref, toggleSortLevel, sortTelegrams } from '../utils/sortConfig';
 import {
@@ -8,24 +9,28 @@ import {
   type QuickPatterns,
 } from '../utils/quickFilter';
 import { selectVisibleTelegrams } from '../utils/selectVisibleTelegrams';
-import type { MarkReasonsMap } from '../utils/markReasons';
+import { markReasonsForList } from '../utils/markReasons';
 import type { Telegram } from '../hooks/useWebSocket';
-import { History, Download, AlertTriangle, Trash2, ChevronLeft, LineChart, RefreshCw } from 'lucide-react';
+import type { BuildingData } from './BuildingOverlay';
+import { History, Clock, Download, AlertTriangle, Trash2, ChevronLeft, LineChart, RefreshCw, Link2, Check } from 'lucide-react';
 import { HistoryLoader } from './HistoryLoader';
 import { Visualizer } from './Visualizer';
+import type { LegendListActions } from './legendListActions';
 import { FilterPanel } from './FilterPanel';
 import { GaReadPhaseProvider } from './GaReadPhase';
-import { ResizablePane, PANE_HEADER_H } from './ResizablePane';
+import { ResizablePane, PANE_HEADER_H, filterPaneSeamColor } from './ResizablePane';
 import { loadHistoryTelegrams, type LoadedRange } from '../utils/historyLoad';
 import { buildViewUrl, type VizViewState } from '../utils/viewUrl';
 import { useOptionCounts } from '../hooks/useOptionCounts';
 import {
   countFilterSetsSelections,
   enabledFilters,
-  clampQfDeltaToMax,
   appliedFilterSets,
   filterSetsFromFilters,
+  findFilterSetByName,
   hasActiveFilters,
+  HISTORY_SEARCH_FILTER_SET_NAME,
+  writeNamedFilterSetValues,
   DEFAULT_FILTERS,
   type ActiveFilters,
   type AddFilterSetOpts,
@@ -54,6 +59,7 @@ export type LoaderTimeRange = {
 
 interface HistorySearchProps {
   visibleColumns: { [key: string]: boolean };
+  onToggleColumn?: (col: string) => void;
   loadLimit: number;
   filterOptions: FilterOptions;
   activeFilters: ActiveFilters;
@@ -66,6 +72,9 @@ interface HistorySearchProps {
   onRemoveFilterSet?: (id: string) => void;
   onOpenSettings: () => void;
   projectLoaded?: boolean;
+  /** Project building from the app. The pane and the charts share it. */
+  building?: BuildingData | null;
+  legendActions?: LegendListActions;
   selectedVisualizationTargets: string[];
   onVisualizationTargetsChange: (targets: string[] | ((prev: string[]) => string[])) => void;
   /** Shared-view state parsed from the URL — triggers an auto-load on mount (#150). */
@@ -76,16 +85,20 @@ interface HistorySearchProps {
 }
 
 export const HistorySearch: React.FC<HistorySearchProps> = ({
-  visibleColumns, loadLimit, filterOptions, activeFilters, onFiltersChange,
+  visibleColumns, onToggleColumn, loadLimit, filterOptions, activeFilters, onFiltersChange,
   filterSets: filterSetsProp, activeFilterSetId, onActiveFilterSetIdChange,
   onFilterSetsChange, onAddFilterSet, onRemoveFilterSet,
   onOpenSettings,
-  projectLoaded, selectedVisualizationTargets, onVisualizationTargetsChange, initialView,
+  projectLoaded, building, legendActions, selectedVisualizationTargets, onVisualizationTargetsChange, initialView,
   filtersEnabled = true, onFiltersEnabledChange,
 }) => {
   const filterSets = filterSetsProp?.length
     ? filterSetsProp
     : filterSetsFromFilters(activeFilters);
+  const historyIconFilters = useMemo(
+    () => findFilterSetByName(filterSets, HISTORY_SEARCH_FILTER_SET_NAME)?.filters,
+    [filterSets],
+  );
   const [telegrams, setTelegrams] = useState<Telegram[]>([]);
   const [isLoaderOpen, setIsLoaderOpen] = useState(false);
   const [metadata, setMetadata] = useState<{ total_count: number; limit_reached: boolean } | null>(null);
@@ -119,6 +132,27 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
 
   // The time window of the last load — basis for shareable links (#150)
   const [loadedRange, setLoadedRange] = useState<LoadedRange | null>(null);
+  const [linkCopied, setLinkCopied] = useState(false);
+
+  const copyShareLink = async () => {
+    if (!loadedRange) return;
+    const absolute = new URL(buildViewUrl({
+      plot: selectedVisualizationTargets,
+      filters: enabledFilters(activeFilters),
+      filterSets,
+      activeFilterSetId: activeFilterSetId ?? filterSets[0]?.id,
+      filtersEnabled,
+      range: loadedRange,
+      limit: loadLimit,
+    }), window.location.href).toString();
+    try {
+      await navigator.clipboard.writeText(absolute);
+      setLinkCopied(true);
+      window.setTimeout(() => setLinkCopied(false), 2000);
+    } catch {
+      window.prompt('Copy this link:', absolute);
+    }
+  };
 
   // Auto-load a view shared via URL exactly once on mount (#150)
   const initialViewLoaded = useRef(false);
@@ -150,38 +184,61 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
     });
   };
 
-  const handleQuickFilter = (key: 'sources' | 'targets' | 'types' | 'dpts', value: string | number) => {
-    const current = activeFilters[key] as (string | number)[];
-    const isPresent = current.includes(value as never);
-    onFiltersChange({
-      ...activeFilters,
-      [key]: isPresent ? current.filter(v => v !== value) : [...current, value]
-    });
+  const handleQuickFilter = (
+    key: 'sources' | 'targets' | 'types' | 'dpts',
+    value: string | number | readonly (string | number)[],
+    gesture?: ToggleGesture,
+  ) => {
+    if (gesture?.kind === 'navigate') {
+      setIsFilterOpen(true);
+      return;
+    }
+    if (gesture?.kind === 'none' || gesture?.kind === 'invert') return;
+    const values = typeof value === 'string' || typeof value === 'number' ? [value] : value;
+    const exclusive = !gesture || (gesture.kind === 'toggle' && gesture.exclusive);
+    const { sets, activeId } = writeNamedFilterSetValues(
+      filterSets,
+      HISTORY_SEARCH_FILTER_SET_NAME,
+      key,
+      values,
+      exclusive ? 'exclusive' : 'collect',
+    );
+    onFilterSetsChange?.(sets);
+    onActiveFilterSetIdChange?.(activeId);
     setIsFilterOpen(true);
   };
 
-  const handleQuickVisualize = (targetAddress: string) => {
-    onVisualizationTargetsChange(prev =>
-      prev.includes(targetAddress) ? prev : [...prev, targetAddress]
-    );
-    setIsVisualizerOpen(true);
-    setIsFilterOpen(false);
+  const handleQuickVisualize = (
+    address: string | readonly string[],
+    _mode?: 'ga' | 'pa',
+    gesture?: ToggleGesture,
+  ) => {
+    const addresses = typeof address === 'string' ? [address] : [...address];
+    const g = gesture ?? { kind: 'toggle' as const, exclusive: true, navigate: false };
+    if (g.kind === 'none' || g.kind === 'invert') return;
+    onVisualizationTargetsChange(prev => {
+      if (g.kind !== 'toggle') return prev;
+      const turnOn = g.exclusive
+        ? soloExclusiveTurnOn(prev, addresses)
+        : !addresses.every(a => prev.includes(a));
+      return applyToggleMany(prev, addresses, turnOn, g.exclusive);
+    });
+    if (g.kind === 'navigate' || (g.kind === 'toggle' && g.navigate)) {
+      setIsVisualizerOpen(true);
+      setIsFilterOpen(false);
+    }
   };
 
   // Quick-Filter edits its own window; the sidepanel window caps it only while in play.
   // Edits are remembered for the next window (#530).
   const handleDeltaContextChange = (qfDeltaBeforeMs: number, qfDeltaAfterMs: number) => {
-    const next = clampQfDeltaToMax({ ...activeFilters, qfDeltaBeforeMs, qfDeltaAfterMs });
-    saveDeltaContextPref(next);
-    onFiltersChange(next);
+    onFiltersChange(withDeltaContextWindow(activeFilters, qfDeltaBeforeMs, qfDeltaAfterMs));
   };
 
   // Toggles the QF applied window on/off without losing the entered values (#318).
   // Independent of the sidepanel Time-Delta category Power.
   const handleDeltaContextEnabledChange = (qfDeltaContextEnabled: boolean) => {
-    const next = { ...activeFilters, qfDeltaContextEnabled };
-    saveDeltaContextPref(next);
-    onFiltersChange(next);
+    onFiltersChange(withDeltaContextEnabled(activeFilters, qfDeltaContextEnabled));
   };
 
   const sortedTelegrams = useMemo(
@@ -233,16 +290,10 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
   // immediately applies to already-loaded data without a re-fetch. Also
   // applies the Time-Delta-Context window client-side (#309/#319), and
   // force-includes rail marks so they stay visible under filters.
-  const markReasons = useMemo<MarkReasonsMap>(() => {
-    if (markedKeys.length === 0 && mouseSelectedKeys.length === 0) return {};
-    const map: MarkReasonsMap = {};
-    for (const key of markedKeys) map[key] = ['manual'];
-    for (const key of mouseSelectedKeys) {
-      const cur = map[key];
-      map[key] = cur ? (cur.includes('mouse') ? cur : [...cur, 'mouse']) : ['mouse'];
-    }
-    return map;
-  }, [markedKeys, mouseSelectedKeys]);
+  const markReasons = useMemo(
+    () => markReasonsForList(markedKeys, mouseSelectedKeys),
+    [markedKeys, mouseSelectedKeys],
+  );
   const deltaExpandedHistory = useMemo(() => selectVisibleTelegrams(sortedTelegrams, {
     // Mirror live: pass applied sets + the real master switch (empty sets = allow-all).
     filterSets: appliedSets,
@@ -290,11 +341,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
 
   const activeFilterCount = countFilterSetsSelections(filterSets);
   // Orange only while applied sets actually filter (same as `filtering`).
-  const filterPaneSeamColor = !filtersEnabled
-    ? 'var(--border-subtle)'
-    : filtering
-      ? 'var(--warning)'
-      : 'var(--text-dim)';
+  const seamColor = filterPaneSeamColor(filtersEnabled, filtering);
   // Measured from TelegramTable so the seam meets the QF rule exactly.
   const [listFilterSeamTop, setListFilterSeamTop] = useState(PANE_HEADER_H);
   const filterPaneSeamTop = (isVisualizerOpen || telegrams.length === 0)
@@ -305,10 +352,20 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       {/* Header / Sub-toolbar */}
       <div style={{
-        padding: '0 1.25rem', height: '3.5rem', borderBottom: '1px solid var(--border-color)',
-        display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexShrink: 0,
+        padding: '0.45rem 0.85rem 0.35rem',
+        boxSizing: 'border-box', height: 39,
+        display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem',
+        flexShrink: 0, minWidth: 0,
+        background: 'linear-gradient(var(--bg-panel), var(--bg-panel)), var(--bg-dark)',
       }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', minWidth: 0 }}>
+          <span style={{
+            display: 'flex', alignItems: 'center', gap: '0.45rem', flexShrink: 0,
+            fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-main)', whiteSpace: 'nowrap',
+          }}>
+            <Clock size={16} style={{ color: 'var(--accent-primary)', flexShrink: 0 }} aria-hidden />
+            History Search
+          </span>
           {telegrams.length > 0 && (
             <span style={{
               fontSize: '0.75rem', color: 'var(--text-dim)', background: 'var(--bg-tag)',
@@ -372,7 +429,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
               onClick={() => setIsVisualizerOpen(v => { const next = !v; if (next) setIsFilterOpen(false); return next; })}
               title="Visualize data"
               style={{
-                display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.4rem 0.85rem',
+                display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.15rem 0.85rem',
                 border: '1px solid var(--border-color)', borderRadius: '7px', fontSize: '0.8125rem',
                 color: isVisualizerOpen ? 'var(--accent-primary)' : 'var(--text-dim)'
               }}
@@ -384,9 +441,15 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
           {telegrams.length > 0 && (
             <button
               className="icon-button"
-              onClick={() => { setTelegrams([]); setMetadata(null); }}
-              title="Clear results"
-              style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.4rem 0.85rem', border: '1px solid var(--border-color)', borderRadius: '7px', fontSize: '0.8125rem', color: 'var(--text-dim)' }}
+              onClick={e => {
+                const gesture = lossGesture(e, 'delete-only');
+                if (gesture === 'flash') { flashLoss(e.currentTarget); return; }
+                if (gesture !== 'delete') return;
+                setTelegrams([]);
+                setMetadata(null);
+              }}
+              title="Alt clears the loaded results"
+              style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.15rem 0.85rem', border: '1px solid var(--border-color)', borderRadius: '7px', fontSize: '0.8125rem', color: 'var(--text-dim)' }}
             >
               <Trash2 size={16} /> Clear
             </button>
@@ -395,11 +458,26 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
             className="icon-button"
             onClick={() => setIsLoaderOpen(true)}
             title="Load history"
-            style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.4rem 0.85rem', border: '1px solid var(--border-color)', borderRadius: '7px', fontSize: '0.8125rem', color: 'var(--text-dim)' }}
+            style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.15rem 0.85rem', border: '1px solid var(--border-color)', borderRadius: '7px', fontSize: '0.8125rem', color: 'var(--text-dim)' }}
           >
             <Download size={16} />
             {telegrams.length > 0 ? 'Load more' : 'Load history'}
           </button>
+          {isVisualizerOpen && loadedRange && (
+            <button
+              className="icon-button"
+              onClick={() => void copyShareLink()}
+              aria-label={linkCopied ? 'Link copied' : 'Copy link'}
+              title={linkCopied ? 'Link copied' : 'Copy a shareable link to this visualization (filters, targets and time range)'}
+              style={{
+                display: 'flex', padding: '0.15rem',
+                border: '1px solid var(--border-color)', borderRadius: '7px',
+                color: linkCopied ? 'var(--success)' : undefined,
+              }}
+            >
+              {linkCopied ? <Check size={16} /> : <Link2 size={16} />}
+            </button>
+          )}
         </div>
       </div>
 
@@ -410,7 +488,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
           open={isFilterOpen}
           prefKey="filter-pane-width"
           seamTop={filterPaneSeamTop}
-          seamColor={filterPaneSeamColor}
+          seamColor={seamColor}
         >
             <FilterPanel
               active={isFilterOpen}
@@ -428,6 +506,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
               filtersEnabled={filtersEnabled}
               onFiltersEnabledChange={onFiltersEnabledChange}
               projectLoaded={projectLoaded}
+              building={building}
               onUploadProject={onOpenSettings}
               onTogglePanel={() => setIsFilterOpen(false)}
             />
@@ -446,7 +525,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
                 top: filterPaneSeamTop,
                 bottom: 0,
                 width: 1,
-                background: filterPaneSeamColor,
+                background: seamColor,
                 transition: 'top 0.15s, background-color 0.15s',
                 pointerEvents: 'none',
                 zIndex: 1,
@@ -457,15 +536,8 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
             <Visualizer
               telegrams={sortedTelegrams}
               selectedTargets={selectedVisualizationTargets}
-              getShareLink={loadedRange ? () => buildViewUrl({
-                plot: selectedVisualizationTargets,
-                filters: enabledFilters(activeFilters),
-                filterSets,
-                activeFilterSetId: activeFilterSetId ?? filterSets[0]?.id,
-                filtersEnabled,
-                range: loadedRange,
-                limit: loadLimit,
-              }) : undefined}
+              legendActions={legendActions}
+              building={building}
             />
           ) : telegrams.length === 0 ? (
             <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '1.5rem' }}>
@@ -533,9 +605,11 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
                 telegrams={filteredSortedTelegrams}
                 readPhaseTelegrams={sortedTelegrams}
                 visibleColumns={visibleColumns}
+                onToggleColumn={onToggleColumn}
                 sortConfig={sortConfig}
                 onSort={handleSort}
                 activeFilters={activeFilters}
+                filterIconFilters={historyIconFilters}
                 onQuickFilter={handleQuickFilter}
                 onQuickVisualize={handleQuickVisualize}
                 quickFilterOpen={quickFilterOpen}
@@ -559,6 +633,9 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
                 mouseSelectedKeys={mouseSelectedKeys}
                 onMouseSelectedKeysChange={setMouseSelectedKeys}
                 contextKeys={contextTelegramKeys}
+                projectTargets={filterOptions.targets}
+                projectSources={filterOptions.sources}
+                projectLoaded={projectLoaded === true}
                 infoBarOpen={infoBarOpen}
                 onInfoBarOpenChange={setInfoBarOpen}
                 onFilterStatusSeamTopChange={setListFilterSeamTop}

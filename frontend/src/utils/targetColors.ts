@@ -7,7 +7,7 @@ import {
 } from './markColors';
 
 // Colours the user gives to group addresses and devices in the side panel, so
-// their telegrams can be told apart in the list while several are filtered (#509).
+// their address cells can be told apart in the list while several are filtered (#509).
 //
 // Module scope mirrored to the stored preferences: the filter panel sets a
 // colour and the telegram table reads it, in the Group Monitor and in History

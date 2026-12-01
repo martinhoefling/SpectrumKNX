@@ -4,6 +4,7 @@ import {
   formatMetricGuideNumber,
   formatMetricYLabel,
   metricGuideFractionDigits,
+  metricYRangeForVisibleWindow,
   nearestMetricSampleView,
   padMetricYRange,
   resolveMetricYView,
@@ -31,9 +32,33 @@ describe('extendYRangeWithPriorHold', () => {
   });
 });
 
+describe('metricYRangeForVisibleWindow', () => {
+  it('uses only samples inside the brush window plus the prior hold', () => {
+    const range = metricYRangeForVisibleWindow({
+      minTimeMs: 5000,
+      maxTimeMs: 6500,
+      timestampsMs: [1000, 6000, 7000],
+      seriesValues: [[100, 20, 90]],
+    });
+    // prior hold 100 + in-window 20; 90 is after maxTime
+    expect(range).toEqual([20, 100]);
+  });
+
+  it('ignores hidden series', () => {
+    const range = metricYRangeForVisibleWindow({
+      minTimeMs: 1000,
+      maxTimeMs: 3000,
+      timestampsMs: [1000, 2000],
+      seriesValues: [[10, 20], [1000, 2000]],
+      includeSeries: sIdx => sIdx === 0,
+    });
+    expect(range).toEqual([10, 20]);
+  });
+});
+
 describe('padMetricYRange', () => {
-  it('pads a span by 10%', () => {
-    expect(padMetricYRange(0, 10)).toEqual([-1, 11]);
+  it('pads a span tightly (~2%) so the window fills the plot', () => {
+    expect(padMetricYRange(0, 10)).toEqual([-0.2, 10.2]);
   });
 });
 

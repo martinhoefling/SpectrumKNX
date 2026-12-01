@@ -11,6 +11,13 @@ import { panePropsEqual } from '../utils/paneMemo';
 import { clearTargetColors, useTargetColors } from '../utils/targetColors';
 import { FocusList } from './FocusList';
 
+/** Own-side list, limited to the armed filter when that switch is on. */
+function clipToArmed(addresses: readonly string[], armed: readonly string[] | undefined): string[] {
+  if (!armed) return addresses as string[];
+  const allowed = new Set(armed);
+  return addresses.filter(address => allowed.has(address));
+}
+
 export interface FocusPanelProps {
   /** The pane is open. While it is closed, new counts/telegrams alone do not render it. */
   active?: boolean;
@@ -28,10 +35,13 @@ export interface FocusPanelProps {
   targets: FilterOption[];
   sources: FilterOption[];
   /**
-   * SP+QF-matched telegrams (no Δt-context). When set, Sources/Targets list
-   * only PAs/GAs that appear in this buffer, associated by opposite-side toggles.
+   * SP+QF-matched telegrams (no Δt-context). Without a project they are the
+   * list. With a project the list is the union of the project and these
+   * addresses; badges and opposite-side association still come from them.
    */
   telegrams?: readonly AssocTelegram[];
+  /** Loaded ETS project: list every project PA/GA, plus buffer-only addresses. */
+  projectLoaded?: boolean;
   focusGas: string[];
   onFocusGasChange: (addresses: string[]) => void;
   focusDevices: string[];
@@ -70,8 +80,16 @@ export interface FocusPanelProps {
   onFocusFilterGasChange?: (addresses: string[]) => void;
   focusFilterDevices?: string[];
   onFocusFilterDevicesChange?: (addresses: string[]) => void;
+  /**
+   * Column-header Focus-filter power. Armed filter toggles narrow these lists
+   * only while the matching switch is on — the same rule as the telegram list.
+   */
+  sourceFocusOn?: boolean;
+  targetFocusOn?: boolean;
   onNavigateFocus?: () => void;
   onNavigateList?: () => void;
+  /** Focus-filter Alt reached the telegram list; arm the column header when set. */
+  onFocusFilterNavigate?: (armed: boolean) => void;
   onNavigateVisualizer?: () => void;
   onNavigateLastSeen?: () => void;
 }
@@ -92,6 +110,7 @@ export const FocusPanel = memo(function FocusPanel({
   targets,
   sources,
   telegrams,
+  projectLoaded = false,
   focusGas,
   onFocusGasChange,
   focusDevices,
@@ -124,30 +143,81 @@ export const FocusPanel = memo(function FocusPanel({
   onFocusFilterGasChange,
   focusFilterDevices,
   onFocusFilterDevicesChange,
+  sourceFocusOn = false,
+  targetFocusOn = false,
   onNavigateFocus,
   onNavigateList,
+  onFocusFilterNavigate,
   onNavigateVisualizer,
   onNavigateLastSeen,
 }: FocusPanelProps) {
   const targetColors = useTargetColors();
   const isGa = focusTab === 'ga';
+  // Armed filter toggles count only while that column's switch is on.
+  const armedSources = sourceFocusOn && focusFilterDevices?.length ? focusFilterDevices : undefined;
+  const armedTargets = targetFocusOn && focusFilterGas?.length ? focusFilterGas : undefined;
   const activeSources = useMemo(
-    () => unionActiveAddresses(focusDevices, visualizedDevices, focusFilterDevices, lastSeenDevices),
-    [focusDevices, visualizedDevices, focusFilterDevices, lastSeenDevices],
+    () => unionActiveAddresses(focusDevices, visualizedDevices, armedSources, lastSeenDevices),
+    [focusDevices, visualizedDevices, armedSources, lastSeenDevices],
   );
   const activeTargets = useMemo(
-    () => unionActiveAddresses(focusGas, visualizedGas, focusFilterGas, lastSeenGas),
-    [focusGas, visualizedGas, focusFilterGas, lastSeenGas],
+    () => unionActiveAddresses(focusGas, visualizedGas, armedTargets, lastSeenGas),
+    [focusGas, visualizedGas, armedTargets, lastSeenGas],
+  );
+  // Both switches on: association sees only telegrams that satisfy both filters.
+  const assocTelegrams = useMemo(() => {
+    if (telegrams == null || !armedSources || !armedTargets) return telegrams;
+    const src = new Set(armedSources);
+    const tgt = new Set(armedTargets);
+    return telegrams.filter(t =>
+      !!t.source_address && src.has(t.source_address)
+      && !!t.target_address && tgt.has(t.target_address),
+    );
+  }, [telegrams, armedSources, armedTargets]);
+  const projectSources = useMemo(
+    () => sources.flatMap(entry => entry.address ? [entry.address] : []),
+    [sources],
+  );
+  const projectTargets = useMemo(
+    () => targets.flatMap(entry => entry.address ? [entry.address] : []),
+    [targets],
   );
   const listed = useMemo(() => {
-    if (telegrams == null) {
+    if (projectLoaded) {
+      const associated = assocTelegrams == null
+        ? { sources: [] as string[], targets: [] as string[] }
+        : resolveFocusBufferAssociation({
+          telegrams: assocTelegrams,
+          activeSources,
+          activeTargets,
+        });
+      const sourceBase = activeTargets.length === 0
+        ? unionActiveAddresses(projectSources, associated.sources)
+        : associated.sources;
+      const targetBase = activeSources.length === 0
+        ? unionActiveAddresses(projectTargets, associated.targets)
+        : associated.targets;
       return {
-        sources: sources.flatMap(entry => entry.address ? [entry.address] : []),
-        targets: targets.flatMap(entry => entry.address ? [entry.address] : []),
+        sources: clipToArmed(sourceBase, armedSources),
+        targets: clipToArmed(targetBase, armedTargets),
       };
     }
-    return resolveFocusBufferAssociation({ telegrams, activeSources, activeTargets });
-  }, [telegrams, activeSources, activeTargets, sources, targets]);
+    if (assocTelegrams == null) {
+      return { sources: projectSources, targets: projectTargets };
+    }
+    const associated = resolveFocusBufferAssociation({
+      telegrams: assocTelegrams,
+      activeSources,
+      activeTargets,
+    });
+    return {
+      sources: clipToArmed(associated.sources, armedSources),
+      targets: clipToArmed(associated.targets, armedTargets),
+    };
+  }, [
+    projectLoaded, assocTelegrams, activeSources, activeTargets,
+    projectSources, projectTargets, armedSources, armedTargets,
+  ]);
   const targetEntries = useMemo(
     () => mergeFocusEntries(targets, listed.targets),
     [targets, listed.targets],
@@ -168,11 +238,15 @@ export const FocusPanel = memo(function FocusPanel({
       onFocusFilterGasChange?.([]);
       onVisualizedGasChange?.([]);
       if (lastSeenGas != null) onLastSeenGasChange?.([]);
+      onFocusGaCompactChange(false);
+      onFocusGaVerdichtenChange(false);
     } else {
       onFocusDevicesChange([]);
       onFocusFilterDevicesChange?.([]);
       onVisualizedDevicesChange?.([]);
       if (lastSeenDevices != null) onLastSeenDevicesChange?.([]);
+      onFocusDeviceCompactChange(false);
+      onFocusDeviceVerdichtenChange(false);
     }
     clearTargetColors(entries.flatMap(entry => entry.address ? [entry.address] : []));
   };
@@ -201,8 +275,8 @@ export const FocusPanel = memo(function FocusPanel({
               onFocusTabChange(tab);
             }}
             title={tab === 'ga'
-              ? 'Group addresses · Ctrl-click clears target checkboxes, toggles and colours'
-              : 'Devices · Ctrl-click clears source checkboxes, toggles and colours'}
+              ? 'Group addresses · Ctrl-click clears target checkboxes, toggles, colours, Compact and Verdichten'
+              : 'Devices · Ctrl-click clears source checkboxes, toggles, colours, Compact and Verdichten'}
             aria-pressed={selected}
             style={{
               flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -242,7 +316,7 @@ export const FocusPanel = memo(function FocusPanel({
           </button>
         )}
         <span
-          title="Ctrl-click clears source and target checkboxes, toggles and colours"
+          title="Ctrl-click clears source and target checkboxes, toggles, colours, Compact and Verdichten"
           onClick={e => {
             if (!isClearClick(e)) return;
             e.preventDefault();
@@ -286,6 +360,7 @@ export const FocusPanel = memo(function FocusPanel({
         onQuickFilterChange={isGa ? onFocusFilterGasChange : onFocusFilterDevicesChange}
         onNavigateFocus={onNavigateFocus}
         onNavigateList={onNavigateList}
+        onFocusFilterNavigate={onFocusFilterNavigate}
         onNavigateVisualizer={onNavigateVisualizer}
         onNavigateLastSeen={onNavigateLastSeen}
       />

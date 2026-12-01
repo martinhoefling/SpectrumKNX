@@ -16,16 +16,20 @@
   --text-dim: #94a3b8;
   --border-color: rgba(255, 255, 255, 0.1);
   --border-subtle: rgba(255, 255, 255, 0.05);
+  /* Full-height event guides: same ink as the time grid, clearly quieter. */
+  --chart-vline: rgba(255, 255, 255, 0.032);
   --border-hover: rgba(255, 255, 255, 0.2);
   --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
   --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
   --glass-blur: blur(12px);
-  --scrollbar-thumb: rgba(255, 255, 255, 0.1);
-  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.2);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.28);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.45);
   --gradient-1: rgba(99, 102, 241, 0.15);
   --gradient-2: rgba(168, 85, 247, 0.1);
   --error: #ef4444;
   --success: #22c55e;
+  /* Live marks (WS LED, Play, FF). Text keeps --success, darkened on light. */
+  --success-signal: #22c55e;
   --warning: #f59e0b;
   /* Amber as text: bright on dark, darkened on light where #fbbf24 is unreadable (#438) */
   --warning-text: #fbbf24;
@@ -97,15 +101,18 @@
     --text-dim: #566176;
     --border-color: rgba(0, 0, 0, 0.1);
     --border-subtle: rgba(0, 0, 0, 0.07);
+    --chart-vline: rgba(0, 0, 0, 0.04);
     --border-hover: rgba(0, 0, 0, 0.2);
-    --scrollbar-thumb: rgba(0, 0, 0, 0.15);
-    --scrollbar-thumb-hover: rgba(0, 0, 0, 0.25);
+    --scrollbar-thumb: rgba(0, 0, 0, 0.28);
+    --scrollbar-thumb-hover: rgba(0, 0, 0, 0.42);
     --gradient-1: rgba(99, 102, 241, 0.07);
     --gradient-2: rgba(168, 85, 247, 0.05);
     --warning-text: #a04a08;
     --tt-incoming: #0369a1;
     --tt-outgoing: #c2410c;
     --success: #13733a;
+    /* Same live green as dark mode. #13733a is for text and reads dull on the LED and icons. */
+    --success-signal: #22c55e;
     --error: #c81e1e;
     --native-scheme: light;
   }
@@ -127,15 +134,18 @@
   --text-dim: #94a3b8;
   --border-color: rgba(255, 255, 255, 0.1);
   --border-subtle: rgba(255, 255, 255, 0.05);
+  /* Full-height event guides: same ink as the time grid, clearly quieter. */
+  --chart-vline: rgba(255, 255, 255, 0.032);
   --border-hover: rgba(255, 255, 255, 0.2);
-  --scrollbar-thumb: rgba(255, 255, 255, 0.1);
-  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.2);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.28);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.45);
   --gradient-1: rgba(99, 102, 241, 0.15);
   --gradient-2: rgba(168, 85, 247, 0.1);
   --warning-text: #fbbf24;
   --tt-incoming: #38bdf8;
   --tt-outgoing: #fb923c;
   --success: #22c55e;
+  --success-signal: #22c55e;
   --native-scheme: dark;
 }
 
@@ -155,15 +165,17 @@
   --text-dim: #566176;
   --border-color: rgba(0, 0, 0, 0.1);
   --border-subtle: rgba(0, 0, 0, 0.07);
+  --chart-vline: rgba(0, 0, 0, 0.04);
   --border-hover: rgba(0, 0, 0, 0.2);
-  --scrollbar-thumb: rgba(0, 0, 0, 0.15);
-  --scrollbar-thumb-hover: rgba(0, 0, 0, 0.25);
+  --scrollbar-thumb: rgba(0, 0, 0, 0.28);
+  --scrollbar-thumb-hover: rgba(0, 0, 0, 0.42);
   --gradient-1: rgba(99, 102, 241, 0.07);
   --gradient-2: rgba(168, 85, 247, 0.05);
   --warning-text: #a04a08;
   --tt-incoming: #0369a1;
   --tt-outgoing: #c2410c;
   --success: #13733a;
+  --success-signal: #22c55e; /* live marks, not the darkened text green */
   --error: #c81e1e;
   --native-scheme: light;
 }
@@ -246,36 +258,164 @@ textarea::placeholder {
   border-color: var(--accent-primary);
 }
 
-/* Animations */
-@keyframes pulse-ring {
-  0% { transform: scale(0.8); opacity: 0; }
-  50% { opacity: 0.5; }
-  100% { transform: scale(1.3); opacity: 0; }
+/* Focused list shell. Same stroke as other focused controls (`--focus-ring`). */
+.list-focus {
+  outline: none;
 }
-
-.pulse {
-  position: relative;
+.list-focus:focus {
+  outline: 1px solid var(--focus-ring);
+  outline-offset: -1px;
 }
-
-.pulse::before {
-  content: '';
+/* Telegram list: the ring wraps the rows. QF and the chrome above stay outside.
+   The top stroke is white while QF is closed or powered off, and yields only
+   to an open, powered QF status rule. The left stroke waits until the SP
+   filter is off. The right stroke stays white whenever the list is focused. */
+.list-focus[data-telegram-table]:focus {
+  outline: none;
+}
+[data-telegram-focus-frame] {
+  display: none;
   position: absolute;
+  z-index: 16;
+  box-sizing: border-box;
+  pointer-events: none;
+  border: 1px solid transparent;
+}
+.list-focus[data-telegram-table]:focus [data-telegram-focus-frame] {
+  display: block;
+  border-color: var(--focus-ring);
+}
+.list-focus[data-telegram-table]:focus [data-telegram-focus-frame][data-seam-top] {
+  border-top-color: transparent;
+}
+.list-focus[data-telegram-table]:focus [data-telegram-focus-frame][data-seam-left] {
+  border-left-color: transparent;
+}
+
+/* Grouping control beside the quiet header actions, plus its value list. */
+.chart-group-select {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.chart-group-select > button {
+  font-family: inherit;
+  appearance: none;
+  background-color: transparent;
+  cursor: pointer;
+  max-width: 100%;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.chart-group-select > button:focus {
+  outline: none;
+  border-color: var(--accent-primary);
+}
+
+.chart-group-select-chevron {
+  position: absolute;
+  right: 0.32rem;
   top: 50%;
-  left: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+  color: var(--text-dim);
+  transition: transform 0.15s ease;
+}
+
+.chart-group-select-open .chart-group-select-chevron {
+  transform: translateY(-50%) rotate(180deg);
+}
+
+.chart-group-select:hover .chart-group-select-chevron,
+.chart-group-select[data-set] .chart-group-select-chevron {
+  color: var(--text-main);
+}
+
+.chart-group-select-toolbar > button.tt-header-action {
+  line-height: 20px;
+  padding-right: 1.2rem;
+}
+
+.chart-group-select-toolbar[data-set] > button {
+  background-color: rgba(99, 102, 241, 0.1);
+  color: var(--text-main);
+}
+
+.chart-group-select-card > button {
+  height: 22px;
+  padding: 0 1.15rem 0 0.4rem;
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 20px;
+  color: var(--text-dim);
+}
+
+.chart-group-select-card:hover > button,
+.chart-group-select-card[data-set] > button {
+  color: var(--text-main);
+}
+
+.chart-group-select-card[data-set] > button {
+  background-color: rgba(99, 102, 241, 0.1);
+}
+
+.chart-group-menu {
+  position: fixed;
+  z-index: 1100;
+  padding: 0.25rem;
+  background: var(--bg-panel);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  box-shadow: var(--shadow-lg);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 500;
+  box-sizing: border-box;
+}
+
+.chart-group-menu button {
+  display: block;
   width: 100%;
-  height: 100%;
-  transform: translate(-50%, -50%);
-  background: inherit;
-  border-radius: inherit;
-  animation: pulse-ring 1.5s cubic-bezier(0.455, 0.03, 0.515, 0.955) infinite;
+  text-align: left;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-main);
+  font: inherit;
+  padding: 0.32rem 0.5rem;
+  cursor: pointer;
+}
+
+.chart-group-menu button:hover,
+.chart-group-menu button[data-active="true"]:not([aria-selected="true"]) {
+  background: var(--bg-hover);
+}
+
+.chart-group-menu button[aria-selected="true"] {
+  background: rgba(99, 102, 241, 0.18);
+  outline: 1px solid var(--accent-primary);
+}
+
+.chart-group-menu button[aria-selected="true"]:hover {
+  background: rgba(99, 102, 241, 0.28);
 }
 
 /* Layout Utilities */
 .container {
-  /* No max-width — the app fills the full viewport width.
-     The filter pane scales via clamp() and the table takes the remaining space. */
+  /* No max-width and no padding — the app fills the viewport, and a small
+     window or iframe is not held open by an inset. */
   width: 100%;
-  padding: 2rem;
+  min-width: 0;
+  padding: 0;
 }
 
 .dashboard-grid {
@@ -522,6 +662,47 @@ textarea::placeholder {
   transform: none;
 }
 
+/* Chart legend action strip. Beats the global opacity:0 on these buttons. */
+.legend-ga-actions .quick-focus-btn,
+.legend-ga-actions .quick-filter-btn,
+.legend-ga-actions .quick-visualize-btn,
+.legend-ga-actions .quick-last-seen-btn,
+.legend-ga-actions .quick-send-btn {
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  color: var(--text-dim);
+  padding: 0;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.6;
+  transform: none;
+  flex-shrink: 0;
+  position: relative;
+}
+.legend-ga-actions .quick-focus-btn.active,
+.legend-ga-actions .quick-filter-btn.active,
+.legend-ga-actions .quick-visualize-btn.active,
+.legend-ga-actions .quick-last-seen-btn.active {
+  opacity: 1;
+  color: var(--accent-primary);
+}
+.legend-ga-actions .quick-focus-btn:hover,
+.legend-ga-actions .quick-filter-btn:hover,
+.legend-ga-actions .quick-visualize-btn:hover,
+.legend-ga-actions .quick-last-seen-btn:hover,
+.legend-ga-actions .quick-send-btn:hover,
+.legend-ga-actions .quick-send-btn[data-send-popover-open] {
+  opacity: 1 !important;
+  background: var(--bg-hover);
+  color: var(--accent-primary);
+  transform: none;
+}
+
 .tt-value {
   font-weight: var(--tt-value-weight);
   color: var(--tt-value-color);
@@ -617,6 +798,7 @@ button[data-bus-pulse="Outgoing"] {
 }
 
 .log-row:hover .quick-send-btn,
+.log-row.marked .quick-send-btn,
 .log-row.row-marked .quick-send-btn,
 [data-focus-address]:hover .quick-send-btn,
 [data-filter-leaf]:hover .quick-send-btn,
@@ -683,9 +865,10 @@ button[data-bus-pulse="Outgoing"] {
   border: var(--tt-raw-border);
 }
 
-.tt-hex-byte-alt {
-  color: var(--text-main);
-  background: color-mix(in srgb, var(--accent-primary) 28%, transparent);
+.tt-hex-byte-alt,
+.tt-radix-prefix {
+  /* Faint wash on the prefix and every other byte after it. Text stays the raw colour. */
+  background: color-mix(in srgb, var(--accent-primary) 12%, transparent);
   border-radius: 2px;
 }
 
@@ -824,4 +1007,14 @@ button[data-bus-pulse="Outgoing"] {
     scrollbar-color: var(--scrollbar-thumb) transparent;
   }
 }
+
+@keyframes loss-flash {
+  0% { box-shadow: inset 0 0 0 2px #d33; }
+  100% { box-shadow: inset 0 0 0 2px transparent; }
+}
+
+.loss-flash {
+  animation: loss-flash 0.45s ease-out;
+}
+
 

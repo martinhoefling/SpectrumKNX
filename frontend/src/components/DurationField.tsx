@@ -196,6 +196,8 @@ export function DurationField({
       window.removeEventListener('scroll', place, true);
       window.removeEventListener('resize', place);
     };
+    // place reads the field each time; listing it would rebind on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, suggestionList.length]);
 
   // The menu mounts after the first measurement. Re-place against its real height
@@ -203,6 +205,8 @@ export function DurationField({
   useLayoutEffect(() => {
     if (!open || !box || !menuRef.current) return;
     place();
+    // place reads the menu after it mounts; listing it would re-place on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, box, suggestionList.length]);
 
   useLayoutEffect(() => {

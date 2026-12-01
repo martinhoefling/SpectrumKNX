@@ -11,11 +11,17 @@ import { makeTelegram } from '../test/telegramFactory';
 import { installVirtualLayout } from '../test/virtualLayout';
 import { cssValue } from '../test/cssValue';
 
-const targetWash = (color: string) =>
+/** GA / device colour sits on the zebra stripe, not on transparent. */
+const cellWash = (color: string, base = 'var(--bg-subtle)') =>
+  cssValue('background', `color-mix(in srgb, ${color} 9%, ${base})`);
+/** Odd list rows use the panel stripe. */
+const PANEL_STRIPE = 'var(--bg-panel)';
+/** Rail row colour still washes the cells strip over transparent. */
+const rowColorWash = (color: string) =>
   cssValue('background', `color-mix(in srgb, ${color} 9%, transparent)`);
 
-// A colour chosen for a group address washes its telegrams in the list (#509).
-// The row's own colour wins over that wash.
+// A colour chosen for a group address washes only the GA cell (#509).
+// An explicit rail row colour still washes the whole cells strip.
 
 const OPTIONS: FilterOptions = {
   sources: [{ address: '1.1.5', name: 'Taster' }],
@@ -63,7 +69,7 @@ const renderTable = (filters = FILTERS) =>
 const rowOf = (container: HTMLElement, target: string) =>
   [...container.querySelectorAll<HTMLElement>('.log-row')].find(r => r.textContent?.includes(target))!;
 
-/** Selection / target wash lives on the cells pane, not the icon rail. */
+/** Selection / rail row-colour wash lives on the cells pane, not the icon rail. */
 const rowWash = (container: HTMLElement, target: string) =>
   rowOf(container, target).querySelector<HTMLElement>('[data-row-cells]')!;
 
@@ -71,6 +77,12 @@ const sourceCell = (container: HTMLElement, source: string) => {
   const cell = [...container.querySelectorAll<HTMLElement>('[data-source-cell]')]
     .find(el => el.textContent?.includes(source));
   if (!cell) throw new Error(`missing source cell ${source}`);
+  return cell;
+};
+
+const targetCell = (container: HTMLElement, target: string) => {
+  const cell = rowOf(container, target).querySelector<HTMLElement>('[data-target-cell]');
+  if (!cell) throw new Error(`missing target cell ${target}`);
   return cell;
 };
 
@@ -109,30 +121,33 @@ test('a click on the swatch does not switch the filter off', () => {
   expect(onFiltersChange).not.toHaveBeenCalled();
 });
 
-test('telegrams to a coloured target are marked in the list', () => {
+test('telegrams to a coloured target wash only the GA cell', () => {
   setTargetColor('1/2/3', TARGET_COLORS[3]);
   const { container } = renderTable();
 
-  expect(rowWash(container, '1/2/3').style.background).toBe(targetWash(TARGET_COLORS[3]));
-  expect(rowWash(container, '1/2/4').style.background).not.toBe(targetWash(TARGET_COLORS[3]));
+  expect(targetCell(container, '1/2/3').style.background).toBe(cellWash(TARGET_COLORS[3]));
+  expect(rowWash(container, '1/2/3').style.background).not.toContain('color-mix');
+  expect(targetCell(container, '1/2/4').style.background).not.toBe(cellWash(TARGET_COLORS[3]));
   expect(rowWash(container, '2/0/1').style.background).not.toContain('color-mix');
 });
 
 test('the list follows a colour set while it is shown', () => {
   const { container } = renderTable();
-  expect(rowWash(container, '1/2/4').style.background).not.toContain('color-mix');
+  expect(targetCell(container, '1/2/4').style.background).toBe('');
   act(() => setTargetColor('1/2/4', TARGET_COLORS[0]));
-  expect(rowWash(container, '1/2/4').style.background).toBe(targetWash(TARGET_COLORS[0]));
+  expect(targetCell(container, '1/2/4').style.background).toBe(cellWash(TARGET_COLORS[0], PANEL_STRIPE));
+  expect(rowWash(container, '1/2/4').style.background).not.toContain('color-mix');
 });
 
-test('a group-address colour washes its telegrams even when the address is not in the target filter', () => {
+test('a group-address colour washes its GA cell even when the address is not in the target filter', () => {
   setTargetColor('1/2/3', TARGET_COLORS[0]);
   const { container } = renderTable({ ...DEFAULT_FILTERS, targets: ['1/2/4'] });
-  expect(rowWash(container, '1/2/3').style.background).toBe(targetWash(TARGET_COLORS[0]));
-  expect(rowWash(container, '1/2/4').style.background).not.toContain('color-mix');
+  expect(targetCell(container, '1/2/3').style.background).toBe(cellWash(TARGET_COLORS[0]));
+  expect(rowWash(container, '1/2/3').style.background).not.toContain('color-mix');
+  expect(targetCell(container, '1/2/4').style.background).toBe('');
 });
 
-test('a row colour wins over the group-address wash', () => {
+test('a rail row colour washes the cells strip while the GA cell keeps its own wash', () => {
   setTargetColor('1/2/3', TARGET_COLORS[0]);
   const telegram = TELEGRAMS[0]!;
   const { container } = render(
@@ -147,17 +162,18 @@ test('a row colour wins over the group-address wash', () => {
       markColorIndices={{ [anchorKey(telegram)]: 3 }}
     />,
   );
-  expect(rowWash(container, '1/2/3').style.background).toBe(targetWash(TARGET_COLORS[3]));
-  expect(rowWash(container, '1/2/3').style.background).not.toBe(targetWash(TARGET_COLORS[0]));
+  expect(rowWash(container, '1/2/3').style.background).toBe(rowColorWash(TARGET_COLORS[3]));
+  expect(targetCell(container, '1/2/3').style.background).toBe(cellWash(TARGET_COLORS[0]));
 });
 
-test('a switched-off filter keeps marking its rows', () => {
+test('a switched-off filter keeps marking its GA cell', () => {
   setTargetColor('1/2/3', TARGET_COLORS[0]);
   const { container } = renderTable({ ...FILTERS, disabled: ['targets:1/2/3'] });
-  expect(rowWash(container, '1/2/3').style.background).toBe(targetWash(TARGET_COLORS[0]));
+  expect(targetCell(container, '1/2/3').style.background).toBe(cellWash(TARGET_COLORS[0]));
+  expect(rowWash(container, '1/2/3').style.background).not.toContain('color-mix');
 });
 
-test('a device colour washes only the source cell, and the row keeps its own wash', () => {
+test('a device colour washes only the source cell; GA colour washes only the target cell', () => {
   setTargetColor('1.1.5', TARGET_COLORS[2]);
   setTargetColor('9/9/9', TARGET_COLORS[0]);
   const { container } = render(
@@ -176,11 +192,12 @@ test('a device colour washes only the source cell, and the row keeps its own was
       onQuickVisualize={vi.fn()}
     />,
   );
-  expect(sourceCell(container, '1.1.5').style.background).toBe(targetWash(TARGET_COLORS[2]));
-  expect(rowWash(container, '9/9/9').style.background).toBe(targetWash(TARGET_COLORS[0]));
+  expect(sourceCell(container, '1.1.5').style.background).toBe(cellWash(TARGET_COLORS[2]));
+  expect(targetCell(container, '9/9/9').style.background).toBe(cellWash(TARGET_COLORS[0]));
+  expect(rowWash(container, '9/9/9').style.background).not.toContain('color-mix');
 });
 
-test('a source cell without a device colour shows the row wash', () => {
+test('a source cell without a device colour stays clear while the GA cell is washed', () => {
   setTargetColor('9/9/9', TARGET_COLORS[0]);
   const { container } = render(
     <TelegramTable
@@ -199,5 +216,6 @@ test('a source cell without a device colour shows the row wash', () => {
     />,
   );
   expect(sourceCell(container, '1.1.5').style.background).toBe('');
-  expect(rowWash(container, '9/9/9').style.background).toBe(targetWash(TARGET_COLORS[0]));
+  expect(targetCell(container, '9/9/9').style.background).toBe(cellWash(TARGET_COLORS[0]));
+  expect(rowWash(container, '9/9/9').style.background).not.toContain('color-mix');
 });

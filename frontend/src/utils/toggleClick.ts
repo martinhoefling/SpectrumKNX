@@ -2,13 +2,12 @@
  * What a toggle click does.
  * Plain: exclusive toggle, no navigation.
  * Ctrl/Cmd: additive toggle, no navigation.
- * Shift: exclusive toggle and navigate. Ctrl/Cmd+Shift: additive toggle and navigate.
- * Alt (icons / navigate controls): navigate only.
- * Alt (checkboxes via `checkboxGesture`): invert every other id in the domain.
- * Any other combination does nothing.
+ * Alt: navigate only.
+ * Ctrl/Cmd+Alt: exclusive toggle and navigate.
+ * Shift belongs to list selection (range), not to icons.
  *
- * Focus-panel icon strip uses {@link focusIconGesture} instead
- * (plain = additive; Alt = navigate only).
+ * On a list, plain and Ctrl apply to every selected entry when the clicked
+ * row is part of that selection. Callers pass those ids as the toggle targets.
  */
 export type ToggleGesture =
   | { kind: 'none' }
@@ -27,17 +26,15 @@ export function toggleGesture(e: {
   const ctrl = e.ctrlKey || e.metaKey;
   const alt = e.altKey;
   const shift = e.shiftKey;
-  if (alt) return ctrl || shift ? { kind: 'none' } : { kind: 'navigate' };
-  if (shift) return { kind: 'toggle', exclusive: !ctrl, navigate: true };
+  if (shift) return { kind: 'none' };
+  if (alt && ctrl) return { kind: 'toggle', exclusive: true, navigate: true };
+  if (alt) return { kind: 'navigate' };
   if (ctrl) return { kind: 'toggle', exclusive: false, navigate: false };
   return PLAIN_TOGGLE;
 }
 
 /**
- * Focus-panel filter / visualize / last-seen icons.
- * Plain / Ctrl/Cmd: additive toggle (plain takes over the old Ctrl action).
- * Alt: open the matching panel without changing the toggle.
- * Shift / Ctrl+Shift: toggle + navigate (Shift alone is exclusive).
+ * Same map as {@link toggleGesture}. Kept so Focus-panel call sites stay named.
  */
 export function focusIconGesture(e: {
   altKey: boolean;
@@ -45,18 +42,13 @@ export function focusIconGesture(e: {
   metaKey: boolean;
   shiftKey: boolean;
 }): ToggleGesture {
-  const ctrl = e.ctrlKey || e.metaKey;
-  const alt = e.altKey;
-  const shift = e.shiftKey;
-  if (alt) return ctrl || shift ? { kind: 'none' } : { kind: 'navigate' };
-  if (shift) return { kind: 'toggle', exclusive: !ctrl, navigate: true };
-  if (ctrl) return { kind: 'toggle', exclusive: false, navigate: false };
-  return { kind: 'toggle', exclusive: false, navigate: false };
+  return toggleGesture(e);
 }
 
 /**
- * Checkbox modifier map: Alt inverts every other checkbox in the domain
- * (clicked id keeps its state). Icons keep `toggleGesture` (Alt = navigate).
+ * Checkbox modifier map. Same exclusive / additive split as icons.
+ * Alt does not invert and does not navigate: a checkbox has no panel.
+ * On a list, the click applies to the selection.
  */
 export function checkboxGesture(e: {
   altKey: boolean;
@@ -67,8 +59,7 @@ export function checkboxGesture(e: {
   const ctrl = e.ctrlKey || e.metaKey;
   const alt = e.altKey;
   const shift = e.shiftKey;
-  if (alt) return ctrl || shift ? { kind: 'none' } : { kind: 'invert' };
-  if (shift) return { kind: 'toggle', exclusive: !ctrl, navigate: true };
+  if (alt || shift) return { kind: 'none' };
   if (ctrl) return { kind: 'toggle', exclusive: false, navigate: false };
   return PLAIN_TOGGLE;
 }
@@ -81,6 +72,39 @@ export function applyToggle(
   exclusive: boolean,
 ): string[] {
   return applyToggleMany(current, [id], turnOn, exclusive);
+}
+
+/**
+ * Focus icon Ctrl/Cmd: exclusive on unless the targets are already the only
+ * members of the set — then turn them off.
+ */
+export function soloExclusiveTurnOn(
+  current: readonly string[],
+  targets: readonly string[],
+): boolean {
+  if (targets.length === 0) return false;
+  const targetSet = new Set(targets);
+  const onlyTargets = current.length === targets.length
+    && targets.every(t => current.includes(t))
+    && current.every(id => targetSet.has(id));
+  return !onlyTargets;
+}
+
+/**
+ * Exclusive among `domain` only. Addresses outside the domain stay.
+ * Exclusive on makes the domain exactly `targets`; exclusive off drops them.
+ */
+export function applyToggleInDomain(
+  current: readonly string[],
+  domain: readonly string[],
+  targets: readonly string[],
+  turnOn: boolean,
+  exclusive: boolean,
+): string[] {
+  const domainSet = new Set(domain);
+  const outside = current.filter(id => !domainSet.has(id));
+  const inside = current.filter(id => domainSet.has(id));
+  return [...outside, ...applyToggleMany(inside, targets, turnOn, exclusive)];
 }
 
 /**
@@ -123,36 +147,16 @@ export function invertOthers(
   return domain.filter(id => (keep.has(id) ? have.has(id) : !have.has(id)));
 }
 
-/** True when Alt is held alone (invert-others on checkboxes). */
-export function isAltInvertClick(e: {
-  altKey: boolean;
-  ctrlKey: boolean;
-  metaKey: boolean;
-  shiftKey: boolean;
-}): boolean {
-  return e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
-}
-
-/**
- * Direction follows the clicked id. A group button has no clicked id and turns
- * on unless every address in the group is already on.
- */
-export function toggleTurnOn(current: readonly string[], addresses: readonly string[], clicked?: string): boolean {
-  if (clicked !== undefined) return !current.includes(clicked);
-  const have = new Set(current);
-  return !(addresses.length > 0 && addresses.every(id => have.has(id)));
-}
-
 export function toggleTitle(action: string, panel: string): string {
-  return `${action}. Ctrl-click keeps the others. Shift-click also opens ${panel}. Alt-click only opens ${panel}.`;
+  return `${action}. Ctrl-click keeps the others. On a list the click applies to the selection. Alt-click only opens ${panel}. Ctrl-Alt-click is exclusive and opens ${panel}.`;
 }
 
 export function focusIconTitle(action: string, panel: string): string {
-  return `${action}. Click keeps the others. Alt-click only opens ${panel}. Shift-click is exclusive and opens ${panel}.`;
+  return toggleTitle(action, panel);
 }
 
 export function checkboxTitle(action: string): string {
-  return `${action}. Ctrl-click keeps the others. Alt-click inverts every other checkbox.`;
+  return `${action}. Ctrl-click keeps the others. On a list the click applies to the selection.`;
 }
 
 /** Read the gesture and pass it as the last argument. A useless combination calls nothing. */
@@ -181,4 +185,32 @@ export function invokeToggleWith<A extends unknown[]>(
   const gesture = readGesture(e);
   if (gesture.kind === 'none') return;
   fn(...args, gesture);
+}
+
+/** Plain flashes; Ctrl resets; Alt deletes. Ctrl+Alt and Shift do nothing. */
+export type LossGesture = 'none' | 'flash' | 'reset' | 'delete';
+
+export function lossGesture(
+  e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean },
+  mode: 'reset-or-delete' | 'delete-only' = 'reset-or-delete',
+): LossGesture {
+  const ctrl = e.ctrlKey || e.metaKey;
+  const alt = e.altKey;
+  if (e.shiftKey || (alt && ctrl)) return 'none';
+  if (mode === 'delete-only') {
+    if (alt) return 'delete';
+    if (ctrl) return 'none';
+    return 'flash';
+  }
+  if (alt) return 'delete';
+  if (ctrl) return 'reset';
+  return 'flash';
+}
+
+/** One red inset flash so a plain click shows that the action would discard data. */
+export function flashLoss(el: EventTarget | null): void {
+  if (!(el instanceof HTMLElement)) return;
+  el.classList.remove('loss-flash');
+  void el.offsetWidth;
+  el.classList.add('loss-flash');
 }

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type uPlot from 'uplot';
-import { attachChartPointer, pickDotTime, selectedTimeRange } from './chartPointer';
+import { attachChartPointer, chartCursorSyncKey, pickDotTime, selectedTimeRange } from './chartPointer';
 
 // A chart 600 x 200 px whose plot area spans x 100..440 and y 10..170. One
 // pixel is one second, the plot's left edge is t = 1000 s.
@@ -35,6 +35,19 @@ const click = (el: Element, clientX: number, clientY: number, upX = clientX) => 
   el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX, clientY }));
   el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: upX, clientY }));
 };
+
+describe('chartCursorSyncKey', () => {
+  it('keeps each chart type on its own crosshair', () => {
+    const keys = [
+      chartCursorSyncKey('scenes'),
+      chartCursorSyncKey('events'),
+      chartCursorSyncKey('binary'),
+      chartCursorSyncKey('metrics', '°C'),
+      chartCursorSyncKey('metrics', 'lx'),
+    ];
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+});
 
 describe('selectedTimeRange', () => {
   it('is null without a selection', () => {
@@ -80,6 +93,8 @@ describe('attachChartPointer', () => {
   let detach: () => void;
   const handlers = {
     pickDot: vi.fn<(x: number, y: number) => number | null>(),
+    pickMarkedDot: vi.fn(),
+    onMarkedDotClick: vi.fn(),
     onTimeClick: vi.fn(),
     onResetZoom: vi.fn(),
     onRightBandHover: vi.fn(),
@@ -97,6 +112,15 @@ describe('attachChartPointer', () => {
     detach();
     u.root.remove();
     vi.useRealTimers();
+  });
+
+  it('a click on a mark dot jumps to that telegram and not the time under it', () => {
+    const dot = { key: 'k', address: '1/1/1', timeMs: 1_100_000 };
+    handlers.pickMarkedDot.mockReturnValue(dot);
+    handlers.pickDot.mockReturnValue(1_100_000);
+    click(u.over, 200, 90);
+    expect(handlers.onMarkedDotClick).toHaveBeenCalledWith(dot);
+    expect(handlers.onTimeClick).not.toHaveBeenCalled();
   });
 
   it('navigates at once on a click on a telegram dot', () => {

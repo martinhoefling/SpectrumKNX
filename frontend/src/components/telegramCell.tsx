@@ -30,8 +30,6 @@ export interface AddressActionState {
 
 const AddressActionContext = createContext<AddressActionState | null>(null);
 
-export const AddressActionProvider = AddressActionContext.Provider;
-
 function listed(list: readonly string[] | undefined, address: string): boolean {
   return !!list?.includes(address);
 }
@@ -118,8 +116,8 @@ export function AddressActions(opts: {
 }
 
 /**
- * Focus / visualize / last-seen toggles and the colour swatch on a side-panel
- * source (device) or target (GA) leaf, or on a branch over many leaves.
+ * Focus / focus-filter / visualize / last-seen toggles and the colour swatch on a
+ * side-panel source (device) or target (GA) leaf, or on a branch over many leaves.
  * Each button is omitted when its handler is absent. The colour swatch cycles
  * the shared palette; Ctrl/Cmd-click clears it.
  */
@@ -129,10 +127,12 @@ export function LeafQuickActions(opts: {
   /** Branch over several leaves: titles talk about the group. */
   group?: boolean;
   focusOn?: boolean;
+  focusFilterOn?: boolean;
   visualizeOn?: boolean;
   lastSeenOn?: boolean;
   color?: string | null;
   onFocus?: AddressHandler;
+  onFocusFilter?: AddressHandler;
   onVisualize?: AddressHandler;
   onLastSeen?: AddressHandler;
   onColor?: (address: string) => void;
@@ -140,9 +140,13 @@ export function LeafQuickActions(opts: {
 }): React.ReactNode {
   const { mode, address, group = false } = opts;
   const focusOn = opts.focusOn ?? false;
+  const focusFilterOn = opts.focusFilterOn ?? false;
   const visualizeOn = opts.visualizeOn ?? false;
   const lastSeenOn = opts.lastSeenOn ?? false;
   const color = opts.color ?? null;
+  const focusFilterLabel = mode === 'ga'
+    ? (group ? 'Focus filter these GAs' : 'Focus filter this GA')
+    : (group ? 'Focus filter these devices' : 'Focus filter this device');
   const visualizeLabel = mode === 'ga'
     ? (group ? 'Visualize these GAs' : 'Visualize this GA')
     : (group ? 'Visualize these devices' : 'Visualize this device');
@@ -160,7 +164,7 @@ export function LeafQuickActions(opts: {
     : (mode === 'ga'
       ? (group ? 'Mark telegrams to these addresses with a colour' : 'Mark telegrams to this address with a colour')
       : (group ? 'Mark telegrams from these devices with a colour' : 'Mark telegrams from this device with a colour'));
-  if (!opts.onFocus && !opts.onVisualize && !opts.onLastSeen && !opts.onColor) return null;
+  if (!opts.onFocus && !opts.onFocusFilter && !opts.onVisualize && !opts.onLastSeen && !opts.onColor) return null;
   return (
     <span className="address-actions-inline" style={{ display: 'inline-flex', alignItems: 'center' }}>
       {opts.onFocus && (
@@ -173,6 +177,18 @@ export function LeafQuickActions(opts: {
           title={toggleTitle(focusAction, 'Focus')}
         >
           <Search size={12} />
+        </button>
+      )}
+      {opts.onFocusFilter && (
+        <button
+          type="button"
+          className={`quick-filter-btn focus-filter-btn ${focusFilterOn ? 'active' : ''}`}
+          aria-pressed={focusFilterOn}
+          aria-label={focusFilterLabel}
+          onClick={e => { e.stopPropagation(); invokeToggle(e, opts.onFocusFilter, address, mode); }}
+          title={toggleTitle(focusFilterLabel, 'the telegram list')}
+        >
+          <List size={12} />
         </button>
       )}
       {opts.onVisualize && (

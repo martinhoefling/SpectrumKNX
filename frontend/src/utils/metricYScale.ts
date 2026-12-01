@@ -45,14 +45,70 @@ export function extendYRangeWithPriorHold(
   return [lo, hi];
 }
 
-/** Soft pad around a finite y-range (≈ uPlot's default auto padding). */
+/**
+ * Min/max of visible series over the TimeBrush window (plus the held value
+ * just before the left edge). Used to zoom the y-scale tightly to what is
+ * actually drawn in the plot.
+ */
+export function metricYRangeForVisibleWindow(opts: {
+  minTimeMs: number | null;
+  maxTimeMs: number | null;
+  timestampsMs: readonly number[];
+  seriesValues: readonly (readonly (number | null | undefined)[])[];
+  includeSeries?: (sIdx: number) => boolean;
+}): [number, number] | null {
+  const { minTimeMs, maxTimeMs, timestampsMs, seriesValues, includeSeries } = opts;
+  if (timestampsMs.length === 0 || seriesValues.length === 0) return null;
+
+  let lo = Infinity;
+  let hi = -Infinity;
+  const consider = (v: number | null | undefined) => {
+    if (v == null || !Number.isFinite(v)) return;
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  };
+
+  // Binary-search the window bounds — brush-drag re-runs this every frame.
+  let start = 0;
+  if (minTimeMs != null) {
+    const prior = floorDataIdx(timestampsMs, minTimeMs);
+    if (prior >= 0 && timestampsMs[prior] < minTimeMs) {
+      // Held step into the window from the telegram before the left edge.
+      for (let sIdx = 0; sIdx < seriesValues.length; sIdx++) {
+        if (includeSeries && !includeSeries(sIdx)) continue;
+        consider(seriesValues[sIdx]?.[prior]);
+      }
+      start = prior + 1;
+    } else if (prior >= 0) {
+      start = prior;
+    }
+  }
+  const end = maxTimeMs != null
+    ? floorDataIdx(timestampsMs, maxTimeMs)
+    : timestampsMs.length - 1;
+
+  for (let i = start; i <= end; i++) {
+    for (let sIdx = 0; sIdx < seriesValues.length; sIdx++) {
+      if (includeSeries && !includeSeries(sIdx)) continue;
+      consider(seriesValues[sIdx]?.[i]);
+    }
+  }
+
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) return null;
+  return [lo, hi];
+}
+
+/**
+ * Tight pad so the visible value span fills the plot height (max zoom), with
+ * only a thin margin so lines are not flush against the plot edge.
+ */
 export function padMetricYRange(lo: number, hi: number): [number, number] {
   if (!Number.isFinite(lo) || !Number.isFinite(hi)) return [0, 1];
   if (lo === hi) {
-    const pad = Math.max(Math.abs(lo) * 0.1, 1);
+    const pad = Math.max(Math.abs(lo) * 0.02, 0.5);
     return [lo - pad, hi + pad];
   }
-  const pad = (hi - lo) * 0.1;
+  const pad = (hi - lo) * 0.02;
   return [lo - pad, hi + pad];
 }
 

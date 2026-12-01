@@ -2,8 +2,14 @@ import { useMemo } from 'react';
 import type { Telegram } from '../hooks/useWebSocket';
 import { decodeRawDpt, rawDptUnit } from '../utils/rawDpt';
 import { formatBusValueForDpt, type BusValueView } from '../utils/dptValues';
-import { formatDpt } from '../utils/knxSend';
+import { formatDpt, parseDptKey } from '../utils/knxSend';
+import { compareKnxAddress } from '../utils/knxAddress';
 import { telegramTimeMs } from '../utils/telegramTime';
+import { anchorKey } from '../utils/anchorKey';
+import { MAX_CHART_COLUMNS } from '../utils/chartPlotWindow';
+import { envelopeColumnTimes, lastHitColumnTimes, type ColumnSample } from '../utils/chartColumnSample';
+import { isBinaryLikeDpt, parseBinaryPlotValue } from '../utils/binaryPlot';
+import { isSceneDpt, parseSceneControl } from '../utils/sceneControl';
 
 /** Bus fields needed to render click-cycle legend values. */
 export type ChartValueView = BusValueView & { raw_data?: string | null };
@@ -31,6 +37,11 @@ export interface ChartSeries {
    * forward-filled hold). Drives the telegram dots (#195), so cyclic repeats of
    * the same value are visible instead of hidden inside a flat segment. */
   real: boolean[];
+  /**
+   * `anchorKey` of the telegram at this column when `real[i]` (else null).
+   * Charts use this to paint marked-event dots independent of the Dots toggle.
+   */
+  keys: (string | null)[];
   /** Effective DPT for BusValueText in the legend / value band. */
   dpt?: string;
   /**
@@ -42,6 +53,16 @@ export interface ChartSeries {
    * unchartable telegrams (e.g. DPT16 text) have no numeric `data` to plot,
    * just a discrete occurrence with a label shown in the dot's tooltip/legend. */
   labels?: (string | null)[];
+  /**
+   * Scenes bucket only: learn/store bit per column (`true` = speichern,
+   * `false` = abrufen). Null where there is no receipt.
+   */
+  sceneLearn?: (boolean | null)[];
+  /**
+   * Binary bucket: 1 = DPT1 bar; 2 = DPT2 with two half-height bars
+   * (bit0 = value, bit1 = control) packed into `data`.
+   */
+  bitWidth?: 1 | 2;
 }
 
 export interface ChartBucket {
@@ -51,6 +72,8 @@ export interface ChartBucket {
    * are grouped here as discrete, unfilled event dots instead of a numeric
    * line or an always-empty series (#341). Mutually exclusive with isBinary. */
   isEvents: boolean;
+  /** DPT 17/18 scene control — discrete scene number markers (#scenes). */
+  isScenes: boolean;
   timestamps: number[]; // shared x-values (unix ms)
   series: ChartSeries[];
 }
@@ -74,6 +97,11 @@ interface ChartRow {
 // order, so that each is one walk along them: no search per column, no set
 // of times to sort.
 
+function sortSeriesByGa<T extends { address: string }>(series: T[]): T[] {
+  series.sort((a, b) => compareKnxAddress(a.address, b.address));
+  return series;
+}
+
 /** `rows` (in time order) per group address, in order of first appearance. */
 function rowsByAddress(rows: readonly ChartRow[]): Map<string, ChartRow[]> {
   const byAddress = new Map<string, ChartRow[]>();
@@ -85,8 +113,8 @@ function rowsByAddress(rows: readonly ChartRow[]): Map<string, ChartRow[]> {
   return byAddress;
 }
 
-/** The distinct times of `rows` (in time order), ending on `maxTime`. */
-function columnTimes(rows: readonly ChartRow[], maxTime: number): number[] {
+/** Distinct times of `rows` in order, without the cap. */
+function distinctTimes(rows: readonly ChartRow[]): number[] {
   const times: number[] = [];
   let last = NaN;
   for (const row of rows) {
@@ -94,8 +122,63 @@ function columnTimes(rows: readonly ChartRow[], maxTime: number): number[] {
     last = row.ts;
     times.push(last);
   }
-  if (last !== maxTime) times.push(maxTime);
   return times;
+}
+
+/**
+ * Value at each column is the newest telegram at or before that time.
+ * `real` is set only on an exact receipt, so a held column is not a dot.
+ * Equal timestamps keep the first row (newer one after the stable time sort).
+ */
+function heldAtColumns(
+  own: readonly ChartRow[],
+  times: readonly number[],
+  read: (t: Telegram) => number | null,
+): { data: (number | null)[]; real: boolean[]; keys: (string | null)[]; views: (ChartValueView | null)[] } {
+  const data: (number | null)[] = [];
+  const real: boolean[] = [];
+  const keys: (string | null)[] = [];
+  const views: (ChartValueView | null)[] = [];
+  let lastVal: number | null = null;
+  let lastView: ChartValueView | null = null;
+  let rowIdx = 0;
+  const apply = (row: ChartRow) => {
+    const val = read(row.t);
+    if (val !== null) lastVal = val;
+    lastView = telegramView(row.t);
+  };
+  for (const time of times) {
+    while (rowIdx < own.length && own[rowIdx].ts < time) {
+      apply(own[rowIdx]);
+      const ts = own[rowIdx].ts;
+      rowIdx++;
+      while (rowIdx < own.length && own[rowIdx].ts === ts) rowIdx++;
+    }
+    let exact: ChartRow | undefined;
+    if (rowIdx < own.length && own[rowIdx].ts === time) {
+      exact = own[rowIdx];
+      apply(exact);
+      rowIdx++;
+      while (rowIdx < own.length && own[rowIdx].ts === time) rowIdx++;
+    }
+    real.push(!!exact);
+    keys.push(exact ? anchorKey(exact.t) : null);
+    views.push(lastView);
+    data.push(lastVal);
+  }
+  return { data, real, keys, views };
+}
+
+/** Newest numeric sample at each distinct time. The first row at a time wins. */
+function samplePoints(own: readonly ChartRow[], read: (t: Telegram) => number | null): ColumnSample[] {
+  const points: ColumnSample[] = [];
+  for (const row of own) {
+    const value = read(row.t);
+    if (value === null) continue;
+    if (points.length > 0 && points[points.length - 1].ts === row.ts) continue;
+    points.push({ ts: row.ts, value });
+  }
+  return points;
 }
 
 /**
@@ -134,13 +217,20 @@ function eventLabel(t: Telegram, override: string | undefined): string | null {
   return label;
 }
 
+export type UseChartDataOptions = {
+  /** Cap shared x-columns per bucket (default {@link MAX_CHART_COLUMNS}). */
+  maxColumns?: number;
+};
+
 export function useChartData(
   telegrams: Telegram[],
   selectedTargets: string[],
   // Per-GA datatype chosen for group addresses with no DPT in the project, so
   // their raw payloads can be decoded and plotted (#315). Keyed by address.
   dptOverrides: Record<string, string> = {},
+  options: UseChartDataOptions = {},
 ): ChartDataResult {
+  const maxColumns = options.maxColumns ?? MAX_CHART_COLUMNS;
   return useMemo(() => {
     if (selectedTargets.length === 0 || telegrams.length === 0) {
       return { buckets: [], minTime: null, maxTime: null, addressToUnit: {} };
@@ -194,6 +284,14 @@ export function useChartData(
     const minTime = relevant[0].ts;
     const maxTime = relevant[relevant.length - 1].ts;
 
+    // Scene GAs (DPT 17/18) get their own discrete chart — not Metrics/unknown
+    // and not the generic events bucket.
+    const sceneAddrs = new Set<string>();
+    for (const { t } of relevant) {
+      const overrideKey = t.dpt_main == null ? dptOverrides[t.target_address] : undefined;
+      if (isSceneDpt(t, overrideKey)) sceneAddrs.add(t.target_address);
+    }
+
     // A GA whose telegrams never resolve to a number or boolean (e.g. DPT16
     // text, or a complex/unknown DPT with no chosen override) can't be
     // plotted as a line — it used to land in the 'unknown' bucket as an
@@ -202,21 +300,23 @@ export function useChartData(
     const binaryAddrs = new Set<string>();
     const decodableAddrs = new Set<string>();
     for (const { t } of relevant) {
-      if (t.dpt_main === 1 || typeof t.value_json === 'boolean') {
+      if (sceneAddrs.has(t.target_address)) continue;
+      const overrideKey = t.dpt_main == null ? dptOverrides[t.target_address] : undefined;
+      if (isBinaryLikeDpt(t, overrideKey)) {
         binaryAddrs.add(t.target_address);
         continue;
       }
-      const overrideKey = t.dpt_main == null ? dptOverrides[t.target_address] : undefined;
       let val = t.value_numeric;
       if (val === null && typeof t.value_json === 'number') val = t.value_json;
       else if (val === null && overrideKey) val = overrideValue(t);
       if (val !== null) decodableAddrs.add(t.target_address);
     }
-    // In order of first appearance, which is the order of their lanes.
+    // Membership only; the event lanes are sorted by GA below.
     const eventAddrs = new Set<string>();
     for (const { t } of relevant) {
       const a = t.target_address;
-      if (!binaryAddrs.has(a) && !decodableAddrs.has(a)) eventAddrs.add(a);
+      if (sceneAddrs.has(a) || binaryAddrs.has(a) || decodableAddrs.has(a)) continue;
+      eventAddrs.add(a);
     }
 
     // 2. Group into physical units / buckets
@@ -226,6 +326,7 @@ export function useChartData(
 
     for (const row of relevant) {
       const t = row.t;
+      if (sceneAddrs.has(t.target_address)) continue; // built as the 'scenes' bucket below
       if (eventAddrs.has(t.target_address)) continue; // built as the shared 'events' bucket below
 
       const overrideKey = t.dpt_main == null ? dptOverrides[t.target_address] : undefined;
@@ -235,9 +336,7 @@ export function useChartData(
         // when dimensionless) so they don't fall into the 'unknown' bucket (#315).
         bucketKey = rawDptUnit(overrideKey) || `DPT ${overrideKey}`;
       }
-      if (t.dpt_main === 1) bucketKey = 'binary';
-      // Also catch anything with a boolean value_json if type is unknown
-      if (typeof t.value_json === 'boolean') bucketKey = 'binary';
+      if (binaryAddrs.has(t.target_address)) bucketKey = 'binary';
 
       let rows = grouped.get(bucketKey);
       if (!rows) {
@@ -263,51 +362,104 @@ export function useChartData(
       // wall-clock "now" keeps it correct for loaded history and needs no
       // ticking redraw. (The single newest series still ends at its own
       // telegram — advancing past it is left to the time-axis brush, #193.)
-      const timestamps = columnTimes(rows, maxTime);
-
-      // All unique targets within this bucket, each with its telegrams by time
+      // All unique targets within this bucket, each with its telegrams by time.
+      // Columns are the window edges plus the largest min/max deviations, so a
+      // value that falls between grid times still reaches the forward-fill and
+      // a spike inside the window stays a point.
       const targetsInBucket = rowsByAddress(rows);
+      const readByAddr = new Map<string, (t: Telegram) => number | null>();
+      const samples: ColumnSample[][] = [];
+      for (const [addr, own] of targetsInBucket) {
+        const overrideKey = dptOverrides[addr];
+        const read = (t: Telegram): number | null => {
+          if (isBinary) {
+            const parsed = parseBinaryPlotValue(t, t.dpt_main == null ? overrideKey : undefined);
+            return parsed ? parsed.packed : null;
+          }
+          let val = t.value_numeric;
+          if (val === null && typeof t.value_json === 'number') val = t.value_json;
+          else if (val === null) val = overrideValue(t);
+          return val === null ? null : Number(val);
+        };
+        readByAddr.set(addr, read);
+        samples.push(samplePoints(own, read));
+      }
+      const timestamps = envelopeColumnTimes(samples, distinctTimes(rows), maxColumns, maxTime);
 
       const series: ChartSeries[] = Array.from(targetsInBucket, ([addr, own]) => {
         // The friendly name
         const name = own[0].t.target_name || addr;
         const dpt = seriesDpt(addr, own[0].t, dptOverrides);
-
-        // Map timestamps to values
-        let lastVal: number | null = null;
-        let lastView: ChartValueView | null = null;
-        const real: boolean[] = [];
-        const views: (ChartValueView | null)[] = [];
-        // The telegram for this exact target at each exact timestamp, if any
-        const data = telegramsAt(timestamps, own).map(match => {
-          real.push(!!match);
-          if (match) {
-            let val = match.value_numeric;
-            if (val === null && typeof match.value_json === 'boolean') {
-              val = match.value_json ? 1 : 0;
-            } else if (val === null && typeof match.value_json === 'number') {
-              val = match.value_json;
-            } else if (val === null) {
-              // Untyped GA: decode the raw payload with the user-chosen DPT (#315).
-              val = overrideValue(match);
-            }
-            if (val !== null) lastVal = Number(val);
-            lastView = telegramView(match);
-          }
-          views.push(lastView);
-          return lastVal;
-        });
-
-        return { address: addr, name, data, real, dpt, views };
+        const overrideKey = dptOverrides[addr];
+        const bitWidth = isBinary
+          ? (own.map(r => parseBinaryPlotValue(r.t, r.t.dpt_main == null ? overrideKey : undefined))
+            .find(v => v != null)?.bitWidth ?? 1)
+          : undefined;
+        const held = heldAtColumns(own, timestamps, readByAddr.get(addr)!);
+        return { address: addr, name, dpt, bitWidth, ...held };
       });
+      sortSeriesByGa(series);
 
       buckets.push({
         unit,
         isBinary,
         isEvents: false,
+        isScenes: false,
         timestamps,
         series
       });
+    }
+
+    // 3a. Scenes bucket: DPT 17/18 — discrete scene number + recall/store.
+    if (sceneAddrs.size > 0) {
+      const sceneRows = relevant.filter(r => sceneAddrs.has(r.t.target_address));
+      const scenesByAddress = rowsByAddress(sceneRows);
+      const timestamps = lastHitColumnTimes(
+        [...scenesByAddress.values()].map(own => distinctTimes(own)),
+        maxColumns,
+        maxTime,
+      );
+
+      const series: ChartSeries[] = Array.from(sceneAddrs).map(addr => {
+        const own = scenesByAddress.get(addr) ?? [];
+        const name = own[0]?.t.target_name || addr;
+        const dpt = own[0] ? seriesDpt(addr, own[0].t, dptOverrides) : dptOverrides[addr];
+        const override = dptOverrides[addr];
+        const real: boolean[] = [];
+        const keys: (string | null)[] = [];
+        const data: (number | null)[] = [];
+        const labels: (string | null)[] = [];
+        const sceneLearn: (boolean | null)[] = [];
+        const views: (ChartValueView | null)[] = [];
+        for (const match of telegramsAt(timestamps, own)) {
+          real.push(!!match);
+          keys.push(match ? anchorKey(match) : null);
+          if (!match) {
+            data.push(null);
+            labels.push(null);
+            sceneLearn.push(null);
+            views.push(null);
+            continue;
+          }
+          const parsed = parseSceneControl(match, match.dpt_main == null ? override : undefined);
+          data.push(parsed ? parsed.scene : 1);
+          labels.push(parsed ? String(parsed.scene) : null);
+          sceneLearn.push(parsed ? parsed.learn : false);
+          views.push(telegramView(match));
+        }
+        return { address: addr, name, data, real, keys, dpt, views, labels, sceneLearn };
+      });
+      sortSeriesByGa(series);
+
+      buckets.push({
+        unit: 'scenes',
+        isBinary: false,
+        isEvents: false,
+        isScenes: true,
+        timestamps,
+        series,
+      });
+      sceneAddrs.forEach(a => { addressToUnit[a] = 'scenes'; });
     }
 
     // 3b. Events bucket (#341): one shared lane group for every unchartable
@@ -315,36 +467,76 @@ export function useChartData(
     // rather than a held state.
     if (eventAddrs.size > 0) {
       const eventRows = relevant.filter(r => eventAddrs.has(r.t.target_address));
-      const timestamps = columnTimes(eventRows, maxTime);
       const eventsByAddress = rowsByAddress(eventRows);
+      const timestamps = lastHitColumnTimes(
+        [...eventsByAddress.values()].map(own => distinctTimes(own)),
+        maxColumns,
+        maxTime,
+      );
 
       const series: ChartSeries[] = Array.from(eventAddrs).map(addr => {
         const own = eventsByAddress.get(addr) ?? [];
         const name = own[0]?.t.target_name || addr;
         const dpt = own[0] ? seriesDpt(addr, own[0].t, dptOverrides) : dptOverrides[addr];
         const real: boolean[] = [];
+        const keys: (string | null)[] = [];
         const data: (number | null)[] = [];
         const labels: (string | null)[] = [];
         const views: (ChartValueView | null)[] = [];
         for (const match of telegramsAt(timestamps, own)) {
           real.push(!!match);
+          keys.push(match ? anchorKey(match) : null);
           data.push(match ? 1 : null);
           labels.push(match ? eventLabel(match, dptOverrides[addr]) : null);
           views.push(match ? telegramView(match) : null);
         }
-        return { address: addr, name, data, real, dpt, views, labels };
+        return { address: addr, name, data, real, keys, dpt, views, labels };
       });
+      sortSeriesByGa(series);
 
-      buckets.push({ unit: 'events', isBinary: false, isEvents: true, timestamps, series });
+      buckets.push({
+        unit: 'events',
+        isBinary: false,
+        isEvents: true,
+        isScenes: false,
+        timestamps,
+        series,
+      });
       eventAddrs.forEach(a => { addressToUnit[a] = 'events'; });
     }
 
-    // Order buckets by metric (unit), not by which telegram arrived first. The
-    // grouping Map above preserves insertion order, so without this the vertical
-    // order of the charts flipped whenever a new telegram or history chunk made
-    // a different metric the earliest one plotted (#312).
-    buckets.sort((a, b) => a.unit.localeCompare(b.unit));
+    // Order charts by DPT (main.sub), not by unit label or arrival order —
+    // otherwise "%" vs "°C" vs "W" jumped around whenever a new telegram
+    // made a different metric the earliest one plotted (#312).
+    buckets.sort((a, b) => compareBucketsByDpt(a, b));
 
     return { buckets, minTime, maxTime, addressToUnit };
-  }, [telegrams, selectedTargets, dptOverrides]);
+  }, [telegrams, selectedTargets, dptOverrides, maxColumns]);
+}
+
+/** Sort key: DPT main, then sub; binary = 1; scenes ≈ 18; events last; unit as tie-break. */
+function bucketDptRank(bucket: ChartBucket): [number, number, string] {
+  if (bucket.isEvents) return [10_000, 0, bucket.unit];
+  if (bucket.isScenes) return [18, 1, bucket.unit];
+  if (bucket.isBinary) return [1, 0, bucket.unit];
+  let main = 9_999;
+  let sub = 9_999;
+  for (const s of bucket.series) {
+    const parsed = parseDptKey(s.dpt ?? null);
+    if (!parsed) continue;
+    const sSub = parsed.sub ?? 0;
+    if (parsed.main < main || (parsed.main === main && sSub < sub)) {
+      main = parsed.main;
+      sub = sSub;
+    }
+  }
+  return [main, sub, bucket.unit];
+}
+
+function compareBucketsByDpt(a: ChartBucket, b: ChartBucket): number {
+  const [am, as, au] = bucketDptRank(a);
+  const [bm, bs, bu] = bucketDptRank(b);
+  if (am !== bm) return am - bm;
+  if (as !== bs) return as - bs;
+  return au.localeCompare(bu);
 }

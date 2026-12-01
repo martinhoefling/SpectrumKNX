@@ -32,6 +32,22 @@ export interface UiSessionState {
   focusGas: string[];
   /** Devices pinned to the top of Focus. */
   focusDevices: string[];
+  /** GAs whose Focus filter toggle is on (TT focus-filter subset). */
+  focusFilterGas: string[];
+  /** Devices whose Focus filter toggle is on. */
+  focusFilterDevices: string[];
+  /** TT SOURCE column Focus-filter power (on / armed-off). */
+  sourceFocusOn: boolean;
+  /** TT TARGET column Focus-filter power. */
+  targetFocusOn: boolean;
+  /** GAs whose Focus visualize toggle is on. */
+  focusVisualizedGas: string[];
+  /** Devices whose Focus visualize toggle is on. */
+  visualizedDevices: string[];
+  /** GAs whose Focus last-seen toggle is on. */
+  focusLastSeenGas: string[];
+  /** Devices whose Focus last-seen toggle is on. */
+  focusLastSeenDevices: string[];
   focusGaSearch: string;
   focusDeviceSearch: string;
   /** Compact: only focused / sticky rows. */
@@ -63,6 +79,14 @@ export const DEFAULT_UI_STATE: UiSessionState = {
   focusTab: 'ga',
   focusGas: [],
   focusDevices: [],
+  focusFilterGas: [],
+  focusFilterDevices: [],
+  sourceFocusOn: false,
+  targetFocusOn: false,
+  focusVisualizedGas: [],
+  visualizedDevices: [],
+  focusLastSeenGas: [],
+  focusLastSeenDevices: [],
   focusGaSearch: '',
   focusDeviceSearch: '',
   focusGaCompact: false,
@@ -150,6 +174,14 @@ function sanitize(p: Partial<StoredUiState>, legacyQuickText: boolean): UiSessio
     focusTab: p.focusTab === 'pa' ? 'pa' : 'ga',
     focusGas: stringList(p.focusGas),
     focusDevices: stringList(p.focusDevices),
+    focusFilterGas: stringList(p.focusFilterGas),
+    focusFilterDevices: stringList(p.focusFilterDevices),
+    sourceFocusOn: typeof p.sourceFocusOn === 'boolean' ? p.sourceFocusOn : false,
+    targetFocusOn: typeof p.targetFocusOn === 'boolean' ? p.targetFocusOn : false,
+    focusVisualizedGas: stringList(p.focusVisualizedGas),
+    visualizedDevices: stringList(p.visualizedDevices),
+    focusLastSeenGas: stringList(p.focusLastSeenGas),
+    focusLastSeenDevices: stringList(p.focusLastSeenDevices),
     focusGaSearch: typeof p.focusGaSearch === 'string' ? p.focusGaSearch : '',
     focusDeviceSearch: typeof p.focusDeviceSearch === 'string' ? p.focusDeviceSearch : '',
     focusGaCompact: typeof p.focusGaCompact === 'boolean' ? p.focusGaCompact : false,

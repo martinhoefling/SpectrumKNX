@@ -40,6 +40,14 @@ test('round-trip save/load works correctly', () => {
     focusDeviceCompact: false,
     focusGaVerdichten: true,
     focusDeviceVerdichten: false,
+    focusFilterGas: ['1/1/1'],
+    focusFilterDevices: ['1.1.1'],
+    sourceFocusOn: true,
+    targetFocusOn: false,
+    focusVisualizedGas: ['1/1/2'],
+    visualizedDevices: ['1.1.2'],
+    focusLastSeenGas: ['1/1/3'],
+    focusLastSeenDevices: ['1.1.3'],
   };
 
   saveUiState(state);
@@ -115,6 +123,11 @@ test('focus fields default when absent from stored state', () => {
   expect(loaded?.focusTab).toBe('ga');
   expect(loaded?.focusGas).toEqual([]);
   expect(loaded?.focusDevices).toEqual([]);
+  expect(loaded?.focusFilterGas).toEqual([]);
+  expect(loaded?.sourceFocusOn).toBe(false);
+  expect(loaded?.focusVisualizedGas).toEqual([]);
+  expect(loaded?.visualizedDevices).toEqual([]);
+  expect(loaded?.focusLastSeenGas).toEqual([]);
 });
 
 test('migrates stored bare-regex and TYPE comma-list quick filters', () => {

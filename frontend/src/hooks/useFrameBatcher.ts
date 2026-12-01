@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
-import { flushSync } from 'react-dom';
+import { startTransition, useCallback, useEffect, useMemo, useRef } from 'react';
 
 /**
  * Longest a queued item waits when no animation frame comes. A hidden tab gets
@@ -24,8 +23,8 @@ export interface FrameBatcher<T> {
  * A busy bus delivers telegrams faster than the screen refreshes; publishing
  * each one on its own renders the list several times for a frame that shows
  * only the last result. One hand-over per frame keeps the work at what can be
- * seen. The scheduled hand-over commits inside the frame (`flushSync`), so the
- * rows are on screen in the frame they were collected for instead of one later.
+ * seen. The scheduled hand-over is a transition, so scrolling, clicks, and
+ * timeline scrubbing stay responsive while the list catches up.
  *
  * `onFlush` receives the items in arrival order.
  */
@@ -59,7 +58,7 @@ export function useFrameBatcher<T>(
   const flushScheduled = useCallback(() => {
     const items = take();
     if (items.length === 0) return;
-    flushSync(() => onFlushRef.current(items));
+    startTransition(() => onFlushRef.current(items));
   }, [take]);
 
   const push = useCallback((item: T) => {

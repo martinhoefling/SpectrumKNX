@@ -1,5 +1,5 @@
 import { type ComponentProps, useState } from 'react';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { FocusList } from './FocusList';
 import { badgeColumnWidth } from './BadgeColumn';
@@ -231,24 +231,35 @@ test('shows row actions on focused rows and on hover, and quick filter toggles o
   expect(seen).toHaveAttribute('aria-pressed', 'false');
 });
 
-test('Focus icons: plain click is additive, Alt-click only navigates', () => {
+test('Focus icons: plain click is exclusive; Ctrl-click keeps the others; Alt only opens the list', () => {
   const onNavigateList = vi.fn();
   renderList({ onNavigateList });
   const filter = (address: string) => within(row(address)).getByRole('button', { name: 'Focus filter' });
+  const viz = (address: string) => within(row(address)).getByRole('button', { name: /Visualize this/ });
 
   fireEvent.click(filter('0/1/2'));
   fireEvent.click(filter('1/0/1'));
-  expect(filter('0/1/2')).toHaveAttribute('aria-pressed', 'true');
+  expect(filter('0/1/2')).toHaveAttribute('aria-pressed', 'false');
   expect(filter('1/0/1')).toHaveAttribute('aria-pressed', 'true');
   expect(onNavigateList).not.toHaveBeenCalled();
 
-  fireEvent.click(filter('2/0/1'), { altKey: true });
+  fireEvent.click(filter('2/0/1'), { ctrlKey: true });
+  expect(filter('0/1/2')).toHaveAttribute('aria-pressed', 'false');
+  expect(filter('1/0/1')).toHaveAttribute('aria-pressed', 'true');
+  expect(filter('2/0/1')).toHaveAttribute('aria-pressed', 'true');
+  expect(onNavigateList).not.toHaveBeenCalled();
+
+  fireEvent.click(viz('0/1/2'));
+  fireEvent.click(filter('0/1/2'), { ctrlKey: true });
+  expect(viz('0/1/2')).toHaveAttribute('aria-pressed', 'true');
   expect(filter('0/1/2')).toHaveAttribute('aria-pressed', 'true');
   expect(filter('1/0/1')).toHaveAttribute('aria-pressed', 'true');
-  expect(filter('2/0/1')).toHaveAttribute('aria-pressed', 'false');
+
+  fireEvent.click(filter('2/0/1'), { altKey: true });
+  expect(filter('2/0/1')).toHaveAttribute('aria-pressed', 'true');
   expect(onNavigateList).toHaveBeenCalledTimes(1);
 
-  expect(filter('2/0/1').getAttribute('title') ?? '').toContain('Click keeps the others');
+  expect(filter('2/0/1').getAttribute('title') ?? '').toContain('Ctrl-click keeps the others');
   expect(filter('2/0/1').getAttribute('title') ?? '').toContain('Alt-click only opens');
 });
 
@@ -439,6 +450,31 @@ test('Ctrl-click Compact refreshes sticky list and drops unselected leaves', () 
   expect(shown()).toEqual(['1/0/1']);
 });
 
+test('an empty Compact list turns Compact off', () => {
+  const shown = () => [...document.querySelectorAll('[data-focus-address]')].map(el => el.getAttribute('data-focus-address'));
+  function Harness() {
+    const [checkedOnly, setCheckedOnly] = useState(true);
+    const [focused, setFocused] = useState(['0/1/2']);
+    return (
+      <FocusList
+        {...renderListProps({
+          checkedOnly,
+          onCheckedOnlyChange: setCheckedOnly,
+          focused,
+          onFocusedChange: setFocused,
+        })}
+      />
+    );
+  }
+  render(<Harness />);
+  expect(shown()).toEqual(['0/1/2']);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Focus 0/1/2' }));
+  expect(shown()).toEqual(['0/1/2']);
+  fireEvent.click(screen.getByRole('button', { name: 'Compact' }), { ctrlKey: true });
+  expect(screen.getByRole('button', { name: 'Compact' })).toHaveAttribute('aria-pressed', 'false');
+  expect(shown()).toEqual(['0/1/2', '1/0/1', '2/0/1', '3/0/1']);
+});
+
 test('Compact ignores checkboxes, toggles and colours that belong to the other list', () => {
   renderList({
     focused: ['9.9.9'],
@@ -557,16 +593,15 @@ test('Verdichten keeps an entry while a toggle on it is on', () => {
   const shown = () => [...document.querySelectorAll('[data-focus-address]')].map(el => el.getAttribute('data-focus-address'));
   const { rerender } = render(<Harness />);
 
-  fireEvent.click(within(row('0/1/2')).getByRole('button', { name: 'Focus filter' }));
-  fireEvent.click(within(row('2/0/1')).getByRole('button', { name: 'Focus filter' }), { ctrlKey: true });
+  fireEvent.click(within(row('2/0/1')).getByRole('button', { name: 'Focus filter' }));
   fireEvent.click(within(row('2/0/1')).getByRole('button', { name: 'Toggle last seen values' }));
   fireEvent.click(screen.getByRole('button', { name: 'Verdichten' }));
-  expect(shown()).toEqual(['0/1/2', '2/0/1', '3/0/1']);
+  expect(shown()).toEqual(['2/0/1', '3/0/1']);
 
   fireEvent.click(within(row('2/0/1')).getByRole('button', { name: 'Focus filter' }), { ctrlKey: true });
-  expect(shown()).toEqual(['0/1/2', '2/0/1', '3/0/1']);
+  expect(shown()).toEqual(['2/0/1', '3/0/1']);
   fireEvent.click(within(row('2/0/1')).getByRole('button', { name: 'Toggle last seen values' }));
-  expect(shown()).toEqual(['0/1/2', '3/0/1']);
+  expect(shown()).toEqual(['3/0/1']);
 
   rerender(
     <FocusList
@@ -662,6 +697,60 @@ test('hovering a row highlights it the way filter rows do', () => {
   expect(['transparent', 'none']).toContain(row('0/1/2').style.background);
 });
 
+test('Ctrl+A selects every visible row when the list has focus', () => {
+  renderList();
+  fireEvent.click(row('0/1/2'));
+  const list = row('0/1/2').closest('[tabindex="-1"]') as HTMLElement;
+  expect(list).toBeTruthy();
+  list.focus();
+  // An existing text selection stays. Ctrl+A selects rows and does not clear it.
+  const range = document.createRange();
+  range.selectNodeContents(row('0/1/2'));
+  window.getSelection()?.removeAllRanges();
+  window.getSelection()?.addRange(range);
+  expect(window.getSelection()?.rangeCount).toBeGreaterThan(0);
+  // Native capture listener (not React onKeyDown) — dispatch on window.
+  act(() => {
+    window.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'a', code: 'KeyA', ctrlKey: true, bubbles: true, cancelable: true,
+    }));
+  });
+  expect(ENTRIES.map(e => row(e.address).getAttribute('aria-selected'))).toEqual([
+    'true', 'true', 'true', 'true',
+  ]);
+  expect(window.getSelection()?.rangeCount ?? 0).toBeGreaterThan(0);
+});
+
+test('Ctrl+A in the search field does not select rows', () => {
+  renderList();
+  fireEvent.click(row('0/1/2'));
+  const search = screen.getByLabelText('Search group addresses');
+  search.focus();
+  act(() => {
+    window.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'a', code: 'KeyA', ctrlKey: true, bubbles: true, cancelable: true,
+    }));
+  });
+  expect(row('0/1/2')).toHaveAttribute('aria-selected', 'true');
+  expect(row('1/0/1')).toHaveAttribute('aria-selected', 'false');
+});
+
+test('Escape clears the mouse selection', () => {
+  renderList();
+  fireEvent.click(row('0/1/2'));
+  fireEvent.click(row('2/0/1'), { ctrlKey: true });
+  const list = row('0/1/2').closest('[tabindex="-1"]') as HTMLElement;
+  list.focus();
+  act(() => {
+    window.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Escape', bubbles: true, cancelable: true,
+    }));
+  });
+  expect(ENTRIES.map(e => row(e.address).getAttribute('aria-selected'))).toEqual([
+    'false', 'false', 'false', 'false',
+  ]);
+});
+
 test('row click selects; Ctrl adds; Shift ranges; icon on a selected row fans out', () => {
   const onFocusedChange = vi.fn();
   renderList({ onFocusedChange });
@@ -725,7 +814,7 @@ test('checking or unchecking a checkbox leaves the other checkboxes as they are'
   expect(onFocusedChange).toHaveBeenLastCalledWith(['2/0/1']);
 });
 
-test('a checkbox keeps the others with any modifier; shift-click also navigates', () => {
+test('a checkbox Ctrl-click keeps the others; Alt and Shift do nothing', () => {
   const onFocusedChange = vi.fn();
   const onNavigateFocus = vi.fn();
   renderList({ focused: ['0/1/2'], onFocusedChange, onNavigateFocus });
@@ -736,29 +825,12 @@ test('a checkbox keeps the others with any modifier; shift-click also navigates'
 
   onFocusedChange.mockClear();
   fireEvent.click(screen.getByRole('checkbox', { name: 'Focus 3/0/1' }), { shiftKey: true });
-  expect(onFocusedChange).toHaveBeenCalledWith(['0/1/2', '3/0/1']);
-  expect(onNavigateFocus).toHaveBeenCalledTimes(1);
-
-  // Alt alone on a checkbox inverts every other leaf (clicked stays).
-  onFocusedChange.mockClear();
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Focus 0/1/2' }), { altKey: true });
-  expect(onFocusedChange).toHaveBeenCalledWith(['0/1/2', '1/0/1', '2/0/1', '3/0/1']);
-  expect(onNavigateFocus).toHaveBeenCalledTimes(1);
-
-  const calls = onNavigateFocus.mock.calls.length;
-  onFocusedChange.mockClear();
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Focus 1/0/1' }), { altKey: true, shiftKey: true });
   expect(onFocusedChange).not.toHaveBeenCalled();
-  expect(onNavigateFocus).toHaveBeenCalledTimes(calls);
-});
-
-test('Alt-click on a focus checkbox inverts every other checkbox', () => {
-  const onFocusedChange = vi.fn();
-  renderList({ focused: ['0/1/2', '2/0/1'], onFocusedChange });
+  expect(onNavigateFocus).not.toHaveBeenCalled();
 
   fireEvent.click(screen.getByRole('checkbox', { name: 'Focus 0/1/2' }), { altKey: true });
-  // 0/1/2 stays on; 1/0/1 and 3/0/1 flip on; 2/0/1 flips off.
-  expect(onFocusedChange).toHaveBeenCalledWith(['0/1/2', '1/0/1', '3/0/1']);
+  expect(onFocusedChange).not.toHaveBeenCalled();
+  expect(onNavigateFocus).not.toHaveBeenCalled();
 });
 
 function ColorList() {

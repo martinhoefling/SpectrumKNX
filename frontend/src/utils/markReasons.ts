@@ -7,6 +7,26 @@ export const CONTEXT_MARK_REASONS: readonly MarkReason[] = ['context'];
 /** Per-telegram mark reasons (anchorKey → non-empty reason list). */
 export type MarkReasonsMap = Record<string, MarkReason[]>;
 
+const EMPTY_MARK_REASONS: MarkReasonsMap = {};
+
+/**
+ * Rail keys are `manual`. Mouse-selected keys add `mouse`. Both lists empty
+ * returns one shared object so a memo of the live view does not refilter.
+ */
+export function markReasonsForList(
+  marked: readonly string[],
+  mouse: readonly string[],
+): MarkReasonsMap {
+  if (marked.length === 0 && mouse.length === 0) return EMPTY_MARK_REASONS;
+  const map: MarkReasonsMap = {};
+  for (const key of marked) map[key] = ['manual'];
+  for (const key of mouse) {
+    const cur = map[key];
+    map[key] = cur ? (cur.includes('mouse') ? cur : [...cur, 'mouse']) : ['mouse'];
+  }
+  return map;
+}
+
 export const MARK_REASONS: readonly MarkReason[] = ['mouse', 'goto', 'context', 'manual', 'auto', 'hidden'];
 
 export function isContextMarkReason(reason: MarkReason): boolean {
@@ -42,11 +62,6 @@ export function visibleMarkedKeysFrom(map: MarkReasonsMap): string[] {
   return Object.keys(map).filter(
     k => (map[k]?.length ?? 0) > 0 && !hasMarkReason(map, k, 'hidden'),
   );
-}
-
-/** @deprecated alias — visible (non-hidden) marked keys. */
-export function actionableMarkedKeysFrom(map: MarkReasonsMap): string[] {
-  return visibleMarkedKeysFrom(map);
 }
 
 export function isOnlyContextMark(map: MarkReasonsMap, key: string): boolean {

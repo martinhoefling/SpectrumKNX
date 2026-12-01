@@ -64,10 +64,6 @@ export function isReadKind(kind: string | null | undefined): boolean {
   return busEventKind(kind) === 'read';
 }
 
-export function isResponseKind(kind: string | null | undefined): boolean {
-  return busEventKind(kind) === 'response';
-}
-
 export function isGroupRead(
   t: { simplified_type?: string | null; telegram_type?: string | null } | null | undefined,
 ): boolean {
@@ -401,15 +397,6 @@ export function earliestResponseAfter(
   return best;
 }
 
-export function latestResponseMs(entry: GaReadResponseEntry | undefined): number | undefined {
-  if (!entry || entry.responsesBySource.size === 0) return undefined;
-  let best = -Infinity;
-  for (const ms of entry.responsesBySource.values()) {
-    if (ms > best) best = ms;
-  }
-  return best === -Infinity ? undefined : best;
-}
-
 /** Deep-enough copy for nested providers (new maps, same numeric values). */
 export function cloneGaReadResponseIndex(index: GaReadResponseIndex): GaReadResponseIndex {
   const out = createGaReadResponseIndex();
@@ -553,17 +540,4 @@ export function mergeGaReadPhase(a: GaReadPhase, b: GaReadPhase): GaReadPhase {
   if (a === 'request' || b === 'request') return 'request';
   if (a === 'answered' || b === 'answered') return 'answered';
   return 'none';
-}
-
-/** Phase across several addresses: an open read wins, then an answered one. */
-export function combineGaReadPhase(
-  map: Map<string, GaReadPhase>,
-  addresses: string[],
-): GaReadPhase {
-  let phase: GaReadPhase = 'none';
-  for (const address of addresses) {
-    phase = mergeGaReadPhase(phase, map.get(address.trim()) ?? 'none');
-    if (phase === 'request') return phase;
-  }
-  return phase;
 }

@@ -23,6 +23,7 @@ import { TelegramWhenJump, formatTelegramWhen, telegramEventType } from './Teleg
 import { EventTypeLabel } from './EventTypeLabel';
 import { useGaReadPhase, useReadAnswered, useReadOutcome } from './GaReadPhase';
 import { readModeBtnStyle, secondaryBtn } from '../utils/buttonStyles';
+import { flashLoss, lossGesture } from '../utils/toggleClick';
 import { loadRecentGas, pushRecentGa, removeRecentGa } from '../utils/recentGas';
 import { buildWriteDptOptions, dptUnit } from '../utils/dpt';
 import { describeBusPayload, formatBusValueForDpt, type BusPayload } from '../utils/dptValues';
@@ -143,6 +144,8 @@ interface Props {
   onGaJobStatusesChange?: (byAddress: Record<string, LinkedRowStatus>) => void;
   /** Fill the workspace tabpanel (no docked height chrome). */
   embedded?: boolean;
+  /** Cap the resizable height at this many rows. Further rows scroll. */
+  maxRows?: number;
 }
 
 interface Row {
@@ -708,19 +711,6 @@ export function topRowHintFromRow(
   return { address, dpt: row.dpt.trim() };
 }
 
-/** True when a top-row hint matches this GA + expected DPT. */
-// eslint-disable-next-line react-refresh/only-export-components -- shared row-hint helper
-export function topRowHintMatches(
-  hint: SendPanelTopRowHint | null | undefined,
-  address: string,
-  dptMain?: number | null,
-  dptSub?: number | null,
-): boolean {
-  if (!hint) return false;
-  return hint.address === address.trim()
-    && hint.dpt === expectedPanelDpt(dptMain, dptSub);
-}
-
 /** Unique trimmed GAs present in send-panel rows (order of first appearance). */
 // eslint-disable-next-line react-refresh/only-export-components -- shared address helper
 export function panelAddressesFromRows(
@@ -787,6 +777,7 @@ function WriteToBusPanelImpl({
   onLinkedRowStatusesChange,
   onGaJobStatusesChange,
   embedded = false,
+  maxRows,
 }: Props) {
   const [rows, setRows] = useState<Row[]>(() => ensureUniqueRowIds(loadStoredRows() ?? [newRow()]));
   // Not handed the newest telegram: follow the feed, so the parent does not
@@ -1099,6 +1090,9 @@ function WriteToBusPanelImpl({
       const addrCells = grid.querySelectorAll('[data-wtb-col="0"]');
       if (addrCells.length === 0) return;
       const first = addrCells[0] as HTMLElement;
+      // A collapsed dock lays the grid out at 0px. Recording that would clamp
+      // the panel to its chrome and keep the rows from ever appearing.
+      if (first.offsetHeight === 0) return;
       // Status (and mid) can be taller than GA — measure full first-row panes / grid
       // scrollHeight so the last row's status border is not clipped by the scrollport.
       const panes = Array.from(grid.children) as HTMLElement[];
@@ -1106,7 +1100,10 @@ function WriteToBusPanelImpl({
       const oneRowH = addrCells.length > 1
         ? Math.max(1, (addrCells[1] as HTMLElement).offsetTop - first.offsetTop)
         : Math.max(1, ...firstRowPanes.map(c => c.offsetHeight));
-      const rowsH = Math.max(oneRowH, grid.scrollHeight);
+      const shownRows = maxRows != null ? Math.min(addrCells.length, maxRows) : addrCells.length;
+      const rowsH = shownRows >= addrCells.length
+        ? Math.max(oneRowH, grid.scrollHeight)
+        : oneRowH * shownRows;
       // Header wrapper includes title + actions and the gap under the header row.
       const headerWrap = headerGrid?.parentElement as HTMLElement | null;
       const headerBlockH = headerWrap?.offsetHeight ?? headerGrid?.offsetHeight ?? 0;
@@ -1183,7 +1180,7 @@ function WriteToBusPanelImpl({
   }, [
     rows, bodyEpoch, lastValues, dptOptions, anyJobActive, jobsByRowId,
     showCountdownCol, showSendCountCol, showActionCol, anyCancelAction, actionWidth,
-    showValueCol,
+    showValueCol, maxRows,
   ]);
 
   const onHeightResizeStart = useCallback((e: ReactMouseEvent) => {
@@ -1903,9 +1900,10 @@ function WriteToBusPanelImpl({
         height: embedded
           ? '100%'
           : appliedPanelHeight != null ? `${appliedPanelHeight}px` : undefined,
-        /* Match monitor header / workspace tabpanel (opaque panel over bg-dark). */
+        /* Match monitor header / workspace tabpanel (opaque panel over bg-dark).
+           No bottom border: the monitor draws that line on the row under the
+           dock, and the open ear paints over its own stretch of it. */
         background: 'linear-gradient(var(--bg-panel), var(--bg-panel)), var(--bg-dark)',
-        borderBottom: embedded ? undefined : '1px solid var(--border-color)',
       }}
     >
       {/* H-scroll wraps header + rows so columns stay aligned; only rows V-scroll.
@@ -2001,8 +1999,13 @@ function WriteToBusPanelImpl({
                 type="button"
                 className="icon-button"
                 data-wtb-col="11"
-                onClick={() => { void resetPanel(); }}
-                title="Reset panel · cancel all jobs and clear rows"
+                onClick={(e: ReactMouseEvent<HTMLButtonElement>) => {
+                  const gesture = lossGesture(e);
+                  if (gesture === 'flash') { flashLoss(e.currentTarget); return; }
+                  if (gesture === 'reset') { void emptyAllRows(); return; }
+                  if (gesture === 'delete') void resetPanel();
+                }}
+                title="Ctrl empties every row · Alt resets the panel"
                 aria-label="Reset panel"
                 style={{
                   color: 'var(--text-dim)',
@@ -2326,24 +2329,17 @@ function WriteToBusPanelImpl({
                   data-wtb-col="11"
                   className="icon-button"
                   onClick={(e: ReactMouseEvent<HTMLButtonElement>) => {
-                    // Ctrl/cmd-click initializes this row only (and cancels only its job).
-                    // Plain click deletes the row; the last row cannot be deleted.
-                    if (e.ctrlKey || e.metaKey) {
-                      resetRow(row.id, { force: true });
-                      return;
-                    }
-                    if (rows.length === 1) return;
-                    removeRow(row.id);
+                    const gesture = lossGesture(e);
+                    if (gesture === 'flash') { flashLoss(e.currentTarget); return; }
+                    if (gesture === 'reset') { resetRow(row.id, { force: true }); return; }
+                    if (gesture === 'delete' && rows.length > 1) removeRow(row.id);
                   }}
+                  aria-label={rows.length === 1 ? undefined : 'Delete this row'}
                   aria-disabled={rows.length === 1 ? true : undefined}
                   title={
                     rows.length === 1
-                      ? showJob
-                        ? 'At least one row is required · ctrl/cmd-click to initialize this row and cancel only its job'
-                        : 'At least one row is required · ctrl/cmd-click to initialize this row'
-                      : showJob
-                        ? 'Delete this row and cancel its job · ctrl/cmd-click to initialize this row and cancel only its job'
-                        : 'Delete this row · ctrl/cmd-click to initialize this row'
+                      ? 'At least one row is required · Ctrl initializes this row'
+                      : 'Ctrl initializes this row · Alt deletes it'
                   }
                   style={{
                     color: rows.length === 1
@@ -2775,6 +2771,22 @@ function WriteToBusPanelImpl({
       }
       return next;
     }));
+  }
+
+  /** Ctrl on Reset panel: cancel every job and empty each existing row in place. */
+  async function emptyAllRows() {
+    for (const [rowId, job] of Object.entries(jobsByRowIdRef.current)) {
+      if (isPendingJobId(job.id)) cancelWhenStartedRef.current.add(rowId);
+    }
+    stopPolling();
+    watchingRef.current = false;
+    setJobsByRowId({});
+    setRows(rs => rs.map(r => ({ ...newRow(), id: r.id })));
+    try {
+      await cancelAllScheduledSends();
+    } catch {
+      // Rows already emptied locally.
+    }
   }
 
   /** Cancel every job and wipe the panel back to one empty row. */

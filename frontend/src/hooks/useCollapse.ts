@@ -65,7 +65,14 @@ export function useCollapse(open: boolean, anchor: 'start' | 'end' = 'start'): C
     const el = outerRef.current;
     const appeared = el !== null && !presentRef.current;
     presentRef.current = el !== null;
-    if (!el || !appeared || phase !== 'opening') return;
+    if (!el || phase === 'idle') return;
+    // A tree taller than the window spends the animation measuring itself.
+    // Skip that and show or hide it on the next frame.
+    if (el.scrollHeight > window.innerHeight) {
+      setPhase('idle');
+      return;
+    }
+    if (!appeared || phase !== 'opening') return;
     // The transition is off for the jump to the folded state. Whatever read
     // layout since the block was inserted (a layout effect of a child, say)
     // has made the browser compute its open style already, and folding it
@@ -75,7 +82,7 @@ export function useCollapse(open: boolean, anchor: 'start' | 'end' = 'start'): C
     void el.offsetHeight;
     el.style.transition = '';
     el.removeAttribute('data-collapsed');
-  });
+  }, [phase]);
 
   useEffect(() => {
     if (phase === 'idle') return;

@@ -21,6 +21,13 @@ test('cycles decoded → decimal → hex → bin for ≤4-bit DPT', () => {
 
   fireEvent.click(el);
   expect(screen.getByRole('button', { name: '0b0000' })).toBe(el);
+  const binLayer = [...el.querySelectorAll(`.${TT.rawBadge}`)]
+    .find(node => node.textContent === '0b0000') as HTMLElement;
+  expect(binLayer.querySelector('.tt-radix-prefix')).toHaveTextContent('0b');
+  const bits = binLayer.querySelectorAll('.tt-hex-byte');
+  expect(bits).toHaveLength(1);
+  expect(bits[0]).toHaveTextContent('0000');
+  expect(bits[0].classList.contains('tt-hex-byte-alt')).toBe(false);
 
   fireEvent.click(el);
   expect(screen.getByRole('button', { name: 'decrease 0' })).toBe(el);
@@ -96,12 +103,12 @@ test('hex mode stripes each byte', () => {
   const bytes = el.querySelectorAll('.tt-hex-byte');
   expect(bytes).toHaveLength(2);
   expect(bytes[0]).toHaveTextContent('0C');
-  expect(bytes[0].classList.contains('tt-hex-byte-alt')).toBe(true);
+  expect(bytes[0].classList.contains('tt-hex-byte-alt')).toBe(false);
   expect(bytes[1]).toHaveTextContent('65');
-  expect(bytes[1].classList.contains('tt-hex-byte-alt')).toBe(false);
+  expect(bytes[1].classList.contains('tt-hex-byte-alt')).toBe(true);
   const hexLayer = el.querySelector(`.${TT.rawBadge}`);
   expect(hexLayer?.textContent).toBe('0x0C65');
-  expect(hexLayer?.querySelector('.tt-radix-prefix')).toBeNull();
+  expect(hexLayer?.querySelector('.tt-radix-prefix')).toHaveTextContent('0x');
 });
 
 test('defaultShowHex starts in hex mode and cycles onward', () => {

@@ -17,6 +17,9 @@ const INFO = {
 function mockFetch(purgeHandler: (body: unknown) => unknown) {
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    if (url.includes('/api/import/status')) {
+      return { ok: true, json: async () => ({ state: 'idle', read_only: false }) } as Response;
+    }
     if (url.includes('/api/database/info')) {
       return { ok: true, json: async () => INFO } as Response;
     }

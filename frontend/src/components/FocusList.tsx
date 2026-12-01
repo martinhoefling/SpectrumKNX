@@ -1,4 +1,5 @@
-import React, { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { bindListSelectionKeys, nextListSelection, selectionTargets } from '../utils/listSelectionKeys';
 import { Filter, FoldVertical, ListChecks, X } from 'lucide-react';
 import type { FilterOption } from '../types/filters';
 import { compareKnxAddress } from '../utils/knxAddress';
@@ -17,6 +18,7 @@ import {
   checkboxGesture,
   checkboxTitle,
   invertOthers,
+  soloExclusiveTurnOn,
   toggleGesture,
   type ToggleGesture,
 } from '../utils/toggleClick';
@@ -76,9 +78,14 @@ interface FocusListProps {
   onVisualizedChange?: (addresses: string[]) => void;
   /** Rendered at the end of the search row, after Compact and Verdichten. */
   toolbarExtra?: React.ReactNode;
-  /** Shift or alt on a toggle opens the matching panel. */
+  /** Alt on a toggle opens the matching panel. */
   onNavigateFocus?: () => void;
   onNavigateList?: () => void;
+  /**
+   * Focus-filter Alt / Ctrl-Alt. `armed` is true when the filter list is
+   * non-empty after the click, so the column header may turn on.
+   */
+  onFocusFilterNavigate?: (armed: boolean) => void;
   onNavigateVisualizer?: () => void;
   onNavigateLastSeen?: () => void;
 }
@@ -309,6 +316,7 @@ export const FocusList: React.FC<FocusListProps> = ({
   quickFilter: quickFilterProp, onQuickFilterChange,
   visualized: visualizedProp, onVisualizedChange, toolbarExtra,
   onNavigateFocus, onNavigateList, onNavigateVisualizer, onNavigateLastSeen,
+  onFocusFilterNavigate,
 }) => {
   const scrollKey = mode === 'ga' ? 'focus-ga' : 'focus-pa';
   const scrollerRef = usePersistedScroll(scrollKey);
@@ -372,6 +380,10 @@ export const FocusList: React.FC<FocusListProps> = ({
   // Ctrl-click Compact bumps this to drop sticky rows that are no longer selected.
   const [compactRefresh, setCompactRefresh] = useState(0);
   const compactKept = useStickyChecked(checkedOnly, compactSources, true, compactRefresh);
+  // An empty compact set would hide every row. Turn Compact off so the full list returns.
+  useEffect(() => {
+    if (checkedOnly && compactKept.size === 0) onCheckedOnlyChange?.(false);
+  }, [checkedOnly, compactKept, onCheckedOnlyChange]);
   // Compact also keeps rows that left the live set (no matching telegram /
   // association) until Ctrl-click refresh or Compact is toggled off.
   const rows = useMemo(() => {
@@ -461,41 +473,29 @@ export const FocusList: React.FC<FocusListProps> = ({
   const selectedRef = useRef(selected);
   // eslint-disable-next-line react-hooks/refs -- click handlers read the current selection
   selectedRef.current = selected;
+  const lastSelectedRef = useRef(lastSelected);
+  // eslint-disable-next-line react-hooks/refs -- key handlers read the current selection
+  lastSelectedRef.current = lastSelected;
 
   /** If the clicked row is in the mouse selection, act on every selected row. */
-  const targetsFor = (address: string): string[] => {
-    const keys = selectedRef.current;
-    return keys.includes(address) ? keys : [address];
-  };
+  const targetsFor = (address: string): readonly string[] => (
+    selectionTargets(selectedRef.current, address)
+  );
 
   const applyRowSelection = (address: string, e: React.MouseEvent) => {
     const additive = e.ctrlKey || e.metaKey;
     const range = e.shiftKey;
-    if (additive || range) {
-      e.preventDefault();
-      window.getSelection()?.removeAllRanges();
-    }
+    if (additive || range) e.preventDefault();
     const shown = shownAddressesRef.current;
     const index = shown.indexOf(address);
-    let nextKeys: string[];
-    if (range) {
-      const anchorIdx = lastSelected ? shown.indexOf(lastSelected) : -1;
-      let rangeKeys: string[];
-      if (anchorIdx === -1 || index === -1) {
-        rangeKeys = [address];
-      } else {
-        const lo = Math.min(anchorIdx, index);
-        const hi = Math.max(anchorIdx, index);
-        rangeKeys = shown.slice(lo, hi + 1);
-      }
-      nextKeys = additive ? [...new Set([...selectedRef.current, ...rangeKeys])] : rangeKeys;
-    } else if (additive) {
-      nextKeys = selectedRef.current.includes(address)
-        ? selectedRef.current.filter(k => k !== address)
-        : [...selectedRef.current, address];
-    } else {
-      nextKeys = [address];
-    }
+    const nextKeys = nextListSelection(
+      shown,
+      selectedRef.current,
+      lastSelected,
+      address,
+      index,
+      { additive, range },
+    );
     setSelected(nextKeys);
     setLastSelected(address);
   };
@@ -519,7 +519,8 @@ export const FocusList: React.FC<FocusListProps> = ({
       return;
     }
     if (gesture.kind === 'toggle') {
-      const turnOn = !current.includes(address);
+      let turnOn = !current.includes(address);
+      if (gesture.exclusive) turnOn = soloExclusiveTurnOn(current, targets);
       const next = applyToggleMany(current, targets, turnOn, gesture.exclusive);
       if (anchor && (next.length !== current.length || next.some((item, index) => item !== current[index]))) {
         rememberAnchor(address);
@@ -545,7 +546,24 @@ export const FocusList: React.FC<FocusListProps> = ({
   // handlers of the latest render, which close over the current selections.
   const handlers: FocusRowActions = {
     focus: (address, gesture) => commit(address, focused, onFocusedChange, gesture, onNavigateFocus, true),
-    quickFilter: (address, gesture) => commit(address, quickFilter, setQuickFilter, gesture, onNavigateList),
+    quickFilter: (address, gesture) => {
+      if (gesture.kind === 'none' || gesture.kind === 'invert') return;
+      const targets = targetsFor(address);
+      if (gesture.kind === 'navigate') {
+        if (onFocusFilterNavigate) onFocusFilterNavigate(quickFilter.length > 0);
+        else onNavigateList?.();
+        return;
+      }
+      const turnOn = gesture.exclusive
+        ? soloExclusiveTurnOn(quickFilter, targets)
+        : !quickFilter.includes(address);
+      const next = applyToggleMany(quickFilter, targets, turnOn, gesture.exclusive);
+      setQuickFilter(next);
+      if (gesture.navigate) {
+        if (onFocusFilterNavigate) onFocusFilterNavigate(next.length > 0);
+        else onNavigateList?.();
+      }
+    },
     lastSeen: (address, gesture) => commit(address, lastSeen, setLastSeen, gesture, onNavigateLastSeen),
     visualize: (address, gesture) => commit(address, visualized, setVisualized, gesture, onNavigateVisualizer),
     color: applyColor,
@@ -596,8 +614,46 @@ export const FocusList: React.FC<FocusListProps> = ({
     ? (mode === 'ga' ? 'No group addresses.' : 'No devices.')
     : 'No matches.';
 
+  const listRootRef = useRef<HTMLDivElement>(null);
+
+  // Capture-phase: preventDefault before the browser paints a page-wide HTML
+  // selection for Ctrl+A. React onKeyDown is too late for that default.
+  useEffect(() => bindListSelectionKeys(
+    () => listRootRef.current,
+    () => ({
+      selectionEmpty: () => selectedRef.current.length === 0 && lastSelectedRef.current == null,
+      clear: () => {
+        setSelected([]);
+        setLastSelected(null);
+      },
+      selectAll: () => {
+        const keys = shownAddressesRef.current;
+        setSelected(keys);
+        setLastSelected(keys.length > 0 ? keys[keys.length - 1]! : null);
+      },
+    }),
+  ), []);
+
   return (
-    <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+    <div
+      ref={listRootRef}
+      className="list-focus"
+      tabIndex={-1}
+      onMouseDownCapture={e => {
+        if (e.button !== 0) return;
+        const t = e.target;
+        if (!(t instanceof Element)) return;
+        // Search / other editables keep caret focus; row clicks claim list focus
+        // so Ctrl+A selects addresses rather than the page.
+        if (t.closest('input, textarea, select, [contenteditable="true"]')) return;
+        if (e.shiftKey) e.preventDefault();
+        listRootRef.current?.focus({ preventScroll: true });
+      }}
+      style={{
+        flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column',
+        userSelect: 'none',
+      }}
+    >
       <div
         data-search-rule={search.length === 0 ? 'idle' : searchNarrows ? 'narrows' : 'typed'}
         style={{
@@ -630,7 +686,7 @@ export const FocusList: React.FC<FocusListProps> = ({
             style={{
               background: 'transparent', border: 'none', outline: 'none',
               color: 'var(--text-main)', fontSize: '0.8125rem', flex: 1, minWidth: 0,
-              fontFamily: 'inherit',
+              fontFamily: 'inherit', userSelect: 'text',
             }}
           />
           {search && (
@@ -691,7 +747,11 @@ export const FocusList: React.FC<FocusListProps> = ({
       </div>
       {/* No `custom-scrollbar` here: that class hides the native bar for the telegram
           list's overlay thumb. This list scrolls with the regular bar, like the filter pane. */}
-      <div ref={scrollerRef} data-panel-scroll={scrollKey} style={{ flex: 1, overflowY: 'auto' }}>
+      <div
+        ref={scrollerRef}
+        data-panel-scroll={scrollKey}
+        style={{ flex: 1, overflowY: 'auto', userSelect: 'none' }}
+      >
         {pinned.length + rest.length === 0 ? (
           <div style={{ padding: '1rem 0.75rem', fontSize: '0.75rem', color: 'var(--text-dim)' }}>{emptyCopy}</div>
         ) : (

@@ -61,7 +61,7 @@ const renderOverlay = (props: Partial<React.ComponentProps<typeof BuildingOverla
   const noop = () => {};
   return render(
     <BuildingOverlay
-      onClose={noop} onFilterDevice={noop} onFilterGAs={noop} onLastSeen={noop}
+      onFilterDevice={noop} onFilterGAs={noop} onLastSeen={noop}
       onVisualizeGAs={noop} onDeviceStatus={noop} {...props}
     />,
   );
@@ -125,7 +125,7 @@ test('trades: switch the tree, filter a trade by its devices (#420)', async () =
 
   const lighting = screen.getByText('Lighting').closest('div')!;
   fireEvent.click(within(lighting).getByTitle('Filter by the 1 device of this trade (sources)'));
-  expect(onFilterDevices).toHaveBeenCalledWith(['1.0.11']);
+  expect(onFilterDevices).toHaveBeenCalledWith(['1.0.11'], true);
 
   fireEvent.click(screen.getByRole('button', { name: 'Locations' }));
   expect(screen.getByText('Home')).toBeInTheDocument();

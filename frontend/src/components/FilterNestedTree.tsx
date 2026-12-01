@@ -12,7 +12,10 @@ import {
 import { patchFilterPanelUi, readFilterPanelUi, TREE_ALL_COLLAPSED, treeAllCollapsedKey } from '../utils/filterPanelUi';
 import { BadgeColumn, FilterCountBadge, sumLeafCounts } from './BadgeColumn';
 import type { Tristate, TristateTarget } from '../utils/tristate';
-import { checkboxTitle, invertOthers, isAltInvertClick } from '../utils/toggleClick';
+import { applyToggleInDomain, checkboxGesture, checkboxTitle, soloExclusiveTurnOn } from '../utils/toggleClick';
+import { foldOptsFromEvent, nextOpenMap } from '../utils/branchFold';
+import { LIST_LATEST_WASH, LIST_SELECTED_WASH, useSiblingSelection } from '../utils/siblingSelection';
+import { SiblingLeafList } from './SiblingLeafList';
 
 function getCheckState(leafAddresses: string[], selected: string[]): Tristate {
   const count = leafAddresses.filter(a => selected.includes(a)).length;
@@ -43,9 +46,10 @@ interface LeafRowProps {
   sending?: boolean;
   /** Dimmed yellow frame: link seen on the bus. */
   observed?: boolean;
-  onToggle: () => void;
-  /** Alt-click on the checkbox: invert every other visible leaf. */
-  onInvertOthers: () => void;
+  onToggle: (e: React.MouseEvent) => void;
+  onSelect?: (e: React.MouseEvent) => void;
+  mouseSelected?: boolean;
+  mouseLatest?: boolean;
   onLastSeen?: () => void;
   isGA?: boolean;
   writeEnabled?: boolean;
@@ -185,24 +189,32 @@ function leafFrameTitle(isGA: boolean | undefined, sending?: boolean, observed?:
 
 const LeafRow: React.FC<LeafRowProps> = ({
   address, name, keyColCh: colCh, dptMain, dptSub, checked, count,
-  sending, observed, onToggle, onInvertOthers, onLastSeen, isGA, writeEnabled, onGotoTelegram,
+  sending, observed, onToggle, onSelect, mouseSelected = false, mouseLatest = false, onLastSeen, isGA, writeEnabled, onGotoTelegram,
   panelMatched = false, jobActive = false, actions, pinActions = false, reserveNameLine = true,
 }) => {
   const [hovered, setHovered] = useState(false);
-  // Selected leaves, and leaves with a toggle or colour, keep icons visible without hover.
-  const showActions = checked || hovered || pinActions;
+  const showActions = checked || hovered || pinActions || mouseSelected;
+  const background = mouseLatest
+    ? LIST_LATEST_WASH
+    : mouseSelected
+      ? LIST_SELECTED_WASH
+      : hovered
+        ? 'var(--bg-hover)'
+        : 'transparent';
   return (
     <div
       data-filter-leaf=""
-      onClick={onToggle}
+      data-leaf-selected={mouseSelected ? '' : undefined}
+      onClick={e => onSelect?.(e)}
       title={leafFrameTitle(isGA, sending, observed)}
       style={{
         display: 'flex', alignItems: 'flex-start', gap: '0.35rem', padding: '0.28rem 0.25rem',
         borderRadius: '5px', cursor: 'pointer', userSelect: 'none',
         transition: 'background 0.15s',
+        background,
       }}
-      onMouseEnter={e => { (e.currentTarget as HTMLElement).style.background = 'var(--bg-hover)'; setHovered(true); }}
-      onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = 'transparent'; setHovered(false); }}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
     >
       <div style={{ height: LEAF_ICON_SLOT, display: 'flex', alignItems: 'center', flexShrink: 0 }}>
         <ChevronSpacer />
@@ -212,13 +224,9 @@ const LeafRow: React.FC<LeafRowProps> = ({
           state={checked ? 'on' : 'off'}
           label={address}
           title={checkboxTitle('Toggle filter')}
-          onChange={(target, e) => {
+          onChange={(_target, e) => {
             if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) e.preventDefault();
-            if (isAltInvertClick(e)) {
-              onInvertOthers();
-              return;
-            }
-            if ((target === 'on') !== checked) onToggle();
+            onToggle(e);
           }}
         />
       </div>
@@ -439,39 +447,26 @@ export const FilterNestedTree: React.FC<FilterNestedTreeProps> = ({
   const allCollapsed = openMap[TREE_ALL_COLLAPSED] === true;
   const isOpen = (id: string, fallback: boolean) =>
     openMap[id] ?? (allCollapsed ? false : fallback);
+  const sel = useSiblingSelection();
 
   type OpenTarget = { id: string; fallback: boolean; childIds?: string[] };
 
-  /**
-   * Toggle one branch.
-   * Ctrl/Cmd+click → same open/closed state for every sibling under the parent.
-   * Alt+click → also expand or collapse every nested sub-branch under the target(s).
-   * Plain close keeps nested open-state so reopening restores sub-branches.
-   */
   const toggleOpen = (target: OpenTarget, siblings: OpenTarget[], e?: React.MouseEvent) => {
-    const next = !isOpen(target.id, target.fallback);
-    const deep = !!e?.altKey;
-    const targets = e?.ctrlKey || e?.metaKey ? siblings : [target];
+    e?.preventDefault();
+    e?.stopPropagation();
+    const open = isOpen(target.id, target.fallback);
+    const opts = foldOptsFromEvent(e ?? { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false }, open);
+    if (!opts) return;
     setOpenMap(prev => {
-      const updated = { ...prev };
-      if (next) delete updated[TREE_ALL_COLLAPSED];
-      for (const t of targets) {
-        updated[t.id] = next;
-        if (deep) {
-          for (const child of t.childIds ?? []) updated[child] = next;
-        }
-      }
+      const updated = nextOpenMap(prev, target, siblings, opts);
+      if (opts.open) delete updated[TREE_ALL_COLLAPSED];
       return updated;
     });
     if (treeId) {
+      const touched = nextOpenMap({}, target, siblings, opts);
       const trees: Record<string, boolean> = {};
-      if (next) trees[treeAllCollapsedKey(treeId)] = false;
-      for (const t of targets) {
-        trees[`${treeId}:${t.id}`] = next;
-        if (deep) {
-          for (const child of t.childIds ?? []) trees[`${treeId}:${child}`] = next;
-        }
-      }
+      if (opts.open) trees[treeAllCollapsedKey(treeId)] = false;
+      for (const [id, isOn] of Object.entries(touched)) trees[`${treeId}:${id}`] = isOn;
       patchFilterPanelUi({ trees });
     }
   };
@@ -485,22 +480,6 @@ export const FilterNestedTree: React.FC<FilterNestedTreeProps> = ({
     const { groups, leaves } = collectTreeKeysByTier(nodes);
     return { groupKeyCol: keyColCh(groups), leafKeyCol: keyColCh(leaves) };
   }, [nodes]);
-
-  const invertDomain = useMemo(() => {
-    const out: string[] = [];
-    const walk = (list: NestedFilterNode[]) => {
-      for (const n of list) {
-        for (const leaf of n.leaves ?? []) {
-          if (leaf.address && leafPassesFilters(leaf, q, keepLeaf, n.label, n.sublabel)) {
-            out.push(leaf.address);
-          }
-        }
-        if (n.children?.length) walk(n.children);
-      }
-    };
-    walk(nodes);
-    return out;
-  }, [nodes, q, keepLeaf]);
 
   if (nodes.length === 0) {
     return (
@@ -561,9 +540,15 @@ export const FilterNestedTree: React.FC<FilterNestedTreeProps> = ({
         />
         {open && (
           <div style={{ paddingLeft: '1.25rem' }}>
+            <SiblingLeafList
+              groupId={node.id}
+              order={visibleLeaves.flatMap(leaf => leaf.address ? [leaf.address] : [])}
+            >
             {visibleLeaves.map(leaf => {
               const isOn = selected.includes(leaf.address!);
               const extra = leafExtras?.(leaf.address!);
+              const domain = visibleLeaves.flatMap(item => item.address ? [item.address] : []);
+              const mouseOn = sel?.group === node.id && !!sel.keys.includes(leaf.address!);
               return (
               <LeafRow
                 key={leaf.address}
@@ -576,12 +561,21 @@ export const FilterNestedTree: React.FC<FilterNestedTreeProps> = ({
                 count={counts != null ? (counts[leaf.address!] ?? 0) : undefined}
                 sending={!!leaf.sending}
                 observed={!!leaf.observed}
-                onToggle={() => onToggle(
-                  selected.includes(leaf.address!)
-                    ? selected.filter(a => a !== leaf.address)
-                    : [...selected, leaf.address!],
-                )}
-                onInvertOthers={() => onToggle(invertOthers(selected, invertDomain, leaf.address!))}
+                onToggle={e => {
+                  const gesture = checkboxGesture(e);
+                  if (gesture.kind !== 'toggle') return;
+                  const domainSet = new Set(domain);
+                  const picked = (sel?.targetsFor(leaf.address!) ?? [leaf.address!]).filter(id => domainSet.has(id));
+                  const ids = picked.length > 0 ? picked : [leaf.address!];
+                  const inside = selected.filter(id => domainSet.has(id));
+                  const turnOn = gesture.exclusive
+                    ? soloExclusiveTurnOn(inside, ids)
+                    : !selected.includes(leaf.address!);
+                  onToggle(applyToggleInDomain(selected, domain, ids, turnOn, gesture.exclusive));
+                }}
+                onSelect={e => sel?.select(node.id, domain, leaf.address!, e)}
+                mouseSelected={mouseOn}
+                mouseLatest={mouseOn && sel?.last === leaf.address}
                 onLastSeen={onLastSeen ? () => onLastSeen(leaf.address!) : undefined}
                 isGA={isGA}
                 writeEnabled={writeEnabled}
@@ -594,6 +588,7 @@ export const FilterNestedTree: React.FC<FilterNestedTreeProps> = ({
               />
             );
             })}
+            </SiblingLeafList>
             {visibleChildren.map(child => renderNode(child, depth + 1, visibleChildren))}
           </div>
         )}

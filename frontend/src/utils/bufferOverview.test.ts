@@ -25,74 +25,98 @@ const row = (patch: Partial<OverviewInput> = {}): OverviewInput => ({
 });
 
 const sample = (input: OverviewInput): OverviewSample => {
-  const out: OverviewSample = { mark: null, source: null, wash: null };
+  const out: OverviewSample = { mark: null, rowColor: null, source: null, wash: null };
   overviewSample(input, theme, out);
   return out;
 };
 
 describe('overviewSample', () => {
   it('leaves an unmarked row empty — zebra is not a wash', () => {
-    expect(sample(row())).toEqual({ mark: null, source: null, wash: null });
+    expect(sample(row())).toEqual({ mark: null, rowColor: null, source: null, wash: null });
   });
 
   it('puts a device colour wash on the source stripe only', () => {
     expect(sample(row({ sourceColor: '#src' }))).toEqual({
-      mark: null, source: wash('#src'), wash: null,
+      mark: null, rowColor: null, source: wash('#src'), wash: null,
     });
   });
 
   it('puts a group-address wash on the row wash and on a device without its own colour', () => {
     expect(sample(row({ targetColor: '#ga' }))).toEqual({
-      mark: null, source: wash('#ga'), wash: wash('#ga'),
+      mark: null, rowColor: null, source: wash('#ga'), wash: wash('#ga'),
     });
   });
 
-  it('draws a set row colour as its wash, ahead of the group-address colour', () => {
+  it('puts an explicit row colour on the row-colour and wash stripes at PA/GA strength', () => {
+    expect(sample(row({ markColor: '#row' }))).toEqual({
+      mark: null, rowColor: wash('#row'), source: wash('#row'), wash: wash('#row'),
+    });
+  });
+
+  it('GA stripe shows the GA cell wash, covering row colour when GA is set', () => {
     expect(sample(row({ markColor: '#row', targetColor: '#ga' }))).toEqual({
-      mark: null, source: wash('#row'), wash: wash('#row'),
+      mark: null, rowColor: wash('#row'), source: wash('#ga'), wash: wash('#ga'),
     });
   });
 
   it('keeps a device wash when the row also has a wash', () => {
     expect(sample(row({ sourceColor: '#src', targetColor: '#ga' }))).toEqual({
-      mark: null, source: wash('#src'), wash: wash('#ga'),
+      mark: null, rowColor: null, source: wash('#src'), wash: wash('#ga'),
     });
   });
 
-  it('draws a colourless rail mark as a full-width dim tick', () => {
-    expect(sample(row({ marked: true }))).toEqual({
-      mark: '#dim', source: null, wash: null,
+  it('draws a colourless mark as solid dim grey (not GA, not washed)', () => {
+    expect(sample(row({ marked: true, targetColor: '#ga' }))).toEqual({
+      mark: '#dim', rowColor: null, source: wash('#ga'), wash: wash('#ga'),
     });
   });
 
-  it('draws a marked row colour solid and leaves the other stripes as washes', () => {
-    expect(sample(row({ marked: true, markColor: '#row', targetColor: '#ga', sourceColor: '#src' }))).toEqual({
-      mark: '#row', source: wash('#src'), wash: wash('#row'),
+  it('marks with the solid palette colour; GA stripe keeps the GA cell wash', () => {
+    expect(sample(row({
+      marked: true, markColor: '#row', targetColor: '#ga', sourceColor: '#src',
+    }))).toEqual({
+      mark: '#row',
+      rowColor: wash('#row'),
+      source: wash('#src'),
+      wash: wash('#ga'),
     });
   });
 
-  it('uses the selection wash for the row wash and not the mark tick', () => {
-    expect(sample(row({ selected: true, targetColor: '#ga' }))).toEqual({
-      mark: null, source: wash('#accent', 55), wash: wash('#accent', 55),
+  it('uses the selection wash when the GA cell has no own colour', () => {
+    expect(sample(row({ selected: true }))).toEqual({
+      mark: null, rowColor: null, source: wash('#accent', 55), wash: wash('#accent', 55),
     });
     expect(sample(row({ selected: true, latest: true, markColor: '#row' })).mark).toBeNull();
     expect(sample(row({ selected: true, latest: true })).wash).toBe(wash('#accent', 80));
   });
 
-  it('uses the context wash and not the address colour', () => {
-    const sampled = sample(row({ context: true, targetColor: '#ga' }));
+  it('GA own colour covers selection on the GA stripe', () => {
+    expect(sample(row({ selected: true, targetColor: '#ga' }))).toEqual({
+      mark: null, rowColor: null, source: wash('#ga'), wash: wash('#ga'),
+    });
+  });
+
+  it('uses the context wash and mirrors it onto a device without its own colour', () => {
+    const sampled = sample(row({ context: true, markColor: '#row' }));
     expect(sampled.wash).toBe(wash('#warn', 60));
     expect(sampled.source).toBe(wash('#warn', 60));
+    expect(sampled.rowColor).toBe(wash('#row'));
     expect(sampled.mark).toBeNull();
   });
 
+  it('GA own colour covers context on the GA stripe', () => {
+    const sampled = sample(row({ context: true, targetColor: '#ga' }));
+    expect(sampled.wash).toBe(wash('#ga'));
+    expect(sampled.source).toBe(wash('#ga'));
+  });
+
   it('dims the side-panel context wash', () => {
-    const sampled = sample(row({ context: true, contextDimmed: true, targetColor: '#ga' }));
+    const sampled = sample(row({ context: true, contextDimmed: true, markColor: '#row' }));
     expect(sampled.wash).toBe(wash('#warn', 35));
     expect(sampled.source).toBe(sampled.wash);
   });
 
-  it('keeps a marked tick solid while the context wash stays dimmed', () => {
+  it('keeps a marked tick light while GA own colour covers a dimmed context wash', () => {
     expect(sample(row({
       context: true,
       contextDimmed: true,
@@ -100,7 +124,12 @@ describe('overviewSample', () => {
       markColor: '#row',
       targetColor: '#ga',
       sourceColor: '#src',
-    }))).toEqual({ mark: '#row', source: wash('#src'), wash: wash('#warn', 35) });
+    }))).toEqual({
+      mark: '#row',
+      rowColor: wash('#row'),
+      source: wash('#src'),
+      wash: wash('#ga'),
+    });
   });
 });
 
@@ -108,6 +137,7 @@ describe('bucketOverview', () => {
   it('stretches one row across the bar', () => {
     const columns = bucketOverview(1, 4, (_i, out) => {
       out.mark = '#m';
+      out.rowColor = null;
       out.source = null;
       out.wash = null;
     });
@@ -118,6 +148,7 @@ describe('bucketOverview', () => {
   it('keeps the first colour when several rows share a pixel', () => {
     const columns = bucketOverview(4, 1, (i, out) => {
       out.mark = i === 0 ? '#first' : '#later';
+      out.rowColor = null;
       out.source = null;
       out.wash = null;
     });
@@ -127,6 +158,7 @@ describe('bucketOverview', () => {
   it('does not let an empty row cover a later colour in the same pixel', () => {
     const columns = bucketOverview(2, 1, (i, out) => {
       out.mark = i === 1 ? '#hit' : null;
+      out.rowColor = null;
       out.source = null;
       out.wash = null;
     });
@@ -135,27 +167,7 @@ describe('bucketOverview', () => {
 });
 
 describe('paintOverviewColumns', () => {
-  it('draws source and wash as side-by-side stripes when there is no mark', () => {
-    const fills: { color: string; x: number; y: number; w: number }[] = [];
-    const ctx: OverviewPainter = {
-      fillStyle: '',
-      clearRect() {},
-      fillRect(x, y, w) {
-        fills.push({ color: String(this.fillStyle), x, y, w });
-      },
-    };
-    paintOverviewColumns(ctx, 8, 1, {
-      mark: [null],
-      source: ['#s'],
-      wash: ['#w'],
-    });
-    expect(fills).toEqual([
-      { color: '#s', x: 3, y: 0, w: 3 },
-      { color: '#w', x: 6, y: 0, w: 2 },
-    ]);
-  });
-
-  it('draws a rail mark as a full-width tick over the other stripes', () => {
+  it('draws four side-by-side stripes', () => {
     const fills: { color: string; x: number; y: number; w: number }[] = [];
     const ctx: OverviewPainter = {
       fillStyle: '',
@@ -166,37 +178,42 @@ describe('paintOverviewColumns', () => {
     };
     paintOverviewColumns(ctx, 8, 1, {
       mark: ['#m'],
+      rowColor: ['#r'],
       source: ['#s'],
       wash: ['#w'],
     });
     expect(fills).toEqual([
-      { color: '#m', x: 0, y: 0, w: 8 },
+      { color: '#m', x: 0, y: 0, w: 2 },
+      { color: '#r', x: 2, y: 0, w: 2 },
+      { color: '#s', x: 4, y: 0, w: 2 },
+      { color: '#w', x: 6, y: 0, w: 2 },
+    ]);
+  });
+
+  it('skips empty stripes without painting a full-width mark', () => {
+    const fills: { color: string; x: number; y: number; w: number }[] = [];
+    const ctx: OverviewPainter = {
+      fillStyle: '',
+      clearRect() {},
+      fillRect(x, y, w) {
+        fills.push({ color: String(this.fillStyle), x, y, w });
+      },
+    };
+    paintOverviewColumns(ctx, 8, 1, {
+      mark: [null],
+      rowColor: [null],
+      source: ['#s'],
+      wash: ['#w'],
+    });
+    expect(fills).toEqual([
+      { color: '#s', x: 4, y: 0, w: 2 },
+      { color: '#w', x: 6, y: 0, w: 2 },
     ]);
   });
 });
 
 describe('paintOverviewHorizontal', () => {
-  it('stacks source and wash top-to-bottom when there is no mark', () => {
-    const fills: { color: string; x: number; y: number; h: number }[] = [];
-    const ctx: OverviewPainter = {
-      fillStyle: '',
-      clearRect() {},
-      fillRect(x, y, _w, h) {
-        fills.push({ color: String(this.fillStyle), x, y, h });
-      },
-    };
-    paintOverviewHorizontal(ctx, 1, 8, {
-      mark: [null],
-      source: ['#s'],
-      wash: ['#w'],
-    });
-    expect(fills).toEqual([
-      { color: '#s', x: 0, y: 3, h: 3 },
-      { color: '#w', x: 0, y: 6, h: 2 },
-    ]);
-  });
-
-  it('draws a rail mark as a full-height tick', () => {
+  it('stacks four stripes top-to-bottom', () => {
     const fills: { color: string; x: number; y: number; h: number }[] = [];
     const ctx: OverviewPainter = {
       fillStyle: '',
@@ -207,11 +224,36 @@ describe('paintOverviewHorizontal', () => {
     };
     paintOverviewHorizontal(ctx, 1, 8, {
       mark: ['#m'],
+      rowColor: ['#r'],
       source: ['#s'],
       wash: ['#w'],
     });
     expect(fills).toEqual([
-      { color: '#m', x: 0, y: 0, h: 8 },
+      { color: '#m', x: 0, y: 0, h: 2 },
+      { color: '#r', x: 0, y: 2, h: 2 },
+      { color: '#s', x: 0, y: 4, h: 2 },
+      { color: '#w', x: 0, y: 6, h: 2 },
+    ]);
+  });
+
+  it('skips empty stripes without a full-height mark', () => {
+    const fills: { color: string; x: number; y: number; h: number }[] = [];
+    const ctx: OverviewPainter = {
+      fillStyle: '',
+      clearRect() {},
+      fillRect(x, y, _w, h) {
+        fills.push({ color: String(this.fillStyle), x, y, h });
+      },
+    };
+    paintOverviewHorizontal(ctx, 1, 8, {
+      mark: [null],
+      rowColor: [null],
+      source: ['#s'],
+      wash: ['#w'],
+    });
+    expect(fills).toEqual([
+      { color: '#s', x: 0, y: 4, h: 2 },
+      { color: '#w', x: 0, y: 6, h: 2 },
     ]);
   });
 });
@@ -226,6 +268,7 @@ describe('bucketOverviewByTime', () => {
       i => [100, 100, 900][i]!,
       (i, out) => {
         out.mark = i === 0 ? '#first' : i === 1 ? '#later' : '#end';
+        out.rowColor = null;
         out.source = null;
         out.wash = null;
       },

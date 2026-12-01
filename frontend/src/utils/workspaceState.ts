@@ -9,12 +9,14 @@ import {
   createFilterSet,
   defaultFilterSets,
   filterSetsFromFilters,
+  pinDefaultFilterSet,
   timeDeltaFromFilters,
   withTimeDelta,
   type ActiveFilters,
   type FilterSet,
   type TimeDeltaContextMax,
 } from '../types/filters';
+import { compressAddressQuery, decodeAddressList, MONITOR_URL_BUDGET } from './addressListUrl';
 import { getBasePath } from './basePath';
 import {
   MAX_INDEXED_FILTER_SETS,
@@ -25,6 +27,7 @@ import {
 } from './filterUrl';
 
 export { MAX_INDEXED_FILTER_SETS };
+export { MONITOR_URL_BUDGET };
 
 /**
  * Group Monitor workspace persistence (#211).
@@ -176,7 +179,7 @@ function sanitizeFilterSets(
       })
       .filter((s): s is FilterSet => s != null)
     : [];
-  const filterSets = list.length > 0 ? list : filterSetsFromFilters(legacyFilters);
+  const filterSets = pinDefaultFilterSet(list.length > 0 ? list : filterSetsFromFilters(legacyFilters));
   const hint = typeof activeIdHint === 'string' ? activeIdHint : '';
   const activeFilterSetId = filterSets.some(s => s.id === hint)
     ? hint
@@ -277,10 +280,12 @@ export function buildMonitorSearch(state: WorkspaceState): string {
   if (state.lastSeenMode !== 'ga') p.set('lsm', state.lastSeenMode);
   if ([...p.keys()].length === 0) return '';
   p.set('view', 'monitor');
+  // Literal lists until the query would exceed what Node accepts on reload.
+  compressAddressQuery(p);
   return p.toString();
 }
 
-const list = (v: string | null): string[] => (v ? v.split(',').filter(Boolean) : []);
+const list = decodeAddressList;
 
 /** Parses a `view=monitor` workspace URL; null for any other query. */
 export function parseMonitorSearch(search: string): WorkspaceState | null {
@@ -317,8 +322,10 @@ export function parseMonitorSearch(search: string): WorkspaceState | null {
  * `replace` rewrites the current entry and is for changes the user did not
  * make: normalising the URL the app was opened with.
  */
-export function applyWorkspaceUrl(state: WorkspaceState, mode: 'push' | 'replace' = 'replace'): void {
+export function applyWorkspaceUrl(state: WorkspaceState, mode: 'push' | 'replace' = 'replace'): boolean {
   const search = buildMonitorSearch(state);
+  // Packed and still too long: leave the last URL a reload can open.
+  if (search.length > MONITOR_URL_BUDGET) return false;
   const url = `${getBasePath()}/${search ? '?' + search : ''}`;
   try {
     if (mode === 'push') window.history.pushState(null, '', url);
@@ -326,7 +333,9 @@ export function applyWorkspaceUrl(state: WorkspaceState, mode: 'push' | 'replace
   } catch {
     // Sandboxed contexts may forbid history access — the workspace is simply
     // not reflected.
+    return false;
   }
+  return true;
 }
 
 /** The workspace an address-bar query describes; the default one for a bare URL. */

@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'vitest';
 import {
-  actionableMarkedKeysFrom,
   addMarkReason,
   clearAllMarks,
   clearHiddenReasons,
@@ -9,6 +8,7 @@ import {
   hiddenKeysFrom,
   isMarked,
   isOnlyContextMark,
+  markReasonsForList,
   markedKeysFrom,
   removeMarkReason,
   setSoleMarkReason,
@@ -20,6 +20,17 @@ import {
 } from './markReasons';
 
 describe('markReasons', () => {
+  test('markReasonsForList tags rail keys manual and mouse keys mouse', () => {
+    const empty = markReasonsForList([], []);
+    expect(empty).toEqual({});
+    expect(markReasonsForList([], [])).toBe(empty);
+    expect(markReasonsForList(['a', 'b'], ['b', 'c'])).toEqual({
+      a: ['manual'],
+      b: ['manual', 'mouse'],
+      c: ['mouse'],
+    });
+  });
+
   test('add / remove / toggle reasons per key', () => {
     let map: MarkReasonsMap = {};
     map = addMarkReason(map, 'a', 'mouse');
@@ -85,7 +96,6 @@ describe('markReasons', () => {
       e: ['manual', 'hidden'],
     };
     expect(visibleMarkedKeysFrom(map).sort()).toEqual(['a', 'b', 'c']);
-    expect(actionableMarkedKeysFrom(map).sort()).toEqual(['a', 'b', 'c']);
     expect(hiddenKeysFrom(map).sort()).toEqual(['d', 'e']);
     expect(isOnlyContextMark(map, 'a')).toBe(true);
     expect(isOnlyContextMark(map, 'c')).toBe(false);

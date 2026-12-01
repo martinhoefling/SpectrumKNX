@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import {
   LABEL_GUTTER, MAX_LABEL_GUTTER, MIN_METRIC_LEGEND,
-  gutterWidthFor, labelGutterWidth, metricAxisWidth, metricLegendWidth, sharedLeftGutter,
+  fitShareInsets, gutterWidthFor, labelGutterWidth, legendContentWidth, metricAxisWidth, metricLegendWidth, sharedLeftGutter,
 } from './chartGutter';
 import type { ChartBucket } from '../hooks/useChartData';
 
@@ -9,7 +9,7 @@ import type { ChartBucket } from '../hooks/useChartData';
 const measure = (text: string) => text.length * 7;
 
 const bucket = (over: Partial<ChartBucket>, values: (number | null)[] = [1]): ChartBucket => ({
-  unit: '°C', isBinary: false, isEvents: false, timestamps: values.map((_, i) => i),
+  unit: '°C', isBinary: false, isEvents: false, isScenes: false, timestamps: values.map((_, i) => i),
   series: [{ address: '1/2/3', name: 'A', data: values } as ChartBucket['series'][number]],
   ...over,
 });
@@ -44,6 +44,15 @@ test('a metric chart\'s legend grows with the longest GA name, within limits', (
   expect(metricLegendWidth(named('Wohnzimmer Temperatur'), () => null)).toBe(MIN_METRIC_LEGEND);
 });
 
+test('a shared chart\'s legend is exactly the longest GA name plus the colour dot', () => {
+  // "Licht" → 5 chars → 35 + 22
+  expect(legendContentWidth(named('Licht'), measure)).toBe(57);
+  // the longer name wins, with no minimum and no cap
+  expect(legendContentWidth(named('Licht', 'Wohnzimmer Temperatur'), measure)).toBe(21 * 7 + 22);
+  expect(legendContentWidth(named('x'.repeat(80)), measure)).toBe(80 * 7 + 22);
+  expect(legendContentWidth(named('Wohnzimmer Temperatur'), () => null)).toBe(22);
+});
+
 test('a metric chart needs its legend and its tick labels side by side', () => {
   // legend at its minimum, "24 °C" tick labels: 100 + 65
   expect(gutterWidthFor(bucket({}, [21.5, 23.4]), measure)).toBe(MIN_METRIC_LEGEND + 65);
@@ -51,9 +60,10 @@ test('a metric chart needs its legend and its tick labels side by side', () => {
   expect(gutterWidthFor(bucket({ series: named('Wohnzimmer Temperatur') }), measure)).toBe(187 + 60);
 });
 
-test('binary and event charts need their label gutter', () => {
+test('binary, event and scene charts need their label gutter', () => {
   expect(gutterWidthFor(bucket({ isBinary: true }), measure)).toBe(LABEL_GUTTER);
   expect(gutterWidthFor(bucket({ isEvents: true }), measure)).toBe(LABEL_GUTTER);
+  expect(gutterWidthFor(bucket({ isScenes: true }), measure)).toBe(LABEL_GUTTER);
 });
 
 test('all charts on screen share the widest gutter any of them needs', () => {
@@ -81,4 +91,10 @@ test('the label gutter grows with the longest GA name, within limits (#521)', ()
   expect(labelGutterWidth(named('x'.repeat(80)), measure)).toBe(MAX_LABEL_GUTTER);
   // without a canvas: the fixed minimum
   expect(labelGutterWidth(named('Wohnzimmer Deckenlicht Status'), () => null)).toBe(LABEL_GUTTER);
+});
+
+test('a shared chart shrinks into the window instead of keeping a minimum width', () => {
+  expect(fitShareInsets(800, 180, 0, 160)).toEqual({ left: 180, rightLegend: 0, band: 160 });
+  expect(fitShareInsets(120, 180, 0, 160)).toEqual({ left: 120, rightLegend: 0, band: 0 });
+  expect(fitShareInsets(200, 80, 140, 160)).toEqual({ left: 80, rightLegend: 120, band: 0 });
 });

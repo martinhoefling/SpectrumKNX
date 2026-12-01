@@ -1,4 +1,5 @@
 import { useCallback, useReducer, useSyncExternalStore } from 'react';
+import { foldOptsFromEvent } from './branchFold';
 
 // Persisted expand/collapse state for the Building Structure tree.
 //
@@ -42,27 +43,79 @@ const subscribe = (cb: () => void) => {
 
 const getSnapshot = () => version;
 
-const setOverride = (key: string, open: boolean) => {
-  overrides = { ...overrides, [key]: open };
+const setOverrides = (patch: Record<string, boolean>) => {
+  overrides = { ...overrides, ...patch };
   version += 1;
   persist();
   listeners.forEach(l => l());
 };
 
+const descendants = new Map<string, readonly string[]>();
+
+/** Descendant expansion keys of one caret, used when a fold goes down to the leaves. */
+export function registerDescendants(key: string, keys: readonly string[]): void {
+  descendants.set(key, keys);
+}
+
+function writeOpen(patch: Record<string, boolean>, key: string, open: boolean, deep: boolean) {
+  patch[key] = open;
+  if (!deep) return;
+  for (const child of descendants.get(key) ?? []) patch[child] = open;
+}
+
+export type CaretClick = {
+  altKey?: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  shiftKey?: boolean;
+};
+
 /**
  * Subscribe a tree node to its persisted expand state.
- * Returns the current open state and a toggle callback.
+ * The callback folds this caret. Pass sibling keys so plain-open and Alt-open
+ * close them, and Shift folds them too. Alt writes this caret's descendants.
+ * Shift with Alt also writes the siblings' descendants.
  */
-export function useExpanded(key: string, defaultOpen: boolean): [boolean, () => void] {
+export function useExpanded(
+  key: string,
+  defaultOpen: boolean,
+): [boolean, (e?: CaretClick, siblings?: readonly string[]) => void] {
   useSyncExternalStore(subscribe, getSnapshot);
   // The store subscription is made in an effect. A toggle before it ran (right
   // after the tree mounted) would notify nobody, so re-render this node directly.
   const [, rerender] = useReducer((n: number) => n + 1, 0);
   const open = key in overrides ? overrides[key] : defaultOpen;
-  const toggle = useCallback(() => {
-    const current = key in overrides ? overrides[key] : defaultOpen;
-    setOverride(key, !current);
+  const fold = useCallback((e?: CaretClick, siblings: readonly string[] = []) => {
+    const current = key in overrides ? !!overrides[key] : defaultOpen;
+    const opts = foldOptsFromEvent({
+      altKey: !!e?.altKey,
+      ctrlKey: !!e?.ctrlKey,
+      metaKey: !!e?.metaKey,
+      shiftKey: !!e?.shiftKey,
+    }, current);
+    if (!opts || opts.open === undefined) return;
+    const patch: Record<string, boolean> = {};
+    writeOpen(patch, key, opts.open, !!opts.deep);
+    if (opts.siblings === 'close') {
+      for (const sibling of siblings) {
+        if (sibling !== key) patch[sibling] = false;
+      }
+    } else if (opts.siblings === 'same') {
+      for (const sibling of siblings) {
+        if (sibling !== key) writeOpen(patch, sibling, opts.open, !!opts.deep);
+      }
+    }
+    setOverrides(patch);
     rerender();
   }, [key, defaultOpen]);
-  return [open, toggle];
+  return [open, fold];
+}
+
+/** Test helper: drop persisted carets and registered descendants. */
+export function resetBuildingExpansion(): void {
+  overrides = {};
+  descendants.clear();
+  version += 1;
+  try { sessionStorage.removeItem(STORAGE_KEY); } catch { /* ignore */ }
+  listeners.forEach(l => l());
 }

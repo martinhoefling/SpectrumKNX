@@ -60,6 +60,12 @@ interface Props {
   showChevron?: boolean;
   /** When set, shows an MRU suggestion list for this field. */
   recentKey?: string;
+  /** Fired when the user confirms (OK, Enter, or a recent value), not while editing. */
+  onConfirm?: (value: string) => void;
+  /** Fired when the user clears the field (Clear chip or the field X). */
+  onClear?: () => void;
+  /** Extra styles for the popover panel (after the glass defaults). */
+  panelStyle?: CSSProperties;
 }
 
 type Parts = { y: number; mo: number; d: number; h: number; mi: number; s: number };
@@ -379,6 +385,9 @@ export function ThemedDatetimePicker({
   onLive,
   showChevron,
   recentKey,
+  onConfirm,
+  onClear,
+  panelStyle,
 }: Props) {
   const [open, setOpen] = useState(false);
   const [fieldFocused, setFieldFocused] = useState(false);
@@ -506,6 +515,7 @@ export function ThemedDatetimePicker({
     rememberRecent(formatted);
     skipFocusOpen.current = true;
     closePicker();
+    onConfirm?.(formatted);
     queueMicrotask(() => localInputRef.current?.focus());
   };
 
@@ -533,6 +543,7 @@ export function ThemedDatetimePicker({
     valueAtFocus.current = formatted;
     dirty.current = false;
     rememberRecent(formatted);
+    return formatted;
   };
 
   const selectSeg = (key: SegKey, keepDigits = false) => {
@@ -691,6 +702,7 @@ export function ThemedDatetimePicker({
     setViewY(p.y);
     setViewMo(p.mo);
     closePicker();
+    onClear?.();
   };
 
   /** Set draft to current local now (does not commit — use OK). */
@@ -704,8 +716,9 @@ export function ThemedDatetimePicker({
   };
 
   const runOk = () => {
-    commitDraft();
+    const formatted = commitDraft();
     closePicker();
+    onConfirm?.(formatted);
   };
 
   const calendarCells = useMemo(() => {
@@ -795,6 +808,12 @@ export function ThemedDatetimePicker({
   const onFieldKeyDown = (e: KeyboardEvent) => {
     onKeyDown?.(e);
     if (e.defaultPrevented) return;
+
+    if (e.key === 'Enter' && onConfirm) {
+      e.preventDefault();
+      runOk();
+      return;
+    }
 
     if (e.key === 'Escape') {
       if (open) {
@@ -1112,7 +1131,7 @@ export function ThemedDatetimePicker({
           aria-label="Date and time picker"
           data-themed-datetime-picker
           data-active-seg={activeSeg}
-          style={{ ...popoverPanel, top: pos.top, left: pos.left }}
+          style={{ ...popoverPanel, top: pos.top, left: pos.left, ...panelStyle }}
           onMouseDown={keepFieldFocus}
         >
           <div style={{ display: 'flex', gap: '0.65rem', alignItems: 'stretch' }}>
@@ -1400,6 +1419,9 @@ export function ThemedDatetimePicker({
                       color: 'var(--text-dim)',
                       padding: '0.15rem',
                       flexShrink: 0,
+                      // icon-button:hover scales to 1.1, which spills out of this
+                      // overflow-y:auto list and flashes a scrollbar.
+                      transform: 'none',
                     }}
                   >
                     <X size={12} />

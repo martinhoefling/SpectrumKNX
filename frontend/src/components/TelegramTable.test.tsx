@@ -7,6 +7,8 @@ import { makeTelegram } from '../test/telegramFactory';
 import type { Telegram } from '../hooks/useWebSocket';
 import { DEFAULT_FILTERS, type ActiveFilters } from '../types/filters';
 import { anchorKey } from '../utils/anchorKey';
+import { formatTelegramWhen } from './TelegramWhenJump';
+import { setPref } from '../utils/prefs';
 
 /** Phase index for table tests (replace mode, same rows as paint/jump source). */
 const withReadPhase = (table: ReactElement, rows: Telegram[]) => (
@@ -502,6 +504,30 @@ test('clicking a row pauses live-following (#266)', () => {
 
   // The newest telegram is still on screen, so there is nothing newer to report.
   expect(screen.queryByText(/new telegram/)).not.toBeInTheDocument();
+});
+
+test('mousedown anywhere in the TT auto-pauses live-following', () => {
+  const onListFollowChange = vi.fn();
+  const { container } = render(
+    <TelegramTable
+      telegrams={makeList(6, 5)}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={DEFAULT_FILTERS}
+      onQuickFilter={vi.fn()}
+      onQuickVisualize={vi.fn()}
+      listFollow
+      onListFollowChange={onListFollowChange}
+    />,
+  );
+  const root = container.querySelector('[data-telegram-table]') as HTMLElement;
+  fireEvent.mouseDown(root, { button: 0 });
+  expect(onListFollowChange).toHaveBeenCalledWith(false);
+
+  onListFollowChange.mockClear();
+  fireEvent.mouseDown(root, { button: 0 });
+  expect(onListFollowChange).not.toHaveBeenCalled();
 });
 
 test('after unfollow, scroll while still at the live edge does not re-enable follow', () => {
@@ -1027,6 +1053,29 @@ test('ctrl-click on the newer pill flushes a manual pause and lands on the merge
   } finally {
     scrollBlockSize = 800;
   }
+});
+
+test('goto to the topmost telegram settles at the live edge, not into the fill spacer', async () => {
+  const list = makeList(20, 19);
+  const { container } = render(
+    <TelegramTable
+      telegrams={list}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={DEFAULT_FILTERS}
+      onQuickFilter={vi.fn()}
+      onQuickVisualize={vi.fn()}
+      listFollow={false}
+      onListFollowChange={vi.fn()}
+      gotoRequest={{ id: 1, telegram: list[0]! }}
+    />,
+  );
+  const port = container.querySelector('.custom-scrollbar') as HTMLElement;
+  await frames(4);
+  // Centering index 0 would leave scrollTop in the fill rubber (0). The jump
+  // must clamp to the settled live edge so the spacer is not left open.
+  expect(port.scrollTop).toBe(LIVE_EDGE_TOP);
 });
 
 test('Play-style unpause keeps the scroll viewport pinned after flush publish', () => {
@@ -1607,7 +1656,7 @@ test('column sheet keeps a minimum width for horizontal scrolling', () => {
   const px = (value: string) => Number(value.match(/(\d+)px/)?.[1]);
   const headerPx = px(header.style.minWidth);
   const bodyPx = px(body.style.minWidth);
-  expect(headerPx).toBe(bodyPx + 8);
+  expect(headerPx).toBe(bodyPx + 16);
 });
 
 test('multi-level sort (#311): plain click replaces, ctrl-click adds a level', () => {
@@ -1713,6 +1762,7 @@ test('delta-sort exclusive mode (#311): activates on click, pauses live-follow, 
 });
 
 test('quick info bar (#311): toggled via the header button and summarizes the visible rows', () => {
+  setPref('rateMode', 'm');
   render(
     <TelegramTable
       telegrams={makeList(4, 3)}
@@ -1728,20 +1778,49 @@ test('quick info bar (#311): toggled via the header button and summarizes the vi
   expect(screen.queryByText(/4 telegrams/)).not.toBeInTheDocument();
   fireEvent.click(screen.getByTitle('Show info bar'));
   expect(screen.getByText(/4 telegrams/)).toBeInTheDocument();
-  expect(screen.getByText(/Min Δt:/)).toBeInTheDocument();
-  expect(screen.queryByText(/Oldest:/)).not.toBeInTheDocument();
+  expect(screen.getByLabelText('Jump to oldest telegram in the current view')).toBeInTheDocument();
+  expect(screen.getByLabelText('Jump to newest telegram in the current view')).toBeInTheDocument();
+  expect(screen.getByTitle(/Most telegrams within one minute/)).toBeInTheDocument();
 });
 
-test('quick info bar shows the busiest second as a max rate (#441)', () => {
+test('quick info bar time edges follow the filtered view, not the full buffer', () => {
+  const visible = makeList(4, 3);
+  const older = makeTelegram({ timestamp: '2024-01-01T08:00:00.000Z', raw_hex: '0xolder' });
+  const newer = makeTelegram({ timestamp: '2024-01-01T12:00:00.000Z', raw_hex: '0xnewer' });
+  // Newest-first visible list: visible[0] newest, visible[3] oldest.
+  render(
+    <TelegramTable
+      telegrams={visible}
+      readPhaseTelegrams={[older, ...visible, newer]}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={DEFAULT_FILTERS}
+      onQuickFilter={vi.fn()}
+      onQuickVisualize={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByTitle('Show info bar'));
+  const whenAttr = (label: string) =>
+    screen.getByLabelText(label).closest('span')!
+      .querySelector('[data-telegram-when]')!
+      .getAttribute('data-telegram-when');
+  expect(whenAttr('Jump to oldest telegram in the current view')).toBe(formatTelegramWhen(visible[3].timestamp));
+  expect(whenAttr('Jump to newest telegram in the current view')).toBe(formatTelegramWhen(visible[0].timestamp));
+  expect(screen.getByText(/4 telegrams/)).toBeInTheDocument();
+});
+
+test('quick info bar shows per-minute peak and trough rates in the delta column', () => {
+  setPref('rateMode', 'm');
   const at = (ts: string) => makeTelegram({ timestamp: ts, raw_hex: ts });
+  // Lone telegram, then a 3-burst a minute later — peak 3/min, trough 1/min.
   render(
     <TelegramTable
       telegrams={[
-        at('2024-01-01T10:00:09.000Z'),
-        at('2024-01-01T10:00:05.900Z'),
-        at('2024-01-01T10:00:05.300Z'),
-        at('2024-01-01T10:00:05.000Z'),
-        at('2024-01-01T10:00:01.000Z'),
+        at('2024-01-01T10:01:20.000Z'),
+        at('2024-01-01T10:01:10.000Z'),
+        at('2024-01-01T10:01:00.000Z'),
+        at('2024-01-01T10:00:00.000Z'),
       ]}
       visibleColumns={visibleColumns}
       sortConfig={sortConfig}
@@ -1752,7 +1831,95 @@ test('quick info bar shows the busiest second as a max rate (#441)', () => {
     />,
   );
   fireEvent.click(screen.getByTitle('Show info bar'));
-  expect(screen.getByText('Max rate: 3/s')).toBeInTheDocument();
+  expect(screen.getByText('Ø 3.0/m')).toBeInTheDocument();
+  expect(screen.getByText('Ø 1.0/m')).toBeInTheDocument();
+  expect(screen.getByTitle(/Most telegrams within one minute/)).toBeInTheDocument();
+  expect(screen.getByTitle(/Fewest telegrams within one minute/)).toBeInTheDocument();
+  // The figure cycles the shared unit; the clock beside it jumps.
+  fireEvent.click(screen.getByText('Ø 3.0/m'));
+  // A series shorter than an hour is itself both the peak and the trough.
+  const perHour = screen.getAllByText('Ø 4.0/h');
+  expect(perHour).toHaveLength(2);
+  expect(screen.getByTitle(/Most telegrams within one hour/)).toBeInTheDocument();
+  // Δt facet: one clock per row. Lowest gap on top, highest below.
+  fireEvent.click(perHour[0]!);
+  expect(screen.getAllByText('Δ 00:10.000')).toHaveLength(1);
+  expect(screen.getAllByText('Δ 01:00.000')).toHaveLength(1);
+  expect(screen.getByTitle(/Lowest Δt in the current view/)).toBeInTheDocument();
+  expect(screen.getByTitle(/Highest Δt in the current view/)).toBeInTheDocument();
+});
+
+test('quick info bar shows buffer / project / filtered source and target counts', () => {
+  const visible = [
+    makeTelegram({ source_address: '1.1.1', target_address: '1/1/1', raw_hex: '0xa' }),
+    makeTelegram({ source_address: '1.1.1', target_address: '1/1/2', raw_hex: '0xb' }),
+  ];
+  const bufferOnly = makeTelegram({
+    source_address: '1.1.2',
+    target_address: '1/1/3',
+    timestamp: '2024-01-01T09:00:00.000Z',
+    raw_hex: '0xc',
+  });
+  render(
+    <TelegramTable
+      telegrams={visible}
+      readPhaseTelegrams={[bufferOnly, ...visible]}
+      projectLoaded
+      projectSources={[
+        { address: '1.1.1', name: 'A' },
+        { address: '1.1.2', name: 'B' },
+        { address: '1.1.3', name: 'C' },
+      ]}
+      projectTargets={[
+        { address: '1/1/1', name: 'g1' },
+        { address: '1/1/2', name: 'g2' },
+      ]}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={DEFAULT_FILTERS}
+      onQuickFilter={vi.fn()}
+      onQuickVisualize={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByTitle('Show info bar'));
+  // Buffer 2 sources / 3 in project; filtered view keeps 1 source.
+  expect(screen.getByTitle('2 sources in the buffer / 3 sources in the loaded project')).toHaveTextContent('2 / 3');
+  expect(screen.getByTitle('1 source after SP/QF filters')).toHaveTextContent('1');
+  // Buffer 3 GAs / 2 in project; filtered view keeps 2 GAs.
+  expect(screen.getByTitle('3 group addresses in the buffer / 2 group addresses in the loaded project')).toHaveTextContent('3 / 2');
+  expect(screen.getByTitle('2 group addresses after SP/QF filters')).toHaveTextContent('2');
+});
+
+test('quick info bar jumps flash the landing row outline', () => {
+  setPref('rateMode', 'm');
+  const at = (ts: string) => makeTelegram({ timestamp: ts, raw_hex: ts });
+  const rows = [
+    at('2024-01-01T10:01:20.000Z'),
+    at('2024-01-01T10:01:10.000Z'),
+    at('2024-01-01T10:01:00.000Z'),
+    at('2024-01-01T10:00:00.000Z'),
+  ];
+  const { container } = render(
+    <TelegramTable
+      telegrams={rows}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={DEFAULT_FILTERS}
+      onQuickFilter={vi.fn()}
+      onQuickVisualize={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByTitle('Show info bar'));
+  fireEvent.click(screen.getByTitle(/Most telegrams within one minute/));
+  // Peak minute starts at 10:01:00 — index 2 in newest-first order.
+  const target = container.querySelector(`[data-akey="${CSS.escape(anchorKey(rows[2]))}"]`);
+  expect(target?.querySelector('[data-pin-outline]')).toBeTruthy();
+
+  fireEvent.click(screen.getByLabelText('Jump to oldest telegram in the current view'));
+  const oldest = container.querySelector(`[data-akey="${CSS.escape(anchorKey(rows[3]))}"]`);
+  expect(oldest?.querySelector('[data-pin-outline]')).toBeTruthy();
 });
 
 test('context ± click keeps the row pinned through a flag-only render before reshape', () => {
@@ -1837,6 +2004,73 @@ test('open Quick Filter with context-power off hides side-panel context controls
   );
   expect(container.querySelector('button[data-context-side]')).toBeNull();
   expect(screen.queryByLabelText(/Time-Delta-Context before:/)).toBeNull();
+});
+
+test('open Quick Filter that filters nothing still offers context around a Focus filter', () => {
+  const { container } = render(
+    <TelegramTable
+      telegrams={[makeTelegram({ source_address: '1.2.3', raw_hex: '0xfocus' })]}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={{
+        ...DEFAULT_FILTERS,
+        deltaContextEnabled: true,
+        deltaBeforeMs: 10_000,
+        deltaAfterMs: 10_000,
+        qfDeltaContextEnabled: true,
+        qfDeltaBeforeMs: 200,
+        qfDeltaAfterMs: 200,
+      }}
+      quickFilterOpen
+      quickFilterEnabled
+      quickPatterns={{}}
+      sourceFocusOn
+      focusSourceAddresses={['1.2.3']}
+      onQuickFilter={vi.fn()}
+      onQuickVisualize={vi.fn()}
+    />,
+  );
+  expect(container.querySelector('button[data-context-side]')).not.toBeNull();
+  const power = screen.getByRole('button', { name: /Disable Time-Delta-Context window/ });
+  expect(power.style.opacity).not.toBe('0.45');
+});
+
+test('context rows (#343): orphan context is hidden when Focus filters out every anchor', () => {
+  const anchor = makeTelegram({
+    timestamp: '2024-01-01T10:00:01.000Z',
+    target_address: '1/2/1',
+    raw_hex: '0xanchor',
+  });
+  const ctxBefore = makeTelegram({
+    timestamp: '2024-01-01T10:00:00.000Z',
+    target_address: '1/2/0',
+    raw_hex: '0xbefore',
+  });
+  const ctxAfter = makeTelegram({
+    timestamp: '2024-01-01T10:00:02.000Z',
+    target_address: '1/2/2',
+    raw_hex: '0xafter',
+  });
+  const rows = [ctxBefore, anchor, ctxAfter];
+  const contextKeys = new Set([anchorKey(ctxBefore), anchorKey(ctxAfter)]);
+
+  const { container } = render(
+    <TelegramTable
+      telegrams={rows}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={{ ...DEFAULT_FILTERS, types: ['Write'], deltaContextEnabled: true, deltaBeforeMs: 500, deltaAfterMs: 500 }}
+      onQuickFilter={vi.fn()}
+      onQuickVisualize={vi.fn()}
+      contextKeys={contextKeys}
+      targetFocusOn
+      focusTargetAddresses={['9/9/9']}
+    />,
+  );
+
+  expect(container.querySelectorAll('.log-row')).toHaveLength(0);
 });
 
 test('context rows (#343): marked with a distinct class/tooltip and counted in the info bar', () => {
@@ -1946,6 +2180,183 @@ test('dragging a column header onto another reorders header and rows, and is rem
   expect(Array.from(again.container.querySelectorAll('.header-col')).map(labelOf))
     .toEqual(['Δt', 'Target', 'Source', 'Type', 'DPT', 'Value', 'Time']);
   localStorage.removeItem('spectrum-knx.columnOrder');
+});
+
+test('repeat blanking keeps the value on the top or bottom visible row, following that column sort direction', async () => {
+  localStorage.removeItem('spectrum-knx.telegramTable.repeatBlank');
+  localStorage.removeItem('spectrum-knx.columnOrder');
+  const rows = [0, 1, 2, 3].map(i => makeTelegram({
+    timestamp: new Date(Date.parse('2024-01-01T10:00:00.000Z') + i * 1000).toISOString(),
+    source_address: i === 3 ? '9.9.9' : '1.1.1',
+    source_name: `N${i}`,
+    target_address: `1/2/${i}`,
+    target_name: `T${i}`,
+  }));
+  const sourceCol = (container: HTMLElement) =>
+    [...container.querySelectorAll('.header-col')].findIndex(h =>
+      h.querySelector('.sort-header')?.textContent?.startsWith('Source'));
+  const shown = (container: HTMLElement) => {
+    const col = sourceCol(container);
+    return [...container.querySelectorAll('[data-row-cells] > div')].map(grid => {
+      const cell = grid.children[col] as HTMLElement;
+      return cell.hasAttribute('data-repeat-blank') ? '' : cell.textContent;
+    });
+  };
+  const sourceCells = (container: HTMLElement) => {
+    const col = sourceCol(container);
+    return [...container.querySelectorAll('.log-row')].map(row => {
+      const cell = row.querySelector('[data-row-cells] > div')!.children[col] as HTMLElement;
+      return {
+        idx: Number(row.getAttribute('data-index')),
+        blank: cell.hasAttribute('data-repeat-blank'),
+        text: cell.textContent ?? '',
+      };
+    }).sort((a, b) => a.idx - b.idx);
+  };
+  const enable = (container: HTMLElement) => {
+    const header = [...container.querySelectorAll<HTMLButtonElement>('.sort-header')]
+      .find(b => b.textContent?.startsWith('Source'))!;
+    fireEvent.click(header, { altKey: true });
+  };
+  const mount = (sortConfig: SortConfig, telegrams = rows) => {
+    const onSort = vi.fn();
+    const view = render(
+      <TelegramTable
+        telegrams={telegrams}
+        visibleColumns={visibleColumns}
+        sortConfig={sortConfig}
+        onSort={onSort}
+        activeFilters={DEFAULT_FILTERS}
+        onQuickFilter={vi.fn()}
+        onQuickVisualize={vi.fn()}
+      />,
+    );
+    return { ...view, onSort };
+  };
+
+  // Source descending keeps the top of the run, even while time sorts the other way.
+  const desc = mount([
+    { key: 'source_address', direction: 'desc' },
+    { key: 'timestamp', direction: 'asc' },
+  ]);
+  enable(desc.container);
+  expect(desc.onSort).not.toHaveBeenCalled();
+  expect(shown(desc.container)[0]).toContain('1.1.1');
+  expect(shown(desc.container)[1]).toBe('');
+  expect(shown(desc.container)[2]).toBe('');
+  expect(shown(desc.container)[3]).toContain('9.9.9');
+  desc.unmount();
+
+  // Source ascending keeps the bottom of the run, even while time is descending.
+  localStorage.removeItem('spectrum-knx.telegramTable.repeatBlank');
+  const asc = mount([
+    { key: 'source_address', direction: 'asc' },
+    { key: 'timestamp', direction: 'desc' },
+  ]);
+  enable(asc.container);
+  expect(shown(asc.container)[0]).toBe('');
+  expect(shown(asc.container)[1]).toBe('');
+  expect(shown(asc.container)[2]).toContain('1.1.1');
+  expect(shown(asc.container)[2]).toContain('N2');
+  expect(shown(asc.container)[3]).toContain('9.9.9');
+  asc.unmount();
+
+  // Time ascending does not move the value when Source itself is not the sort.
+  localStorage.removeItem('spectrum-knx.telegramTable.repeatBlank');
+  const timeOnly = mount([{ key: 'timestamp', direction: 'asc' }]);
+  enable(timeOnly.container);
+  expect(shown(timeOnly.container)[0]).toContain('1.1.1');
+  expect(shown(timeOnly.container)[1]).toBe('');
+  expect(shown(timeOnly.container)[2]).toBe('');
+  timeOnly.unmount();
+
+  // Mid-viewport: the topmost / bottommost fully visible row keeps the value
+  // when the absolute end of the run has scrolled off.
+  localStorage.removeItem('spectrum-knx.telegramTable.repeatBlank');
+  const ROW = 85;
+  const previous = scrollBlockSize;
+  // Three rows tall: with scrollTop mid-row, one edge is clipped and two are full.
+  scrollBlockSize = ROW * 3;
+  try {
+    const long = Array.from({ length: 20 }, (_, i) => makeTelegram({
+      timestamp: new Date(Date.parse('2024-01-01T10:00:00.000Z') + i * 1000).toISOString(),
+      source_address: '1.1.1',
+      source_name: `N${i}`,
+      target_address: `1/2/${i}`,
+    }));
+
+    const midDesc = mount([{ key: 'source_address', direction: 'desc' }], long);
+    enable(midDesc.container);
+    const portDesc = midDesc.container.querySelector('.custom-scrollbar') as HTMLElement;
+    // Clip the first half of index 5; fully visible → 6 and 7 (fill rubber above).
+    portDesc.scrollTop = LIVE_EDGE_TOP + ROW * 5 + ROW / 2;
+    fireEvent.scroll(portDesc);
+    await frames();
+    const descCells = sourceCells(midDesc.container).filter(c => c.idx >= 5 && c.idx <= 8);
+    const topFull = descCells.find(c => c.idx === 6);
+    expect(topFull?.blank).toBe(false);
+    expect(topFull?.text).toContain('1.1.1');
+    expect(descCells.find(c => c.idx === 7)?.blank).toBe(true);
+    midDesc.unmount();
+
+    localStorage.removeItem('spectrum-knx.telegramTable.repeatBlank');
+    const midAsc = mount([{ key: 'source_address', direction: 'asc' }], long);
+    enable(midAsc.container);
+    const portAsc = midAsc.container.querySelector('.custom-scrollbar') as HTMLElement;
+    // Live edge is bottom when primary sort is asc: scroll into the middle.
+    portAsc.scrollTop = ROW * 5 + ROW / 2;
+    fireEvent.scroll(portAsc);
+    await frames();
+    const ascCells = sourceCells(midAsc.container);
+    const bottomFull = [...ascCells].reverse().find(c => !c.blank && c.text.includes('1.1.1'));
+    expect(bottomFull).toBeTruthy();
+    // The fully visible neighbour above that edge stays blanked.
+    const above = ascCells.find(c => c.idx === (bottomFull!.idx - 1));
+    if (above) expect(above.blank).toBe(true);
+    midAsc.unmount();
+  } finally {
+    scrollBlockSize = previous;
+    localStorage.removeItem('spectrum-knx.telegramTable.repeatBlank');
+  }
+});
+
+test('hovering a column header reveals the divider nearest the pointer', () => {
+  const props = {
+    telegrams: [makeTelegram({ source_address: '1.1.7', target_address: '4/5/6' })],
+    visibleColumns, sortConfig, onSort: vi.fn(), activeFilters: DEFAULT_FILTERS, onQuickFilter: vi.fn(), onQuickVisualize: vi.fn(),
+  };
+  const { container } = render(<TelegramTable {...props} />);
+  const grid = container.querySelector('.header-col')!.parentElement!;
+  const handles = () => [...grid.querySelectorAll<HTMLElement>('.col-resize-handle')];
+  // One grip per boundary; the last column has no trailing divider.
+  expect(handles().map(h => h.dataset.resizeCol)).toEqual(['time', 'delta', 'source', 'target', 'type', 'dpt']);
+
+  const orig = Element.prototype.getBoundingClientRect;
+  // Handle centers sit on the column boundaries: 200, 400, 600, 800, 1000, 1200.
+  Element.prototype.getBoundingClientRect = function (this: Element) {
+    if (this.classList.contains('col-resize-handle')) {
+      const i = handles().indexOf(this as HTMLElement);
+      const left = i * 200 + 196;
+      return {
+        width: 8, height: 40, top: 0, bottom: 40, left, right: left + 8, x: left, y: 0, toJSON() {},
+      } as DOMRect;
+    }
+    return orig.call(this);
+  };
+  try {
+    // 250 is inside the Δt column (200–400) but closer to Time's right edge.
+    fireEvent.mouseMove(grid, { clientX: 250 });
+    expect(handles().filter(h => h.classList.contains('near')).map(h => h.dataset.resizeCol)).toEqual(['time']);
+
+    // 1150 is closer to the DPT/Value boundary than to Type/DPT.
+    fireEvent.mouseMove(grid, { clientX: 1150 });
+    expect(handles().filter(h => h.classList.contains('near')).map(h => h.dataset.resizeCol)).toEqual(['dpt']);
+
+    fireEvent.mouseLeave(grid);
+    expect(grid.querySelector('.col-resize-handle.near')).toBeNull();
+  } finally {
+    Element.prototype.getBoundingClientRect = orig;
+  }
 });
 
 test('short list N>1 gets spacer travel so the live edge can be left', () => {
@@ -3870,7 +4281,7 @@ test('cleared list: the first live telegram while following lands on the edge ro
   }
 });
 
-test('cleared list: first rows while detached from the edge leave the viewport alone', () => {
+test('cleared list: first rows while detached settle out of the fill spacer', () => {
   scrollBlockSize = 800;
   const h = meteredHandlers();
   try {
@@ -3883,11 +4294,13 @@ test('cleared list: first rows while detached from the edge leave the viewport a
     port.scrollTop = ROW * 5;
     fireEvent.scroll(port);
 
+    // Clear → empty list clamps to scrollTop 0 (inside fill rubber).
     rerender(holdProps([], { paused: true, manual: true, pausedN: 2, handlers: h }));
     port.scrollTop = 0;
     fireEvent.scroll(port);
+    // History / first rows while still detached: leave the spacer, stay unfollowed.
     rerender(holdProps(makeList(2, 1), { paused: true, manual: true, pausedN: 0, handlers: h }));
-    expect(port.scrollTop).toBe(0);
+    expect(port.scrollTop).toBe(LIVE_EDGE_TOP);
   } finally {
     scrollBlockSize = 800;
   }
@@ -4095,6 +4508,45 @@ test('marked rows keep quick icons visible without hover', () => {
   expect(getComputedStyle(plainBtn!).opacity).toBe('0');
 });
 
+test('row action buttons do not change mouse selection', () => {
+  const a = makeTelegram({ target_address: '1/2/3', source_address: '1.1.1', raw_hex: 'aa' });
+  const b = makeTelegram({
+    target_address: '4/5/6',
+    source_address: '1.1.2',
+    raw_hex: 'bb',
+    timestamp: '2024-01-01T10:00:01.000Z',
+  });
+  const rows = [a, b];
+  const onQuickFilter = vi.fn();
+  const onQuickVisualize = vi.fn();
+  const { container } = render(withReadPhase(
+    <TelegramTable
+      telegrams={rows}
+      visibleColumns={visibleColumns}
+      sortConfig={sortConfig}
+      onSort={vi.fn()}
+      activeFilters={DEFAULT_FILTERS}
+      onQuickFilter={onQuickFilter}
+      onQuickVisualize={onQuickVisualize}
+    />,
+    rows,
+  ));
+  const logRows = [...container.querySelectorAll('.log-row')];
+  fireEvent.click(logRows[0]);
+  expect(logRows[0].classList.contains('marked')).toBe(true);
+  expect(logRows[1].classList.contains('marked')).toBe(false);
+
+  fireEvent.click(logRows[1].querySelector('.quick-visualize-btn')!);
+  expect(onQuickVisualize).toHaveBeenCalled();
+  expect(logRows[0].classList.contains('marked')).toBe(true);
+  expect(logRows[1].classList.contains('marked')).toBe(false);
+
+  fireEvent.click(logRows[1].querySelector('.quick-filter-btn')!);
+  expect(onQuickFilter).toHaveBeenCalled();
+  expect(logRows[0].classList.contains('marked')).toBe(true);
+  expect(logRows[1].classList.contains('marked')).toBe(false);
+});
+
 test('activeSendJobAddresses marks matching send icons with data-send-job-active', () => {
   const telegrams = [
     makeTelegram({ target_address: '1/2/3', dpt_main: 9, dpt_sub: 1 }),
@@ -4159,9 +4611,9 @@ test('sendPanelAddresses marks matching send icons with data-send-panel-match', 
   );
   const matched = container.querySelectorAll('.quick-send-btn[data-send-panel-match]');
   expect(matched).toHaveLength(2);
-  // Send icon sits immediately after the GA address text.
+  // Send icon sits in the action cluster immediately after the GA address text.
   for (const btn of matched) {
-    const prev = btn.previousElementSibling as HTMLElement | null;
-    expect(prev?.className).toMatch(/highlight-target|tt-addr/);
+    const addr = btn.closest('.tt-addr-actions')?.previousElementSibling as HTMLElement | null;
+    expect(addr?.className).toMatch(/highlight-target|tt-addr/);
   }
 });

@@ -54,6 +54,10 @@ test('ctrl-click on Sources or Targets clears that side only', () => {
   const onVisualizedDevicesChange = vi.fn();
   const onLastSeenGasChange = vi.fn();
   const onLastSeenDevicesChange = vi.fn();
+  const onFocusGaCompactChange = vi.fn();
+  const onFocusDeviceCompactChange = vi.fn();
+  const onFocusGaVerdichtenChange = vi.fn();
+  const onFocusDeviceVerdichtenChange = vi.fn();
   render(
     <FocusPanel
       {...base}
@@ -71,6 +75,10 @@ test('ctrl-click on Sources or Targets clears that side only', () => {
       lastSeenGas={['1/1/1']}
       onLastSeenGasChange={onLastSeenGasChange}
       onLastSeenDevicesChange={onLastSeenDevicesChange}
+      onFocusGaCompactChange={onFocusGaCompactChange}
+      onFocusDeviceCompactChange={onFocusDeviceCompactChange}
+      onFocusGaVerdichtenChange={onFocusGaVerdichtenChange}
+      onFocusDeviceVerdichtenChange={onFocusDeviceVerdichtenChange}
     />,
   );
 
@@ -80,6 +88,10 @@ test('ctrl-click on Sources or Targets clears that side only', () => {
   expect(onFocusFilterDevicesChange).toHaveBeenCalledWith([]);
   expect(onVisualizedDevicesChange).toHaveBeenCalledWith([]);
   expect(onLastSeenDevicesChange).not.toHaveBeenCalled();
+  expect(onFocusDeviceCompactChange).toHaveBeenCalledWith(false);
+  expect(onFocusDeviceVerdichtenChange).toHaveBeenCalledWith(false);
+  expect(onFocusGaCompactChange).not.toHaveBeenCalled();
+  expect(onFocusGaVerdichtenChange).not.toHaveBeenCalled();
   expect(onFocusGasChange).not.toHaveBeenCalled();
   expect(onFocusFilterGasChange).not.toHaveBeenCalled();
   expect(onVisualizedGasChange).not.toHaveBeenCalled();
@@ -91,6 +103,10 @@ test('ctrl-click on Sources or Targets clears that side only', () => {
   expect(onFocusFilterGasChange).toHaveBeenCalledWith([]);
   expect(onVisualizedGasChange).toHaveBeenCalledWith([]);
   expect(onLastSeenGasChange).toHaveBeenCalledWith([]);
+  expect(onFocusGaCompactChange).toHaveBeenCalledWith(false);
+  expect(onFocusGaVerdichtenChange).toHaveBeenCalledWith(false);
+  expect(onFocusDeviceCompactChange).toHaveBeenCalledTimes(1);
+  expect(onFocusDeviceVerdichtenChange).toHaveBeenCalledTimes(1);
   expect(onFocusDevicesChange).toHaveBeenCalledTimes(1);
 });
 
@@ -102,6 +118,10 @@ test('ctrl-click on Focus clears source and target together', () => {
   const onFocusFilterDevicesChange = vi.fn();
   const onLastSeenGasChange = vi.fn();
   const onLastSeenDevicesChange = vi.fn();
+  const onFocusGaCompactChange = vi.fn();
+  const onFocusDeviceCompactChange = vi.fn();
+  const onFocusGaVerdichtenChange = vi.fn();
+  const onFocusDeviceVerdichtenChange = vi.fn();
   resetTargetColors();
   setTargetColor('1.1.1', TARGET_COLORS[1]);
   setTargetColor('1/1/1', TARGET_COLORS[2]);
@@ -120,6 +140,10 @@ test('ctrl-click on Focus clears source and target together', () => {
         lastSeenDevices={['1.1.1']}
         onLastSeenGasChange={onLastSeenGasChange}
         onLastSeenDevicesChange={onLastSeenDevicesChange}
+        onFocusGaCompactChange={onFocusGaCompactChange}
+        onFocusDeviceCompactChange={onFocusDeviceCompactChange}
+        onFocusGaVerdichtenChange={onFocusGaVerdichtenChange}
+        onFocusDeviceVerdichtenChange={onFocusDeviceVerdichtenChange}
       />
       <ColorProbe />
     </>,
@@ -137,6 +161,10 @@ test('ctrl-click on Focus clears source and target together', () => {
   expect(onFocusFilterGasChange).toHaveBeenCalledWith([]);
   expect(onLastSeenDevicesChange).toHaveBeenCalledWith([]);
   expect(onLastSeenGasChange).not.toHaveBeenCalled();
+  expect(onFocusDeviceCompactChange).toHaveBeenCalledWith(false);
+  expect(onFocusDeviceVerdichtenChange).toHaveBeenCalledWith(false);
+  expect(onFocusGaCompactChange).toHaveBeenCalledWith(false);
+  expect(onFocusGaVerdichtenChange).toHaveBeenCalledWith(false);
   expect(JSON.parse(screen.getByTestId('colors').textContent!)).toEqual({
     '9/9/9': TARGET_COLORS[0],
   });
@@ -278,6 +306,56 @@ test('without a buffer the pane lists every project address it is given', () => 
   expect(screen.getByText('1/1/2')).toBeInTheDocument();
 });
 
+test('a loaded project lists every project address, not only buffer hits', () => {
+  const targets = [
+    { address: '1/1/1', name: 'Light' },
+    { address: '1/1/2', name: 'Blind' },
+  ];
+  const sources = [
+    { address: '1.1.1', name: 'Switch' },
+    { address: '1.1.2', name: 'Sensor' },
+  ];
+  const telegrams = [{ source_address: '1.1.1', target_address: '1/1/1' }, { source_address: '9.9.9', target_address: '9/9/9' }];
+  const { rerender } = render(
+    <FocusPanel {...base} projectLoaded targets={targets} sources={sources} telegrams={telegrams} />,
+  );
+  expect(screen.getByText('1/1/1')).toBeInTheDocument();
+  expect(screen.getByText('1/1/2')).toBeInTheDocument();
+  expect(screen.getByText('9/9/9')).toBeInTheDocument();
+
+  rerender(<FocusPanel {...base} projectLoaded focusTab="pa" targets={targets} sources={sources} telegrams={telegrams} />);
+  expect(screen.getByText('1.1.1')).toBeInTheDocument();
+  expect(screen.getByText('1.1.2')).toBeInTheDocument();
+  expect(screen.getByText('9.9.9')).toBeInTheDocument();
+});
+
+test('a loaded project still narrows to counterparts of an opposite-side toggle', () => {
+  render(
+    <FocusPanel
+      {...base}
+      projectLoaded
+      focusTab="pa"
+      targets={[
+        { address: '1/1/1', name: 'Light' },
+        { address: '1/1/2', name: 'Blind' },
+      ]}
+      sources={[
+        { address: '1.1.1', name: 'Switch' },
+        { address: '1.1.2', name: 'Sensor' },
+      ]}
+      visualizedGas={['1/1/1']}
+      telegrams={[
+        { source_address: '1.1.1', target_address: '1/1/1' },
+        { source_address: '1.1.2', target_address: '1/1/2' },
+        { source_address: '8.8.8', target_address: '1/1/1' },
+      ]}
+    />,
+  );
+  expect(screen.getByText('1.1.1')).toBeInTheDocument();
+  expect(screen.getByText('8.8.8')).toBeInTheDocument();
+  expect(screen.queryByText('1.1.2')).not.toBeInTheDocument();
+});
+
 test('a buffer lists observed GAs even when they are not in the project', () => {
   render(
     <FocusPanel
@@ -313,6 +391,117 @@ test('an active target toggle lists only counterpart sources', () => {
         { source_address: '1.1.1', target_address: '1/1/1' },
         { source_address: '1.1.2', target_address: '1/1/2' },
       ]}
+    />,
+  );
+  expect(screen.getByText('1/1/1')).toBeInTheDocument();
+  expect(screen.queryByText('1/1/2')).not.toBeInTheDocument();
+});
+
+const FILTER_BUFFER = [
+  { source_address: '1.1.1', target_address: '1/1/1' },
+  { source_address: '1.1.2', target_address: '1/1/2' },
+];
+
+test('an armed source focus filter does not narrow the lists while its switch is off', () => {
+  const { rerender } = render(
+    <FocusPanel
+      {...base}
+      focusTab="pa"
+      focusFilterDevices={['1.1.1']}
+      sourceFocusOn={false}
+      telegrams={FILTER_BUFFER}
+    />,
+  );
+  expect(screen.getByText('1.1.1')).toBeInTheDocument();
+  expect(screen.getByText('1.1.2')).toBeInTheDocument();
+
+  rerender(
+    <FocusPanel
+      {...base}
+      focusFilterDevices={['1.1.1']}
+      sourceFocusOn={false}
+      telegrams={FILTER_BUFFER}
+    />,
+  );
+  expect(screen.getByText('1/1/1')).toBeInTheDocument();
+  expect(screen.getByText('1/1/2')).toBeInTheDocument();
+});
+
+test('an active source focus filter keeps that device and only its group addresses', () => {
+  const { rerender } = render(
+    <FocusPanel
+      {...base}
+      focusTab="pa"
+      focusFilterDevices={['1.1.1']}
+      sourceFocusOn
+      telegrams={FILTER_BUFFER}
+    />,
+  );
+  expect(screen.getByText('1.1.1')).toBeInTheDocument();
+  expect(screen.queryByText('1.1.2')).not.toBeInTheDocument();
+
+  rerender(
+    <FocusPanel
+      {...base}
+      focusFilterDevices={['1.1.1']}
+      sourceFocusOn
+      telegrams={FILTER_BUFFER}
+    />,
+  );
+  expect(screen.getByText('1/1/1')).toBeInTheDocument();
+  expect(screen.queryByText('1/1/2')).not.toBeInTheDocument();
+});
+
+test('both focus filters on list only addresses that share a telegram', () => {
+  const { rerender } = render(
+    <FocusPanel
+      {...base}
+      focusTab="pa"
+      focusFilterDevices={['1.1.1']}
+      focusFilterGas={['1/1/2']}
+      sourceFocusOn
+      targetFocusOn
+      telegrams={FILTER_BUFFER}
+    />,
+  );
+  expect(screen.queryByText('1.1.1')).not.toBeInTheDocument();
+  expect(screen.queryByText('1.1.2')).not.toBeInTheDocument();
+
+  rerender(
+    <FocusPanel
+      {...base}
+      focusFilterDevices={['1.1.1']}
+      focusFilterGas={['1/1/2']}
+      sourceFocusOn
+      targetFocusOn
+      telegrams={FILTER_BUFFER}
+    />,
+  );
+  expect(screen.queryByText('1/1/1')).not.toBeInTheDocument();
+  expect(screen.queryByText('1/1/2')).not.toBeInTheDocument();
+
+  rerender(
+    <FocusPanel
+      {...base}
+      focusTab="pa"
+      focusFilterDevices={['1.1.1']}
+      focusFilterGas={['1/1/1']}
+      sourceFocusOn
+      targetFocusOn
+      telegrams={FILTER_BUFFER}
+    />,
+  );
+  expect(screen.getByText('1.1.1')).toBeInTheDocument();
+  expect(screen.queryByText('1.1.2')).not.toBeInTheDocument();
+
+  rerender(
+    <FocusPanel
+      {...base}
+      focusFilterDevices={['1.1.1']}
+      focusFilterGas={['1/1/1']}
+      sourceFocusOn
+      targetFocusOn
+      telegrams={FILTER_BUFFER}
     />,
   );
   expect(screen.getByText('1/1/1')).toBeInTheDocument();

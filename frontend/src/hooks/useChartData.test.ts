@@ -2,6 +2,7 @@ import { renderHook } from '@testing-library/react';
 import { describe, expect, test } from 'vitest';
 import { useChartData } from './useChartData';
 import type { Telegram } from './useWebSocket';
+import { MAX_CHART_COLUMNS } from '../utils/chartPlotWindow';
 
 const base: Telegram = {
   timestamp: '2026-07-16T10:00:00.000Z',
@@ -76,6 +77,8 @@ describe('useChartData — datatype override for untyped GAs (#315)', () => {
     expect(result.current.buckets[0].isEvents).toBe(true);
     const series = result.current.buckets[0]?.series[0];
     expect(series?.real).toEqual([true, true]);
+    expect(series?.keys).toHaveLength(2);
+    expect(series?.keys.every(k => typeof k === 'string')).toBe(true);
   });
 
   test('a chosen datatype decodes raw payloads and groups by its unit', () => {
@@ -99,6 +102,63 @@ describe('useChartData — datatype override for untyped GAs (#315)', () => {
     const { result } = renderHook(() => useChartData(telegrams, ['1/1/1'], { '1/1/1': '5.001' }));
     expect(result.current.buckets[0].unit).toBe('%');
     expect(result.current.buckets[0].series[0].data[0]).toBeCloseTo(100, 6);
+  });
+});
+
+describe('useChartData — DPT 2 as dual-bit binary', () => {
+  test('decoded DPT2 lands in binary bucket with packed bits and bitWidth 2', () => {
+    const telegrams = [
+      at(1, {
+        target_address: '1/1/1',
+        dpt_main: 2,
+        dpt_sub: 1,
+        value_json: { control: false, value: 'on' } as unknown as Record<string, unknown>,
+      }),
+      at(2, {
+        target_address: '1/1/1',
+        dpt_main: 2,
+        dpt_sub: 1,
+        value_json: { control: true, value: 'on' } as unknown as Record<string, unknown>,
+      }),
+    ];
+    const { result } = renderHook(() => useChartData(telegrams, ['1/1/1']));
+    expect(result.current.buckets).toHaveLength(1);
+    const bucket = result.current.buckets[0];
+    expect(bucket.unit).toBe('binary');
+    expect(bucket.isBinary).toBe(true);
+    const series = bucket.series[0];
+    expect(series.bitWidth).toBe(2);
+    expect(series.data).toEqual([1, 3]);
+  });
+});
+
+describe('useChartData — scenes bucket (DPT 17/18)', () => {
+  test('scene control telegrams land in the Scenes bucket, not Metrics/unknown', () => {
+    const telegrams = [
+      at(1, {
+        target_address: '1/1/1',
+        dpt_main: 18,
+        dpt_sub: 1,
+        value_json: { scene_number: 3, learn: false } as unknown as Record<string, unknown>,
+      }),
+      at(2, {
+        target_address: '1/1/1',
+        dpt_main: 18,
+        dpt_sub: 1,
+        value_json: { scene_number: 3, learn: true } as unknown as Record<string, unknown>,
+      }),
+    ];
+    const { result } = renderHook(() => useChartData(telegrams, ['1/1/1']));
+    expect(result.current.buckets).toHaveLength(1);
+    const bucket = result.current.buckets[0];
+    expect(bucket.unit).toBe('scenes');
+    expect(bucket.isScenes).toBe(true);
+    expect(bucket.isEvents).toBe(false);
+    expect(result.current.addressToUnit['1/1/1']).toBe('scenes');
+    const series = bucket.series[0];
+    expect(series.labels).toEqual(['3', '3']);
+    expect(series.sceneLearn).toEqual([false, true]);
+    expect(series.data).toEqual([3, 3]);
   });
 });
 
@@ -147,24 +207,38 @@ describe('useChartData — events bucket for unchartable DPTs (#341)', () => {
 });
 
 describe('useChartData — stable bucket order (#312)', () => {
-  test('orders buckets by metric regardless of which telegram is earliest', () => {
-    // '%' arrives first here, 'W' arrives first when reordered — the vertical
-    // order of the charts must not depend on telegram timing.
+  test('orders buckets by DPT regardless of which telegram is earliest', () => {
+    // DPT 14 arrives first when swapped — charts still follow DPT main order
+    // (5 → 9 → 14), not unit-name or arrival order.
     const early = [
       at(1, { target_address: '1/1/1', dpt_main: 5, dpt_sub: 1, unit: '%', value_numeric: 50 }),
-      at(2, { target_address: '2/2/2', dpt_main: 14, unit: 'W', value_numeric: 1200 }),
+      at(2, { target_address: '3/3/3', dpt_main: 9, dpt_sub: 1, unit: '°C', value_numeric: 21 }),
+      at(3, { target_address: '2/2/2', dpt_main: 14, unit: 'W', value_numeric: 1200 }),
     ];
     const swapped = [
       at(1, { target_address: '2/2/2', dpt_main: 14, unit: 'W', value_numeric: 1200 }),
-      at(2, { target_address: '1/1/1', dpt_main: 5, dpt_sub: 1, unit: '%', value_numeric: 50 }),
+      at(2, { target_address: '3/3/3', dpt_main: 9, dpt_sub: 1, unit: '°C', value_numeric: 21 }),
+      at(3, { target_address: '1/1/1', dpt_main: 5, dpt_sub: 1, unit: '%', value_numeric: 50 }),
     ];
-    const targets = ['1/1/1', '2/2/2'];
+    const targets = ['1/1/1', '2/2/2', '3/3/3'];
 
     const a = renderHook(() => useChartData(early, targets)).result.current.buckets.map(b => b.unit);
     const b = renderHook(() => useChartData(swapped, targets)).result.current.buckets.map(b => b.unit);
 
-    expect(a).toEqual(['%', 'W']);
-    expect(b).toEqual(['%', 'W']);
+    expect(a).toEqual(['%', '°C', 'W']);
+    expect(b).toEqual(['%', '°C', 'W']);
+  });
+
+  test('binary (DPT 1) precedes metrics; events stay last', () => {
+    const telegrams = [
+      at(1, { target_address: '9/9/9', dpt_main: 16, dpt_sub: 0, value_json: [72, 105], value_numeric: null, unit: null }),
+      at(2, { target_address: '2/2/2', dpt_main: 9, dpt_sub: 1, unit: '°C', value_numeric: 21 }),
+      at(3, { target_address: '1/1/1', dpt_main: 1, value_numeric: 1 }),
+    ];
+    const units = renderHook(() =>
+      useChartData(telegrams, ['1/1/1', '2/2/2', '9/9/9']),
+    ).result.current.buckets.map(b => b.unit);
+    expect(units).toEqual(['binary', '°C', 'events']);
   });
 });
 
@@ -267,15 +341,15 @@ describe('useChartData — rows per group address', () => {
     expect(result.current.buckets[0].series.map(s => s.name)).toEqual(['Living room', '1/1/2']);
   });
 
-  test('event lanes follow the order in which their GAs first appear', () => {
+  test('event lanes are sorted by group address', () => {
     const text = (s: number, ga: string) => (
       at(s, { target_address: ga, dpt_main: 16, dpt_sub: 1, value_json: 'A' as unknown as Record<string, unknown>, value_formatted: 'A' })
     );
     const telegrams = [text(4, '1/1/1'), text(3, '1/1/3'), text(2, '1/1/2'), text(1, '1/1/3')];
     const { result } = renderHook(() => useChartData(telegrams, ['1/1/1', '1/1/2', '1/1/3']));
     const events = result.current.buckets.find(b => b.isEvents)!;
-    expect(events.series.map(s => s.address)).toEqual(['1/1/3', '1/1/2', '1/1/1']);
-    expect(events.series[0].data).toEqual([1, null, 1, null]);
+    expect(events.series.map(s => s.address)).toEqual(['1/1/1', '1/1/2', '1/1/3']);
+    expect(events.series[2].data).toEqual([1, null, 1, null]);
   });
 
   test('telegrams of GAs that are not selected are left out', () => {
@@ -338,5 +412,114 @@ describe('useChartData — rows per group address', () => {
     expect(bucket.series.map(s => [s.address, s.data])).toEqual([['1/1/1', [20, 21]]]);
     expect(result.current.minTime).toBe(bucket.timestamps[0]);
     expect(result.current.maxTime).toBe(bucket.timestamps[1]);
+  });
+});
+
+describe('useChartData — column cap for large buffers', () => {
+  test('thins shared timestamps when maxColumns is small', () => {
+    const telegrams = Array.from({ length: 200 }, (_, i) =>
+      at(i % 60, {
+        timestamp: new Date(1_700_000_000_000 + i * 1000).toISOString(),
+        target_address: '1/1/1',
+        dpt_main: 9,
+        dpt_sub: 1,
+        unit: '°C',
+        value_numeric: i,
+      }),
+    );
+    const { result } = renderHook(() =>
+      useChartData(telegrams, ['1/1/1'], {}, { maxColumns: 21 }),
+    );
+    const ts = result.current.buckets[0]?.timestamps ?? [];
+    expect(ts.length).toBeLessThanOrEqual(21);
+    expect(ts.length).toBeGreaterThan(2);
+    expect(ts[0]).toBe(1_700_000_000_000);
+    expect(ts[ts.length - 1]).toBe(1_700_000_000_000 + 199_000);
+  });
+
+  test('default cap is MAX_CHART_COLUMNS', () => {
+    expect(MAX_CHART_COLUMNS).toBeGreaterThan(1000);
+  });
+
+  test('a value between grid columns is kept, and a spike stays beside the window end', () => {
+    const start = 1_700_000_000_000;
+    const telegrams: Telegram[] = Array.from({ length: 100 }, (_, i) => ({
+      ...base,
+      timestamp: new Date(start + i * 1000).toISOString(),
+      target_address: '1/1/1',
+      dpt_main: 9,
+      dpt_sub: 1,
+      unit: '°C',
+      value_numeric: i === 40 ? 80 : 1,
+    }));
+    telegrams.push({
+      ...base,
+      timestamp: new Date(start + 50 * 1000 + 400).toISOString(),
+      target_address: '1/1/2',
+      dpt_main: 9,
+      dpt_sub: 1,
+      unit: '°C',
+      value_numeric: 42,
+    });
+    const { result } = renderHook(() =>
+      useChartData(telegrams, ['1/1/1', '1/1/2'], {}, { maxColumns: 21 }),
+    );
+    const bucket = result.current.buckets[0];
+    expect(bucket.timestamps.length).toBeLessThanOrEqual(21);
+    expect(bucket.timestamps[0]).toBe(start);
+    expect(bucket.timestamps[bucket.timestamps.length - 1]).toBe(start + 99 * 1000);
+    const steady = bucket.series.find(s => s.address === '1/1/1')!;
+    const spikeAt = steady.data.indexOf(80);
+    expect(spikeAt).toBeGreaterThanOrEqual(0);
+    expect(steady.real[spikeAt]).toBe(true);
+    expect(steady.data[steady.data.length - 1]).toBe(1);
+    const between = bucket.series.find(s => s.address === '1/1/2')!;
+    expect(between.data.some(v => v === 42)).toBe(true);
+  });
+
+  test('one binary pulse in a window stays; a shorter following pulse drops first', () => {
+    const start = 1_700_000_000_000;
+    const atMs = (ms: number, value: number, addr: string): Telegram => ({
+      ...base,
+      timestamp: new Date(start + ms).toISOString(),
+      target_address: addr,
+      dpt_main: 1,
+      value_numeric: value,
+    });
+    // Two edges in one window: start, one extreme, end. Not both rises.
+    const oneWindow = [
+      atMs(0, 0, '1/1/1'),
+      atMs(10_000, 1, '1/1/1'),
+      atMs(11_000, 0, '1/1/1'),
+      atMs(12_000, 1, '1/1/1'),
+      atMs(13_000, 0, '1/1/1'),
+      atMs(100_000, 0, '1/1/1'),
+    ];
+    const pulsed = renderHook(() =>
+      useChartData(oneWindow, ['1/1/1'], {}, { maxColumns: 3 }),
+    ).result.current.buckets[0];
+    expect(pulsed.timestamps).toEqual([start, start + 10_000, start + 100_000]);
+    expect(pulsed.series[0].data).toEqual([0, 1, 0]);
+    expect(pulsed.timestamps.length).toBeLessThanOrEqual(3);
+
+    // Same deviation: the longer hold keeps the only spare column.
+    const competed = [
+      atMs(0, 0, '1/1/1'),
+      atMs(0, 0, '1/1/2'),
+      atMs(10_000, 1, '1/1/1'),
+      atMs(11_000, 1, '1/1/2'),
+      atMs(12_000, 0, '1/1/2'),
+      atMs(90_000, 0, '1/1/1'),
+    ];
+    const bucket = renderHook(() =>
+      useChartData(competed, ['1/1/1', '1/1/2'], {}, { maxColumns: 3 }),
+    ).result.current.buckets[0];
+    expect(bucket.timestamps.length).toBeLessThanOrEqual(3);
+    expect(bucket.timestamps).toContain(start + 10_000);
+    expect(bucket.timestamps).not.toContain(start + 11_000);
+    const longer = bucket.series.find(s => s.address === '1/1/1')!;
+    const shorter = bucket.series.find(s => s.address === '1/1/2')!;
+    expect(longer.data).toContain(1);
+    expect(shorter.data.every(v => v !== 1)).toBe(true);
   });
 });

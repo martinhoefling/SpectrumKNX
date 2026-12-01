@@ -104,10 +104,25 @@ vi.mock('./hooks/useTelegramCache', () => {
   };
 });
 
-// Mock fetch calls
-vi.stubGlobal('fetch', vi.fn().mockImplementation(() =>
+// Mock fetch calls. Settings renders Storage, which treats any JSON body as
+// database info — an empty object crashes on telegram_count.toLocaleString.
+vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string) =>
   Promise.resolve({
-    json: () => Promise.resolve({}),
+    json: () => Promise.resolve(
+      String(url).includes('/api/database/info')
+        ? {
+          backend: 'sqlite',
+          telegram_count: 0,
+          oldest_timestamp: null,
+          newest_timestamp: null,
+          size_bytes: 0,
+          retention_days: null,
+          supports_size_stats: false,
+          supports_optimize: false,
+          read_only: false,
+        }
+        : {},
+    ),
   })
 ));
 
@@ -117,21 +132,47 @@ test('renders app title', async () => {
   expect(titleElement).toBeInTheDocument();
 });
 
-test('shows the five main-panel tabs with Telegram List active by default (#374)', async () => {
+test('opening Settings keeps panel=database so a reload restores it', async () => {
+  window.history.replaceState(null, '', '/');
+  onTestFinished(() => window.history.replaceState(null, '', '/'));
   render(<App />);
-  const headerTabs = await screen.findAllByRole('tab', { name: /Statistics|Building Structure/ });
-  expect(headerTabs.map(t => t.getAttribute('title'))).toEqual([
-    'Building Structure',
+  fireEvent.click(await screen.findByRole('tab', { name: 'Settings' }));
+  expect(screen.getByRole('tab', { name: 'Settings' })).toHaveAttribute('aria-selected', 'true');
+  await waitFor(() => {
+    expect(new URLSearchParams(window.location.search).get('panel')).toBe('database');
+  });
+});
+
+test('a legacy import bookmark is rewritten to panel=database without leaving Settings', async () => {
+  window.history.replaceState(null, '', '/?view=monitor&tab=import');
+  onTestFinished(() => window.history.replaceState(null, '', '/'));
+  render(<App />);
+  expect(await screen.findByRole('tab', { name: 'Settings' })).toHaveAttribute('aria-selected', 'true');
+  await waitFor(() => {
+    const params = new URLSearchParams(window.location.search);
+    expect(params.get('panel')).toBe('database');
+    expect(params.get('tab')).toBeNull();
+  });
+});
+
+test('shows workspace tabs with the monitor list active by default (#374)', async () => {
+  render(<App />);
+  const workspace = await screen.findByRole('tablist', { name: 'Workspace' });
+  expect([...workspace.querySelectorAll('[role="tab"]')].map(t => t.getAttribute('title'))).toEqual([
+    'Settings',
+    'Building',
     'Statistics',
+    'History Search',
+    'Monitor',
   ]);
-  // List / Visualization / Last Seen are ears on the telegram-list header.
+  expect(screen.getByRole('tab', { name: 'Monitor' })).toHaveAttribute('aria-selected', 'true');
+  // List / Visualization / Last Seen stay as ears inside the monitor.
   const listTabs = document.querySelector('[data-tt-header] [data-tt-panel-tabs]')!;
   expect([...listTabs.querySelectorAll('[role="tab"]')].map(t => t.getAttribute('title'))).toEqual([
     'Telegram List',
     'Visualization',
     'Last Seen Values',
   ]);
-  // 'list' is the default; every panel's close returns here.
   const list = screen.getByRole('tab', { name: 'Telegram List' });
   expect(list).toHaveAttribute('aria-selected', 'true');
 });
@@ -278,7 +319,7 @@ test('clearing the buffer locks Paused automatically while empty', async () => {
   render(<App />);
   expect(await screen.findByRole('button', { name: 'Playing' })).toBeInTheDocument();
   await act(async () => {
-    fireEvent.click(screen.getByTitle('Clear (also wipes the local telegram cache)'));
+    fireEvent.click(screen.getByTitle('Alt clears the list and the local telegram cache'), { altKey: true });
   });
   const pauseBtn = await screen.findByRole('button', { name: 'Paused automatically' });
   expect(pauseBtn).toBeDisabled();
@@ -366,4 +407,51 @@ test('focus pane opens and closes from the always-visible header chevron', async
     expect(screen.queryByRole('button', { name: 'Targets' })).not.toBeInTheDocument();
   });
   expect(screen.getByRole('button', { name: 'Toggle focus panel' })).toBeInTheDocument();
+});
+
+test('send dock opens above the monitor header and is not another panel tab', async () => {
+  const fetchMock = vi.mocked(fetch);
+  const original = fetchMock.getMockImplementation();
+  fetchMock.mockImplementation(((url: string) =>
+    Promise.resolve({
+      json: () => Promise.resolve(
+        String(url).includes('/api/server/config')
+          ? { mode: 'server', status: { connected: true, write_enabled: true } }
+          : String(url).includes('/api/database/info')
+            ? {
+              backend: 'sqlite',
+              telegram_count: 0,
+              oldest_timestamp: null,
+              newest_timestamp: null,
+              size_bytes: 0,
+              retention_days: null,
+              supports_size_stats: false,
+              supports_optimize: false,
+              read_only: false,
+            }
+            : {},
+      ),
+    })) as unknown as typeof fetch);
+  onTestFinished(() => {
+    if (original) fetchMock.mockImplementation(original);
+  });
+
+  render(<App />);
+  const dockBtn = await screen.findByRole('button', { name: 'Send / read telegrams' });
+  expect(dockBtn.className).toContain('tt-send-dock');
+  expect(dockBtn).toHaveAttribute('aria-expanded', 'false');
+  const listTab = screen.getByRole('tab', { name: 'Telegram List' });
+  expect(dockBtn.compareDocumentPosition(listTab) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByRole('tab', { name: 'Send / read telegrams' })).toBeInTheDocument();
+  const dock = document.querySelector('[data-send-dock]');
+  const header = document.querySelector('[data-tt-header]');
+  expect(dock).toHaveAttribute('aria-hidden', 'true');
+  expect(dock!.compareDocumentPosition(header!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(dock!.contains(screen.getByText('Write to bus', { hidden: true }))).toBe(true);
+
+  fireEvent.click(dockBtn);
+  expect(dockBtn).toHaveAttribute('aria-expanded', 'true');
+  expect(dock).toHaveAttribute('aria-hidden', 'false');
+  expect(await screen.findByText('Write to bus')).toBeInTheDocument();
+  expect(dock!.contains(screen.getByText('Write to bus'))).toBe(true);
 });

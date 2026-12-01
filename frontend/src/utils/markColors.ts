@@ -32,8 +32,20 @@ export const CONTEXT_MARK_COLOR_HEX = '#a16207';
 /** CSS value for the context mark colour (swatch + rail tint). */
 export const CONTEXT_MARK_COLOR_CSS = CONTEXT_MARK_COLOR_HEX;
 
+/**
+ * Sentinel for the single last jumped-to telegram. Outside the palette, so a
+ * swatch click never assigns it — only a jump does. The next plain click
+ * replaces it with a normal palette colour.
+ */
+export const GOTO_MARK_COLOR = 'goto' as const;
+
+/** Fixed jump colour — not in MARK_COLOR_PALETTE (and not the context tint). */
+export const GOTO_MARK_COLOR_HEX = '#0ea5e9';
+
+export const GOTO_MARK_COLOR_CSS = GOTO_MARK_COLOR_HEX;
+
 export type MarkColorIndex = number;
-export type MarkColorValue = MarkColorIndex | typeof CONTEXT_MARK_COLOR;
+export type MarkColorValue = MarkColorIndex | typeof CONTEXT_MARK_COLOR | typeof GOTO_MARK_COLOR;
 
 /** Per-telegram colour (anchorKey → palette index or context). */
 export type MarkColorIndexMap = Record<string, MarkColorValue>;
@@ -61,6 +73,10 @@ export function isContextMarkColor(value: unknown): value is typeof CONTEXT_MARK
   return value === CONTEXT_MARK_COLOR;
 }
 
+export function isGotoMarkColor(value: unknown): value is typeof GOTO_MARK_COLOR {
+  return value === GOTO_MARK_COLOR;
+}
+
 /** Last colour index set by any palette swatch in the app (or null). */
 export function getLastPaletteColorIndex(): MarkColorIndex | null {
   return lastPaletteColorIndex;
@@ -83,6 +99,7 @@ export function resetLastPaletteColorIndex(): void {
 /** Resolve a stored value to a CSS colour, or undefined if unset/invalid. */
 export function markColorFromIndex(index: MarkColorValue | null | undefined): string | undefined {
   if (isContextMarkColor(index)) return CONTEXT_MARK_COLOR_CSS;
+  if (isGotoMarkColor(index)) return GOTO_MARK_COLOR_CSS;
   if (!isValidMarkColorIndex(index)) return undefined;
   return MARK_COLOR_PALETTE[index];
 }
@@ -107,9 +124,51 @@ export function setMarkColorIndex(
     delete next[key];
     return next;
   }
-  if (!isValidMarkColorIndex(index) && !isContextMarkColor(index)) return map;
+  if (!isValidMarkColorIndex(index) && !isContextMarkColor(index) && !isGotoMarkColor(index)) return map;
   if (map[key] === index) return map;
   return { ...map, [key]: index };
+}
+
+/**
+ * Rail-mark `key` and paint it with the jump colour, unless it is already
+ * marked. An existing mark keeps its colour. A previous jump row loses its
+ * rail mark when that colour was the jump colour. `null` means nothing changed.
+ */
+export function applyGotoMark(
+  keys: readonly string[],
+  colors: MarkColorIndexMap,
+  key: string,
+): { keys: string[]; colors: MarkColorIndexMap } | null {
+  const already = keys.includes(key);
+  const kept = keys.filter(k => k === key || !isGotoMarkColor(colors[k]));
+  if (already) {
+    let nextColors: MarkColorIndexMap | null = null;
+    for (const [k, value] of Object.entries(colors)) {
+      if (k === key || !isGotoMarkColor(value)) continue;
+      nextColors ??= { ...colors };
+      delete nextColors[k];
+    }
+    const colorsOut = nextColors ?? colors;
+    if (kept.length === keys.length && colorsOut === colors) return null;
+    return { keys: kept, colors: colorsOut };
+  }
+  return { keys: [...kept, key], colors: assignExclusiveGotoColor(colors, key) };
+}
+
+/**
+ * Paint `key` with the jump colour and drop that sentinel from every other
+ * row. Palette / context colours on other rows stay.
+ */
+export function assignExclusiveGotoColor(map: MarkColorIndexMap, key: string): MarkColorIndexMap {
+  let next: MarkColorIndexMap | null = null;
+  for (const [k, value] of Object.entries(map)) {
+    if (k === key || !isGotoMarkColor(value)) continue;
+    next ??= { ...map };
+    delete next[k];
+  }
+  const base = next ?? map;
+  if (base[key] === GOTO_MARK_COLOR) return base;
+  return { ...base, [key]: GOTO_MARK_COLOR };
 }
 
 /**
@@ -117,8 +176,9 @@ export function setMarkColorIndex(
  * an existing palette colour → the next palette entry (wrapping).
  * Clearing a colour is Ctrl/Cmd only — a plain click never goes to none.
  *
- * A context colour counts as "unset" for cycling (next click takes the last
- * palette colour). `preferredWhenUnset` is the last colour the user set.
+ * A context or jump colour counts as "unset" for cycling (next click takes the
+ * last palette colour). `preferredWhenUnset` is the last colour the user set.
+ * The jump colour is never produced here — only assignExclusiveGotoColor sets it.
  */
 export function nextMarkColorIndex(
   map: MarkColorIndexMap,
@@ -151,9 +211,4 @@ export function cycleMarkColorIndex(
   preferredWhenUnset?: MarkColorIndex | null,
 ): MarkColorIndexMap {
   return setMarkColorIndex(map, key, nextMarkColorIndex(map, key, inUse, preferredWhenUnset));
-}
-
-/** Drop every colour index. */
-export function clearAllMarkColorIndices(map: MarkColorIndexMap): MarkColorIndexMap {
-  return Object.keys(map).length === 0 ? map : {};
 }

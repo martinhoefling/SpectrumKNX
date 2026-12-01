@@ -1,7 +1,7 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import type { Telegram } from './useWebSocket';
 import { apiUrl } from '../utils/basePath';
-import { toEntry, telegramTs, type TelegramEntry } from '../utils/telegramId';
+import { toEntry, telegramId, telegramTs, type TelegramEntry } from '../utils/telegramId';
 import { tagListEdge } from '../utils/listEdge';
 import {
   applyGaReadResponse,
@@ -127,6 +127,8 @@ export interface TelegramCache {
    * `direction` selects paging order (default backward = newest-first).
    */
   loadRange: (startMs: number, endMs: number, direction?: FillDirection) => Promise<void>;
+  /** Stop an in-flight history load. The current request is aborted and no further pages merge. */
+  cancelLoad: () => void;
   /**
    * True while a history load is still filling the in-memory buffer (#222).
    * Clears once paging switches to silent IDB/coverage fill on a full buffer.
@@ -152,6 +154,7 @@ async function fetchRange(
   endMs: number,
   limit: number,
   direction: FillDirection = 'backward',
+  signal?: AbortSignal,
 ): Promise<FetchResult> {
   const params = new URLSearchParams({
     limit: String(limit),
@@ -159,7 +162,7 @@ async function fetchRange(
     end_time: new Date(endMs).toISOString(),
     order: direction === 'forward' ? 'asc' : 'desc',
   });
-  const res = await fetch(apiUrl(`/api/telegrams?${params}`));
+  const res = await fetch(apiUrl(`/api/telegrams?${params}`), { signal });
   if (!res.ok) throw new Error(`Server error: ${res.status}`);
   const data = await res.json();
   return {
@@ -202,8 +205,10 @@ export function useTelegramCache(maxSize: number, restoreFromCache = true): Tele
   /** When the flush tick last vouched for the live interval, while connected. */
   const lastLiveTickRef = useRef<number | null>(null);
   const pausedRef = useRef(false);
-  /** Bumped by clear() to invalidate any background load still in flight (#339). */
+  /** Bumped by clear() and cancelLoad() to invalidate any background load still in flight (#339). */
   const loadGenerationRef = useRef(0);
+  /** Aborted by cancelLoad(); replaced so a later load is not born cancelled. */
+  const loadAbortRef = useRef(new AbortController());
   /** Number of in-flight IDB store() calls — coverage saves are deferred while > 0 (#317). */
   const pendingStoreCountRef = useRef(0);
 
@@ -258,15 +263,30 @@ export function useTelegramCache(maxSize: number, restoreFromCache = true): Tele
   }, []);
 
   /**
-   * Full newest-first copy of the buffer, minus its newest `hidden` entries.
-   * History loads, resizes, and a pause that merged other rows use this.
-   * Live appends and pause portions do not.
+   * Full newest-first copy of the buffer. When `hidden > 0`, rows still in the
+   * pause backlog stay out of the published list (by id) — not merely the
+   * newest N buffer entries. A Load History / gap row can sort above a
+   * post-clear live arrival; slicing by count would mix the newer-pill
+   * telegrams into the list while hiding the fetched row instead.
+   * Live appends and pause portions do not use this path.
    */
   const publishFromBuffer = useCallback((hidden: number) => {
     const snap = bufferRef.current!.snapshot;
-    const visible = Math.max(0, snap.length - Math.max(0, hidden));
     pendingDropRef.current = 0;
-    const next = snap.slice(0, visible).map(e => e.telegram).reverse();
+    let kept: readonly TelegramEntry[];
+    if (hidden > 0) {
+      const backlog = pausedBacklogRef.current;
+      if (backlog.length > 0) {
+        const hide = new Set(backlog.map(telegramId));
+        kept = snap.filter(e => !hide.has(e.id));
+      } else {
+        const visible = Math.max(0, snap.length - hidden);
+        kept = snap.slice(0, visible);
+      }
+    } else {
+      kept = snap;
+    }
+    const next = kept.map(e => e.telegram).reverse();
     gaReadIndexRef.current = rebuildGaReadResponseIndex(next);
     bumpGaReadIndex();
     commitTelegrams(next);
@@ -301,10 +321,16 @@ export function useTelegramCache(maxSize: number, restoreFromCache = true): Tele
     if (changed) bumpGaReadIndex();
   }, [commitTelegrams, bumpGaReadIndex]);
 
-  /** Publishes the buffer as a newest-first snapshot unless frozen by pause. */
+  /**
+   * Publishes the buffer as a newest-first snapshot. While paused, live
+   * arrivals stay in the pause backlog, but structural merges (history load,
+   * gap fill, resize) still refresh the frozen snapshot so the list and
+   * visualization are not stuck empty after Clear + Load History.
+   */
   const publish = useCallback(() => {
     if (pausedRef.current) {
       structuralWhilePausedRef.current = true;
+      publishFromBuffer(pausedCountRef.current);
       return;
     }
     publishFromBuffer(0);
@@ -391,7 +417,9 @@ export function useTelegramCache(maxSize: number, restoreFromCache = true): Tele
         const limit = Math.min(HISTORY_CHUNK_SIZE, budget - fetched);
         const windowStart = forward ? cursor : gapStart;
         const windowEnd = forward ? gapEnd : cursor;
-        const { entries, limitReached } = await fetchRange(windowStart, windowEnd, limit, direction);
+        const { entries, limitReached } = await fetchRange(
+          windowStart, windowEnd, limit, direction, loadAbortRef.current.signal,
+        );
         // A buffer clear during the fetch invalidates this load: drop the chunk
         // and stop paging, so a late arrival can't repopulate the cleared buffer
         // and leave a gap between it and newer telegrams (#339).
@@ -507,6 +535,7 @@ export function useTelegramCache(maxSize: number, restoreFromCache = true): Tele
         await work({ releaseSpinner });
         setLoadError(null);
       } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
         setLoadError(err instanceof Error ? err.message : 'History load failed');
       } finally {
         releaseSpinner();
@@ -815,6 +844,12 @@ export function useTelegramCache(maxSize: number, restoreFromCache = true): Tele
     else publishPrepend(head, drop);
   }, [publishFromBuffer, publishPrepend, updatePausedCount]);
 
+  const cancelLoad = useCallback(() => {
+    loadGenerationRef.current++;
+    loadAbortRef.current.abort();
+    loadAbortRef.current = new AbortController();
+  }, []);
+
   const clear = useCallback(async () => {
     // Invalidate any in-flight background load so a late-arriving history chunk
     // can't repopulate the buffer we're about to wipe (#339).
@@ -871,6 +906,7 @@ export function useTelegramCache(maxSize: number, restoreFromCache = true): Tele
     revealPaused,
     flushPauseBacklog,
     loadRange,
+    cancelLoad,
     isLoading: activeLoads > 0,
     loadError,
     clear,

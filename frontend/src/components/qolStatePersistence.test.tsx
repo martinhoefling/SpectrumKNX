@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import { expect, test, vi, beforeAll } from 'vitest';
 import { useState } from 'react';
 import { TelegramTable } from './TelegramTable';
@@ -8,6 +8,8 @@ import { BuildingOverlay } from './BuildingOverlay';
 import { LastSeenOverlay } from './LastSeenOverlay';
 import { makeTelegram } from '../test/telegramFactory';
 import { DEFAULT_FILTERS } from '../types/filters';
+import { installVirtualLayout } from '../test/virtualLayout';
+import { anchorKey } from '../utils/anchorKey';
 
 // ── Mock heavy/chart components to avoid uPlot/canvas errors in JSDOM ──
 vi.mock('./TimelineChart', () => ({
@@ -32,23 +34,7 @@ vi.mock('./TimeBrush', () => ({
 }));
 
 beforeAll(() => {
-  globalThis.ResizeObserver = class {
-    private cb: ResizeObserverCallback;
-    constructor(cb: ResizeObserverCallback) {
-      this.cb = cb;
-    }
-    observe(el: Element) {
-      const size = { inlineSize: 1000, blockSize: 800 };
-      this.cb(
-        [{ target: el, contentRect: el.getBoundingClientRect(), borderBoxSize: [size], contentBoxSize: [size] } as unknown as ResizeObserverEntry],
-        this as unknown as ResizeObserver
-      );
-    }
-    unobserve() {}
-    disconnect() {}
-  } as unknown as typeof ResizeObserver;
-  Element.prototype.getBoundingClientRect = () =>
-    ({ width: 1000, height: 800, top: 0, bottom: 800, left: 0, right: 1000, x: 0, y: 0, toJSON: () => {} }) as DOMRect;
+  installVirtualLayout();
 
   vi.stubGlobal('fetch', vi.fn().mockImplementation(() =>
     Promise.resolve({
@@ -118,6 +104,175 @@ test('TelegramTable quick-filter and follow/anchor survive unmount/remount', () 
   expect(screen.getByLabelText('Quick filter Target pattern')).toHaveValue('1/1/1');
 });
 
+test('TelegramTable viewport offset survives unmount/remount', () => {
+  const telegrams = Array.from({ length: 8 }, (_, i) =>
+    makeTelegram({
+      timestamp: new Date(Date.UTC(2024, 0, 1, 10, 0, 8 - i)).toISOString(),
+      raw_hex: `0x${8 - i}`,
+    }),
+  );
+
+  function TestWrapper() {
+    const [show, setShow] = useState(true);
+    const [follow, setFollow] = useState(false);
+    const [anchor, setAnchor] = useState<string | null>(anchorKey(telegrams[3]!));
+    const [offset, setOffset] = useState(28);
+
+    return (
+      <div>
+        <button onClick={() => setShow(s => !s)}>Toggle Table</button>
+        <span data-testid="saved-offset">{offset}</span>
+        <span data-testid="saved-anchor">{anchor}</span>
+        {show && (
+          <TelegramTable
+            telegrams={telegrams}
+            visibleColumns={visibleColumns}
+            sortConfig={[{ key: 'timestamp', direction: 'desc' }]}
+            onSort={vi.fn()}
+            activeFilters={DEFAULT_FILTERS}
+            onQuickFilter={vi.fn()}
+            onQuickVisualize={vi.fn()}
+            listFollow={follow}
+            onListFollowChange={setFollow}
+            listAnchorKey={anchor}
+            listAnchorOffset={offset}
+            onListAnchorKeyChange={(key, nextOffset) => {
+              setAnchor(key);
+              if (nextOffset !== undefined) setOffset(nextOffset);
+            }}
+          />
+        )}
+      </div>
+    );
+  }
+
+  render(<TestWrapper />);
+  expect(screen.getByTestId('saved-offset')).toHaveTextContent('28');
+
+  fireEvent.click(screen.getByText('Toggle Table'));
+  // Unmount flushes the live anchor; flat jsdom rects report offset 0.
+  expect(screen.getByTestId('saved-anchor')).toHaveTextContent(anchorKey(telegrams[3]!));
+
+  fireEvent.click(screen.getByText('Toggle Table'));
+  // Remount keeps the lifted key so the same row is re-pinned.
+  expect(screen.getByTestId('saved-anchor')).toHaveTextContent(anchorKey(telegrams[3]!));
+});
+
+test('TelegramTable remount falls back to last selection when anchor row is gone', async () => {
+  const all = Array.from({ length: 6 }, (_, i) =>
+    makeTelegram({
+      timestamp: new Date(Date.UTC(2024, 0, 1, 10, 0, 6 - i)).toISOString(),
+      target_address: `1/1/${6 - i}`,
+      raw_hex: `0x${6 - i}`,
+    }),
+  );
+  const gone = all[2]!;
+  const selected = all[4]!;
+  const remaining = all.filter(t => t !== gone);
+
+  function TestWrapper() {
+    const [show, setShow] = useState(true);
+    const [rows, setRows] = useState(all);
+    const [follow, setFollow] = useState(false);
+    const [anchor, setAnchor] = useState<string | null>(anchorKey(gone));
+    const [offset, setOffset] = useState(12);
+    const [lastSelected] = useState(anchorKey(selected));
+    const [mouseKeys] = useState([anchorKey(selected)]);
+
+    return (
+      <div>
+        <button onClick={() => setShow(s => !s)}>Toggle Table</button>
+        <button onClick={() => setRows(remaining)}>Drop anchor row</button>
+        <span data-testid="saved-anchor">{anchor ?? ''}</span>
+        {show && (
+          <TelegramTable
+            telegrams={rows}
+            visibleColumns={visibleColumns}
+            sortConfig={[{ key: 'timestamp', direction: 'desc' }]}
+            onSort={vi.fn()}
+            activeFilters={DEFAULT_FILTERS}
+            onQuickFilter={vi.fn()}
+            onQuickVisualize={vi.fn()}
+            listFollow={follow}
+            onListFollowChange={setFollow}
+            listAnchorKey={anchor}
+            listAnchorOffset={offset}
+            onListAnchorKeyChange={(key, nextOffset) => {
+              setAnchor(key);
+              if (nextOffset !== undefined) setOffset(nextOffset);
+            }}
+            lastSelectedKey={lastSelected}
+            mouseSelectedKeys={mouseKeys}
+          />
+        )}
+      </div>
+    );
+  }
+
+  render(<TestWrapper />);
+  fireEvent.click(screen.getByText('Toggle Table'));
+  fireEvent.click(screen.getByText('Drop anchor row'));
+  fireEvent.click(screen.getByText('Toggle Table'));
+  await act(async () => {
+    for (let i = 0; i < 3; i++) await new Promise<void>(r => requestAnimationFrame(() => r()));
+  });
+
+  // Anchor key was filtered out while away; remount pins last selection instead.
+  expect(screen.getByTestId('saved-anchor')).toHaveTextContent(anchorKey(selected));
+});
+
+test('TelegramTable column-header Focus-filter power survives unmount/remount (incl. armed)', () => {
+  const telegrams = [
+    makeTelegram({ source_address: '1.1.1', target_address: '1/1/1', raw_hex: '0x01' }),
+    makeTelegram({ source_address: '1.1.2', target_address: '1/1/2', raw_hex: '0x02' }),
+  ];
+
+  function TestWrapper() {
+    const [show, setShow] = useState(true);
+    const [focusDevices] = useState(['1.1.1']);
+    const [sourceOn, setSourceOn] = useState(true);
+
+    return (
+      <div>
+        <button onClick={() => setShow(s => !s)}>Toggle Table</button>
+        {show && (
+          <TelegramTable
+            telegrams={telegrams}
+            visibleColumns={visibleColumns}
+            sortConfig={[{ key: 'timestamp', direction: 'desc' }]}
+            onSort={vi.fn()}
+            activeFilters={DEFAULT_FILTERS}
+            onQuickFilter={vi.fn()}
+            onQuickVisualize={vi.fn()}
+            focusSourceAddresses={focusDevices}
+            sourceFocusOn={sourceOn}
+            onSourceFocusOnChange={setSourceOn}
+          />
+        )}
+      </div>
+    );
+  }
+
+  const { container } = render(<TestWrapper />);
+  const rows = () => container.querySelectorAll('.log-row').length;
+
+  expect(rows()).toBe(1);
+  const power = () => screen.getByLabelText('Filter list by focused sources');
+  expect(power()).toHaveAttribute('data-power', 'on');
+
+  // Arm off — list shows everything; power must stay armed across remount.
+  fireEvent.click(power());
+  expect(rows()).toBe(2);
+  expect(power()).toHaveAttribute('data-power', 'armed');
+
+  fireEvent.click(screen.getByText('Toggle Table'));
+  expect(screen.queryByLabelText('Filter list by focused sources')).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByText('Toggle Table'));
+  expect(power()).toHaveAttribute('data-power', 'armed');
+  expect(rows()).toBe(2);
+});
+
 // ── Visualizer zoom persistence ──
 test('Visualizer zoom survives remount and auto-follow state behaves correctly', () => {
   const telegrams = [
@@ -181,14 +336,12 @@ test('Statistics and Building search queries survive remount', () => {
         {showStats && (
           <StatisticsOverlay
             filterOptions={filterOptions}
-            onClose={vi.fn()}
             searchQuery={statsQuery}
             onSearchQueryChange={setStatsQuery}
           />
         )}
         {showBuilding && (
           <BuildingOverlay
-            onClose={vi.fn()}
             onFilterDevice={vi.fn()}
             onFilterGAs={vi.fn()}
             onLastSeen={vi.fn()}

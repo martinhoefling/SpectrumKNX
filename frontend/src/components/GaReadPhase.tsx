@@ -3,12 +3,10 @@ import { createContext, useContext, useMemo, type ReactNode } from 'react';
 import {
   applyGaReadResponse,
   cloneGaReadResponseIndex,
-  combineGaReadPhase,
   createGaReadResponseIndex,
   gaPhaseFor,
   readHasLaterResponse,
   readOutcomeForTelegram,
-  readOutcomeFromGaEntry,
   rebuildGaReadResponseIndex,
   type GaReadPhase,
   type GaReadResponseIndex,
@@ -68,19 +66,6 @@ export function useGaReadResponseIndex(): GaReadResponseIndex {
   return useContext(GaReadPhaseContext).index;
 }
 
-// eslint-disable-next-line react-refresh/only-export-components -- phase hook beside its provider
-export function useGaReadPhaseMap(): Map<string, GaReadPhase> {
-  const index = useGaReadResponseIndex();
-  return useMemo(() => {
-    const map = new Map<string, GaReadPhase>();
-    for (const addr of index.keys()) {
-      const phase = gaPhaseFor(index, addr);
-      if (phase !== 'none') map.set(addr, phase);
-    }
-    return map;
-  }, [index]);
-}
-
 /** Green READ when a Response in the index is strictly newer than the Read. */
 // eslint-disable-next-line react-refresh/only-export-components -- phase hook beside its provider
 export function useReadAnswered(
@@ -96,15 +81,6 @@ export function useGaReadPhase(address: string | null | undefined): GaReadPhase 
   return gaPhaseFor(index, address);
 }
 
-/** Outcome of the latest Read on this GA (− / +1 / +x), or null when none. */
-// eslint-disable-next-line react-refresh/only-export-components -- phase hook beside its provider
-export function useGaReadOutcome(address: string | null | undefined): ReadOutcome | null {
-  const index = useGaReadResponseIndex();
-  const addr = address?.trim();
-  if (!addr) return null;
-  return readOutcomeFromGaEntry(index.get(addr));
-}
-
 /** Outcome for one Read telegram from the shared GA index. */
 // eslint-disable-next-line react-refresh/only-export-components -- phase hook beside its provider
 export function useReadOutcome(
@@ -113,10 +89,4 @@ export function useReadOutcome(
   const index = useGaReadResponseIndex();
   if (!read) return null;
   return readOutcomeForTelegram(index, read);
-}
-
-// eslint-disable-next-line react-refresh/only-export-components -- phase hook beside its provider
-export function useGaReadPhaseFor(addresses: string[]): GaReadPhase {
-  const map = useGaReadPhaseMap();
-  return combineGaReadPhase(map, addresses);
 }

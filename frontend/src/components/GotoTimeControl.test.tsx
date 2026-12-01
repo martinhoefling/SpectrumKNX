@@ -1,70 +1,138 @@
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, within } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { format } from 'date-fns';
 import { GotoTimeControl } from './GotoTimeControl';
+import { GOTO_TIME_RECENT_KEY } from '../utils/recentList';
 
 afterEach(() => {
   vi.restoreAllMocks();
+  document.body.querySelector('[data-tt-col-header]')?.remove();
+  localStorage.removeItem(GOTO_TIME_RECENT_KEY);
 });
 
 const seed = new Date('2026-07-20T14:30:15').getTime();
 
-test('opens a popover seeded with the newest telegram time', () => {
-  render(<GotoTimeControl seedMs={seed} onGoto={() => {}} />);
+function renderInHeader() {
+  const header = document.createElement('div');
+  header.setAttribute('data-tt-col-header', '');
+  header.getBoundingClientRect = () => ({
+    top: 100, height: 62, left: 0, right: 400, bottom: 162, width: 400, x: 0, y: 100, toJSON() { return {}; },
+  });
+  document.body.appendChild(header);
+  const view = render(<GotoTimeControl seedMs={seed} onGoto={() => {}} />, { container: header });
+  const btn = screen.getByRole('button', { name: 'Go to time' });
+  btn.getBoundingClientRect = () => ({
+    top: 120, height: 20, left: 39, right: 59, bottom: 140, width: 20, x: 39, y: 120, toJSON() { return {}; },
+  });
+  return view;
+}
 
-  // Popover is closed initially.
-  expect(screen.queryByRole('button', { name: 'Go' })).not.toBeInTheDocument();
+test('click opens a centered time field together with the date picker', () => {
+  renderInHeader();
 
+  expect(screen.queryByLabelText('Target time')).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Go to time' }));
 
-  const input = screen.getByLabelText('Target time') as HTMLInputElement;
-  // Seeded to the newest telegram time (jsdom normalizes to ms precision).
-  expect(input.value.startsWith(format(seed, "yyyy-MM-dd'T'HH:mm:ss"))).toBe(true);
-  expect(new Date(input.value).getTime()).toBe(seed);
+  const field = document.querySelector('[data-goto-time-field]') as HTMLElement;
+  const input = screen.getByLabelText('Target time');
+  expect(input).toHaveClass('quick-filter-bar-input');
+  expect(input).toHaveAttribute('placeholder', 'YYYY-MM-DD HH:mm:ss');
+  // Header 100 + (62 - 24) / 2, just to the right of the button.
+  expect(field.style.top).toBe('119px');
+  expect(field.style.left).toBe('65px');
+  expect(field.style.background).toBe('var(--bg-dark)');
+  expect(input.style.background).toBe('var(--bg-dark)');
+  const dialog = screen.getByRole('dialog', { name: 'Date and time picker' });
+  expect(dialog.style.background).toBe('var(--bg-dark)');
+  expect(dialog.style.backdropFilter).toBe('none');
 });
 
-test('submits the entered time as epoch ms via the Go button', () => {
+test('OK submits the seeded time and closes the field', () => {
   const onGoto = vi.fn();
   render(<GotoTimeControl seedMs={seed} onGoto={onGoto} />);
 
   fireEvent.click(screen.getByRole('button', { name: 'Go to time' }));
-  const input = screen.getByLabelText('Target time');
-  fireEvent.change(input, { target: { value: '2026-07-20T09:05:00' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Go' }));
+  const dialog = screen.getByRole('dialog', { name: 'Date and time picker' });
+  const spin = (key: string) => dialog.querySelector(`[data-time-spin="${key}"]`)?.textContent ?? '';
+  expect(spin('h')).toContain(format(seed, 'HH'));
+  fireEvent.click(within(dialog).getByRole('button', { name: 'OK' }));
 
   expect(onGoto).toHaveBeenCalledTimes(1);
-  expect(onGoto).toHaveBeenCalledWith(new Date('2026-07-20T09:05:00').getTime());
-  // Popover closes after submit.
-  expect(screen.queryByRole('button', { name: 'Go' })).not.toBeInTheDocument();
+  expect(onGoto).toHaveBeenCalledWith(seed);
+  expect(screen.queryByLabelText('Target time')).not.toBeInTheDocument();
+  expect(screen.queryByRole('dialog', { name: 'Date and time picker' })).not.toBeInTheDocument();
 });
 
-test('Enter in the input submits the time', () => {
+test('the picker lists recent goto times and choosing one jumps', () => {
+  const onGoto = vi.fn();
+  const recent = '2026-07-01T08:00:00';
+  localStorage.setItem(GOTO_TIME_RECENT_KEY, JSON.stringify([recent]));
+  render(<GotoTimeControl seedMs={seed} onGoto={onGoto} />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Go to time' }));
+  const dialog = screen.getByRole('dialog', { name: 'Date and time picker' });
+  fireEvent.click(within(dialog).getByRole('option', { name: 'Use recent 2026-07-01 08:00:00' }));
+
+  expect(onGoto).toHaveBeenCalledWith(new Date(recent).getTime());
+  expect(screen.queryByLabelText('Target time')).not.toBeInTheDocument();
+});
+
+test('confirming a time remembers it for the next open', () => {
+  render(<GotoTimeControl seedMs={seed} onGoto={() => {}} />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Go to time' }));
+  fireEvent.click(screen.getByRole('button', { name: 'OK' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Go to time' }));
+
+  const dialog = screen.getByRole('dialog', { name: 'Date and time picker' });
+  expect(within(dialog).getByRole('option', { name: `Use recent ${format(seed, 'yyyy-MM-dd HH:mm:ss')}` })).toBeInTheDocument();
+});
+
+test('Clear in the picker hides the field without submitting', () => {
   const onGoto = vi.fn();
   render(<GotoTimeControl seedMs={seed} onGoto={onGoto} />);
 
   fireEvent.click(screen.getByRole('button', { name: 'Go to time' }));
-  const input = screen.getByLabelText('Target time');
-  fireEvent.change(input, { target: { value: '2026-07-20T10:00:00' } });
-  fireEvent.keyDown(input, { key: 'Enter' });
+  const dialog = screen.getByRole('dialog', { name: 'Date and time picker' });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Clear' }));
 
-  expect(onGoto).toHaveBeenCalledWith(new Date('2026-07-20T10:00:00').getTime());
-});
-
-test('Escape closes the popover without submitting', () => {
-  const onGoto = vi.fn();
-  render(<GotoTimeControl seedMs={seed} onGoto={onGoto} />);
-
-  fireEvent.click(screen.getByRole('button', { name: 'Go to time' }));
-  expect(screen.getByRole('button', { name: 'Go' })).toBeInTheDocument();
-
-  fireEvent.keyDown(document, { key: 'Escape' });
-  expect(screen.queryByRole('button', { name: 'Go' })).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('Target time')).not.toBeInTheDocument();
+  expect(screen.queryByRole('dialog', { name: 'Date and time picker' })).not.toBeInTheDocument();
   expect(onGoto).not.toHaveBeenCalled();
 });
 
-test('Go is disabled when there is no seed time', () => {
-  render(<GotoTimeControl seedMs={null} onGoto={() => {}} />);
+test('the field X hides the field without submitting', () => {
+  const onGoto = vi.fn();
+  render(<GotoTimeControl seedMs={seed} onGoto={onGoto} />);
 
   fireEvent.click(screen.getByRole('button', { name: 'Go to time' }));
-  expect(screen.getByRole('button', { name: 'Go' })).toBeDisabled();
+  const input = screen.getByLabelText('Target time');
+  fireEvent.mouseEnter(input.parentElement!);
+  fireEvent.click(within(input.parentElement as HTMLElement).getByRole('button', { name: 'Clear' }));
+
+  expect(screen.queryByLabelText('Target time')).not.toBeInTheDocument();
+  expect(onGoto).not.toHaveBeenCalled();
+});
+
+test('Escape closes the field without submitting', () => {
+  const onGoto = vi.fn();
+  render(<GotoTimeControl seedMs={seed} onGoto={onGoto} />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Go to time' }));
+  fireEvent.keyDown(screen.getByLabelText('Target time'), { key: 'Escape' });
+
+  expect(screen.queryByLabelText('Target time')).not.toBeInTheDocument();
+  expect(onGoto).not.toHaveBeenCalled();
+});
+
+test('Ctrl-click recalls the last jump instead of opening the field', () => {
+  const onGoto = vi.fn();
+  const onRecall = vi.fn();
+  render(<GotoTimeControl seedMs={seed} onGoto={onGoto} onRecall={onRecall} />);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Go to time' }), { ctrlKey: true });
+
+  expect(onRecall).toHaveBeenCalledTimes(1);
+  expect(onGoto).not.toHaveBeenCalled();
+  expect(screen.queryByLabelText('Target time')).not.toBeInTheDocument();
 });

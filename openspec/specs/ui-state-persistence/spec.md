@@ -63,6 +63,20 @@ enabled toggle, and its per-column filter values across main-panel navigation.
 - **THEN** the quick-filter bar is open, enabled, and shows the same per-column
   values, and the list is filtered accordingly
 
+### Requirement: Column-header Focus-filter power persistence
+
+The Telegram List SOURCE and TARGET column-header Focus-filter power toggles
+SHALL preserve their on / armed state across main-panel navigation (together
+with the Focus-panel filter address lists that arm them).
+
+#### Scenario: Focus-filter power is restored
+
+- **WHEN** the user has Focus-panel filter toggles on and the matching column-
+  header Focus-filter power is on (or deliberately armed/off), navigates away,
+  then returns to the Telegram List
+- **THEN** the same power state is restored and the list is filtered only when
+  that power is on
+
 ### Requirement: Visualization zoom region persistence
 
 The Visualization SHALL preserve the zoomed-in time region across main-panel
