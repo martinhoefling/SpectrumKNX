@@ -583,6 +583,10 @@ export const FILTER_SET_NAME_PLACEHOLDER = 'Set 1';
  * Created on first icon toggle when missing.
  */
 export const TELEGRAM_LIST_FILTER_SET_NAME = 'Telegram List';
+export const BUILDING_STRUCTURE_FILTER_SET_NAME = 'Building Structure';
+export const HISTORY_SEARCH_FILTER_SET_NAME = 'History Search';
+export const LAST_SEEN_FILTER_SET_NAME = 'Last Seen';
+export const VISUALIZATION_FILTER_SET_NAME = 'Visualization';
 
 export function findFilterSetByName(
   sets: readonly FilterSet[],
@@ -603,17 +607,43 @@ export function toggleNamedFilterSetValue(
   name: string,
   key: 'sources' | 'targets' | 'types' | 'dpts',
   value: string | number,
+  opts?: { exclusive?: boolean },
+): { sets: FilterSet[]; activeId: string } {
+  return writeNamedFilterSetValues(sets, name, key, [value], opts?.exclusive ? 'exclusive' : 'toggle');
+}
+
+/**
+ * Write one or many category values on a named set. Creates the set when missing.
+ * `exclusive` replaces the category with `values` (clears it when that is already
+ * the whole category). `add` unions. `toggle` flips a single value.
+ */
+export function writeNamedFilterSetValues(
+  sets: FilterSet[],
+  name: string,
+  key: 'sources' | 'targets' | 'types' | 'dpts',
+  values: readonly (string | number)[],
+  mode: 'exclusive' | 'add' | 'toggle' | 'collect',
 ): { sets: FilterSet[]; activeId: string } {
   const existing = findFilterSetByName(sets, name);
   const target = existing ?? createFilterSet({ name: name.trim() || FILTER_SET_NAME_PLACEHOLDER });
   const list = existing ? sets : [...sets, target];
   const prevFilters = target.filters;
   const current = prevFilters[key] as (string | number)[];
-  const present = current.includes(value as never);
-  const nextValues = (present
-    ? current.filter(v => v !== value)
-    : [...current, value]) as ActiveFilters[typeof key];
-  const nextFilters = pruneDisabled({ ...prevFilters, [key]: nextValues });
+  let nextValues: (string | number)[];
+  if (mode === 'add' || mode === 'collect') {
+    const allOn = values.length > 0 && values.every(v => current.includes(v as never));
+    nextValues = mode === 'collect' && allOn
+      ? current.filter(v => !values.includes(v as never))
+      : [...new Set([...current, ...values])];
+  } else if (mode === 'exclusive') {
+    const same = values.length === current.length && values.every(v => current.includes(v as never));
+    nextValues = same ? [] : [...values];
+  } else {
+    const value = values[0];
+    const present = value !== undefined && current.includes(value as never);
+    nextValues = present ? current.filter(v => v !== value) : (value === undefined ? current : [...current, value]);
+  }
+  const nextFilters = pruneDisabled({ ...prevFilters, [key]: nextValues as ActiveFilters[typeof key] });
   const updated = withFilterSetEnabledFromCategories(
     { ...target, filters: nextFilters },
     nextFilters,

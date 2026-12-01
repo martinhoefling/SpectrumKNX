@@ -84,30 +84,23 @@ export function ChartGroupedShell({
     if (foldSync != null && collapseKey) setCollapsed(readChartCollapsed(collapseKey));
   }
 
-  const toggleCollapsed = (opts?: GroupFoldOpts) => {
-    if (opts?.exclusive) {
-      setCollapsed(false);
-      if (collapseKey) writeChartCollapsed(collapseKey, false);
-      onFoldPeers?.(true);
-      return;
+  const writeSections = (next: boolean) => {
+    const m: Record<string, boolean> = {};
+    for (const sec of sections) {
+      m[sec.key] = next;
+      const pref = sectionCollapsePrefKey(collapseKey, sec.key);
+      if (pref) writeChartCollapsed(pref, next);
     }
+    setSecCollapsed(m);
+  };
+  const toggleCollapsed = (opts?: GroupFoldOpts) => {
     const next = !collapsed;
     setCollapsed(next);
     if (collapseKey) writeChartCollapsed(collapseKey, next);
     if (opts?.all) onFoldPeers?.(next);
+    if (opts?.deep) writeSections(next);
   };
   const toggleSection = (secKey: string, opts?: GroupFoldOpts) => {
-    if (opts?.exclusive) {
-      const m: Record<string, boolean> = {};
-      for (const sec of sections) {
-        const folded = sec.key !== secKey;
-        m[sec.key] = folded;
-        const pref = sectionCollapsePrefKey(collapseKey, sec.key);
-        if (pref) writeChartCollapsed(pref, folded);
-      }
-      setSecCollapsed(m);
-      return;
-    }
     const cur = secCollapsed[secKey] ?? false;
     const next = !cur;
     if (opts?.all) {

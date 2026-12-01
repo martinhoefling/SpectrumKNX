@@ -522,7 +522,7 @@ test('plus inserts a row below the clicked one and minus removes that row', asyn
   addresses = screen.getAllByPlaceholderText('GA');
   expect(addresses.map(el => (el as HTMLInputElement).value)).toEqual(['1/2/3', '', '4/5/6']);
 
-  fireEvent.click(screen.getAllByRole('button', { name: /Delete this row/ })[1]);
+  fireEvent.click(screen.getAllByRole('button', { name: /Delete this row/ })[1], { altKey: true });
   await waitFor(() => {
     addresses = screen.getAllByPlaceholderText('GA');
   expect(addresses.map(el => (el as HTMLInputElement).value)).toEqual(['1/2/3', '4/5/6']);
@@ -669,7 +669,7 @@ test('minus deletes a row with an active job and cancels that job', async () => 
   expect(gas[1]).toBeEnabled();
   expect(deletes[1]).toBeEnabled();
 
-  fireEvent.click(deletes[0]);
+  fireEvent.click(deletes[0], { altKey: true });
   await waitFor(() => expect(cancelBodies).toEqual([{ id: RUNNING_JOB.id }]));
   expect(screen.getAllByPlaceholderText('GA')).toHaveLength(1);
   expect(screen.getByPlaceholderText('GA')).toHaveValue('4/5/6');
@@ -752,7 +752,7 @@ test('minus deletes a row while start is pending and cancels the job', async () 
   await waitFor(() => expect(screen.getByRole('button', { name: /^Cancel$/ })).toBeInTheDocument());
   const minus = screen.getAllByRole('button', { name: /Delete this row/ })[0];
   expect(minus).toBeEnabled();
-  fireEvent.click(minus);
+  fireEvent.click(minus, { altKey: true });
   await waitFor(() => expect(screen.getAllByPlaceholderText('GA')).toHaveLength(1));
   expect(screen.queryByRole('button', { name: /^Cancel$/ })).not.toBeInTheDocument();
 
@@ -2489,7 +2489,7 @@ test('header Reset cancels all jobs and clears the panel to one empty row', asyn
   expect(screen.queryByTitle('Cancel all jobs')).not.toBeInTheDocument();
   expect(screen.getAllByPlaceholderText('GA')).toHaveLength(2);
 
-  fireEvent.click(screen.getByRole('button', { name: 'Reset panel' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Reset panel' }), { altKey: true });
   await waitFor(() => expect(screen.getAllByPlaceholderText('GA')).toHaveLength(1));
   expect(screen.getByPlaceholderText('GA')).toHaveValue('');
   expect(screen.queryByTitle('Cancel all jobs')).not.toBeInTheDocument();
@@ -2896,7 +2896,7 @@ test('adding and removing a row keeps every row on the same column template', ()
   expect(added).toHaveLength(3);
   expect(new Set(added.map(t => `${t.columns}|${t.width}`)).size).toBe(1);
 
-  fireEvent.click(screen.getAllByRole('button', { name: /Delete this row/ })[2]);
+  fireEvent.click(screen.getAllByRole('button', { name: /Delete this row/ })[2], { altKey: true });
   const removed = templates();
   expect(removed).toHaveLength(2);
   expect(removed[0]).toEqual(removed[1]);

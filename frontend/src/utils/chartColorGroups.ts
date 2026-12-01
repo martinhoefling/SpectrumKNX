@@ -100,10 +100,8 @@ export type ColorGroupClickResult = {
 
 /**
  * Legend colour-dot click within one plot / Untergruppe.
- * - Plain on hidden: make this the sole visible member of the colour group.
- * - Plain on visible: hide every GA of that colour (incl. Ctrl-extras).
- * - Ctrl/Cmd: toggle this series without changing siblings (extra member).
- * - Alt: show only this GA; hide every other series in the plot (wins over Ctrl).
+ * - Plain: show only this GA and hide every other series in the plot.
+ * - Ctrl/Cmd: toggle this series without changing siblings.
  */
 export function colorGroupLegendClick(
   address: string,
@@ -117,7 +115,9 @@ export function colorGroupLegendClick(
   const siblings = chartAddresses.filter((a) => colorOf(a) === color);
   const multi = siblings.length > 1;
 
-  if (opts.altKey) {
+  const modifier = !!(opts.ctrlKey || opts.metaKey);
+
+  if (!modifier) {
     for (const peer of chartAddresses) {
       colorGroupExtras.delete(extraKey(peer, scope));
       const show = peer === address;
@@ -128,8 +128,6 @@ export function colorGroupLegendClick(
     }
     return { visibility };
   }
-
-  const modifier = !!(opts.ctrlKey || opts.metaKey);
 
   if (modifier && multi) {
     const nextShow = isSeriesHidden(address, scope);

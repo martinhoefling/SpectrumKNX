@@ -78,9 +78,14 @@ interface FocusListProps {
   onVisualizedChange?: (addresses: string[]) => void;
   /** Rendered at the end of the search row, after Compact and Verdichten. */
   toolbarExtra?: React.ReactNode;
-  /** Shift or alt on a toggle opens the matching panel. */
+  /** Alt on a toggle opens the matching panel. */
   onNavigateFocus?: () => void;
   onNavigateList?: () => void;
+  /**
+   * Focus-filter Alt / Ctrl-Alt. `armed` is true when the filter list is
+   * non-empty after the click, so the column header may turn on.
+   */
+  onFocusFilterNavigate?: (armed: boolean) => void;
   onNavigateVisualizer?: () => void;
   onNavigateLastSeen?: () => void;
 }
@@ -311,6 +316,7 @@ export const FocusList: React.FC<FocusListProps> = ({
   quickFilter: quickFilterProp, onQuickFilterChange,
   visualized: visualizedProp, onVisualizedChange, toolbarExtra,
   onNavigateFocus, onNavigateList, onNavigateVisualizer, onNavigateLastSeen,
+  onFocusFilterNavigate,
 }) => {
   const scrollKey = mode === 'ga' ? 'focus-ga' : 'focus-pa';
   const scrollerRef = usePersistedScroll(scrollKey);
@@ -513,9 +519,7 @@ export const FocusList: React.FC<FocusListProps> = ({
     }
     if (gesture.kind === 'toggle') {
       let turnOn = !current.includes(address);
-      if (gesture.exclusive && !gesture.navigate) {
-        turnOn = soloExclusiveTurnOn(current, targets);
-      }
+      if (gesture.exclusive) turnOn = soloExclusiveTurnOn(current, targets);
       const next = applyToggleMany(current, targets, turnOn, gesture.exclusive);
       if (anchor && (next.length !== current.length || next.some((item, index) => item !== current[index]))) {
         rememberAnchor(address);
@@ -541,7 +545,24 @@ export const FocusList: React.FC<FocusListProps> = ({
   // handlers of the latest render, which close over the current selections.
   const handlers: FocusRowActions = {
     focus: (address, gesture) => commit(address, focused, onFocusedChange, gesture, onNavigateFocus, true),
-    quickFilter: (address, gesture) => commit(address, quickFilter, setQuickFilter, gesture, onNavigateList),
+    quickFilter: (address, gesture) => {
+      if (gesture.kind === 'none' || gesture.kind === 'invert') return;
+      const targets = targetsFor(address);
+      if (gesture.kind === 'navigate') {
+        if (onFocusFilterNavigate) onFocusFilterNavigate(quickFilter.length > 0);
+        else onNavigateList?.();
+        return;
+      }
+      const turnOn = gesture.exclusive
+        ? soloExclusiveTurnOn(quickFilter, targets)
+        : !quickFilter.includes(address);
+      const next = applyToggleMany(quickFilter, targets, turnOn, gesture.exclusive);
+      setQuickFilter(next);
+      if (gesture.navigate) {
+        if (onFocusFilterNavigate) onFocusFilterNavigate(next.length > 0);
+        else onNavigateList?.();
+      }
+    },
     lastSeen: (address, gesture) => commit(address, lastSeen, setLastSeen, gesture, onNavigateLastSeen),
     visualize: (address, gesture) => commit(address, visualized, setVisualized, gesture, onNavigateVisualizer),
     color: applyColor,

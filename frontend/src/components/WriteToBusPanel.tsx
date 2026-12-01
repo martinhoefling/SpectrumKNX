@@ -23,6 +23,7 @@ import { TelegramWhenJump, formatTelegramWhen, telegramEventType } from './Teleg
 import { EventTypeLabel } from './EventTypeLabel';
 import { useGaReadPhase, useReadAnswered, useReadOutcome } from './GaReadPhase';
 import { readModeBtnStyle, secondaryBtn } from '../utils/buttonStyles';
+import { flashLoss, lossGesture } from '../utils/toggleClick';
 import { loadRecentGas, pushRecentGa, removeRecentGa } from '../utils/recentGas';
 import { buildWriteDptOptions, dptUnit } from '../utils/dpt';
 import { describeBusPayload, formatBusValueForDpt, type BusPayload } from '../utils/dptValues';
@@ -2001,8 +2002,13 @@ function WriteToBusPanelImpl({
                 type="button"
                 className="icon-button"
                 data-wtb-col="11"
-                onClick={() => { void resetPanel(); }}
-                title="Reset panel · cancel all jobs and clear rows"
+                onClick={(e: ReactMouseEvent<HTMLButtonElement>) => {
+                  const gesture = lossGesture(e);
+                  if (gesture === 'flash') { flashLoss(e.currentTarget); return; }
+                  if (gesture === 'reset') { void emptyAllRows(); return; }
+                  if (gesture === 'delete') void resetPanel();
+                }}
+                title="Ctrl empties every row · Alt resets the panel"
                 aria-label="Reset panel"
                 style={{
                   color: 'var(--text-dim)',
@@ -2326,24 +2332,17 @@ function WriteToBusPanelImpl({
                   data-wtb-col="11"
                   className="icon-button"
                   onClick={(e: ReactMouseEvent<HTMLButtonElement>) => {
-                    // Ctrl/cmd-click initializes this row only (and cancels only its job).
-                    // Plain click deletes the row; the last row cannot be deleted.
-                    if (e.ctrlKey || e.metaKey) {
-                      resetRow(row.id, { force: true });
-                      return;
-                    }
-                    if (rows.length === 1) return;
-                    removeRow(row.id);
+                    const gesture = lossGesture(e);
+                    if (gesture === 'flash') { flashLoss(e.currentTarget); return; }
+                    if (gesture === 'reset') { resetRow(row.id, { force: true }); return; }
+                    if (gesture === 'delete' && rows.length > 1) removeRow(row.id);
                   }}
+                  aria-label={rows.length === 1 ? undefined : 'Delete this row'}
                   aria-disabled={rows.length === 1 ? true : undefined}
                   title={
                     rows.length === 1
-                      ? showJob
-                        ? 'At least one row is required · ctrl/cmd-click to initialize this row and cancel only its job'
-                        : 'At least one row is required · ctrl/cmd-click to initialize this row'
-                      : showJob
-                        ? 'Delete this row and cancel its job · ctrl/cmd-click to initialize this row and cancel only its job'
-                        : 'Delete this row · ctrl/cmd-click to initialize this row'
+                      ? 'At least one row is required · Ctrl initializes this row'
+                      : 'Ctrl initializes this row · Alt deletes it'
                   }
                   style={{
                     color: rows.length === 1
@@ -2775,6 +2774,22 @@ function WriteToBusPanelImpl({
       }
       return next;
     }));
+  }
+
+  /** Ctrl on Reset panel: cancel every job and empty each existing row in place. */
+  async function emptyAllRows() {
+    for (const [rowId, job] of Object.entries(jobsByRowIdRef.current)) {
+      if (isPendingJobId(job.id)) cancelWhenStartedRef.current.add(rowId);
+    }
+    stopPolling();
+    watchingRef.current = false;
+    setJobsByRowId({});
+    setRows(rs => rs.map(r => ({ ...newRow(), id: r.id })));
+    try {
+      await cancelAllScheduledSends();
+    } catch {
+      // Rows already emptied locally.
+    }
   }
 
   /** Cancel every job and wipe the panel back to one empty row. */

@@ -67,7 +67,7 @@ interface EventDotsChartProps {
    * start at the same column. Defaults to this chart's own label gutter. */
   leftGutter?: number;
   /** Click on a GA name in the legend: show that GA's telegrams in the list (#521). */
-  onGaClick?: (address: string) => void;
+  onGaClick?: (address: string, jump?: boolean) => void;
   /** Show each row's latest value in the band right of the plot. On while
    * the view follows live data. */
   showCurrentValueBand?: boolean;

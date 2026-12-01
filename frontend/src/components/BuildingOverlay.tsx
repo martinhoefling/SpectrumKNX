@@ -120,12 +120,12 @@ export interface BuildingData {
 
 interface BuildingOverlayProps {
   onClose: () => void;
-  /** Add a device's individual address to the source filter. */
-  onFilterDevice: (pa: string) => void;
+  /** Add a device's individual address to the source filter. Ctrl keeps the others. */
+  onFilterDevice: (pa: string, exclusive?: boolean) => void;
   /** Add several devices to the source filter, e.g. all of a trade (#420). */
-  onFilterDevices?: (pas: string[]) => void;
+  onFilterDevices?: (pas: string[], exclusive?: boolean) => void;
   /** Add a set of connected group addresses to the target filter. */
-  onFilterGAs: (addresses: string[]) => void;
+  onFilterGAs: (addresses: string[], exclusive?: boolean) => void;
   /** Open the last-seen overlay for one or more addresses. */
   onLastSeen: (address: string | string[], mode: 'ga' | 'pa') => void;
   /** Open the visualization panel plotting one or more group addresses (#307). */
@@ -300,7 +300,7 @@ const KoRow: React.FC<{
   ko: Ko;
   koKey: string;
   depth: number;
-  onFilterGAs: (addresses: string[]) => void;
+  onFilterGAs: (addresses: string[], exclusive?: boolean) => void;
   onLastSeen: (address: string | string[], mode: 'ga' | 'pa') => void;
   onVisualizeGAs: (addresses: string[]) => void;
   onGotoTelegram?: (telegram: Telegram) => void;
@@ -474,7 +474,7 @@ const KoRow: React.FC<{
           <button
             style={iconBtnStyle}
             title={`Filter by connected group address${gaAddresses.length > 1 ? 'es' : ''}`}
-            onClick={e => { e.stopPropagation(); onFilterGAs(gaAddresses); }}
+            onClick={e => { e.stopPropagation(); onFilterGAs(gaAddresses, !(e.ctrlKey || e.metaKey)); }}
             onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
             onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
           >
@@ -521,8 +521,8 @@ const DeviceRow: React.FC<{
   device: DeviceNode;
   depth: number;
   query: string;
-  onFilterDevice: (pa: string) => void;
-  onFilterGAs: (addresses: string[]) => void;
+  onFilterDevice: (pa: string, exclusive?: boolean) => void;
+  onFilterGAs: (addresses: string[], exclusive?: boolean) => void;
   onLastSeen: (address: string | string[], mode: 'ga' | 'pa') => void;
   onVisualizeGAs: (addresses: string[]) => void;
   onDeviceStatus: (device: DeviceNode) => void;
@@ -573,7 +573,7 @@ const DeviceRow: React.FC<{
         <button
           style={iconBtnStyle}
           title="Filter by this device (source)"
-          onClick={e => { e.stopPropagation(); onFilterDevice(device.address); }}
+          onClick={e => { e.stopPropagation(); onFilterDevice(device.address, !(e.ctrlKey || e.metaKey)); }}
           onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
           onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
         >
@@ -583,7 +583,7 @@ const DeviceRow: React.FC<{
           <button
             style={iconBtnStyle}
             title={`Filter all ${allGAs.length} group address${allGAs.length > 1 ? 'es' : ''} of this device (targets)`}
-            onClick={e => { e.stopPropagation(); onFilterGAs(allGAs); }}
+            onClick={e => { e.stopPropagation(); onFilterGAs(allGAs, !(e.ctrlKey || e.metaKey)); }}
             onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
             onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
           >
@@ -656,7 +656,7 @@ const DeviceRow: React.FC<{
 };
 
 type KoRowHandlers = {
-  onFilterGAs: (addresses: string[]) => void;
+  onFilterGAs: (addresses: string[], exclusive?: boolean) => void;
   onLastSeen: (address: string | string[], mode: 'ga' | 'pa') => void;
   onVisualizeGAs: (addresses: string[]) => void;
   onGotoTelegram?: (telegram: Telegram) => void;
@@ -725,7 +725,7 @@ const KoTreeRow: React.FC<{
           <button
             style={iconBtnStyle}
             title={`Filter all ${allGAs.length} group address${allGAs.length > 1 ? 'es' : ''} in this ${node.type === 'Channel' ? 'channel' : 'folder'} (targets)`}
-            onClick={e => { e.stopPropagation(); handlers.onFilterGAs(allGAs); }}
+            onClick={e => { e.stopPropagation(); handlers.onFilterGAs(allGAs, !(e.ctrlKey || e.metaKey)); }}
             onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
             onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
           >
@@ -756,7 +756,7 @@ const ChannelRow: React.FC<{
   visibleKos: Ko[];
   depth: number;
   query: string;
-  onFilterGAs: (addresses: string[]) => void;
+  onFilterGAs: (addresses: string[], exclusive?: boolean) => void;
   onLastSeen: (address: string | string[], mode: 'ga' | 'pa') => void;
   onVisualizeGAs: (addresses: string[]) => void;
   onGotoTelegram?: (telegram: Telegram) => void;
@@ -789,7 +789,7 @@ const ChannelRow: React.FC<{
           <button
             style={iconBtnStyle}
             title={`Filter all ${allGAs.length} group address${allGAs.length > 1 ? 'es' : ''} in this channel (targets)`}
-            onClick={e => { e.stopPropagation(); onFilterGAs(allGAs); }}
+            onClick={e => { e.stopPropagation(); onFilterGAs(allGAs, !(e.ctrlKey || e.metaKey)); }}
             onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
             onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
           >
@@ -814,7 +814,7 @@ const FunctionRow: React.FC<{
   func: FunctionNode;
   depth: number;
   query: string;
-  onFilterGAs: (addresses: string[]) => void;
+  onFilterGAs: (addresses: string[], exclusive?: boolean) => void;
   onLastSeen: (address: string | string[], mode: 'ga' | 'pa') => void;
   onVisualizeGAs: (addresses: string[]) => void;
   onGotoTelegram?: (telegram: Telegram) => void;
@@ -878,7 +878,7 @@ const FunctionRow: React.FC<{
             <button
               style={iconBtnStyle}
               title={`Filter all ${allGAs.length} group address${allGAs.length > 1 ? 'es' : ''} of this function`}
-              onClick={e => { e.stopPropagation(); onFilterGAs(allGAs); }}
+              onClick={e => { e.stopPropagation(); onFilterGAs(allGAs, !(e.ctrlKey || e.metaKey)); }}
               onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
               onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
             >
@@ -925,8 +925,8 @@ const SpaceRow: React.FC<{
   path: string;
   depth: number;
   query: string;
-  onFilterDevice: (pa: string) => void;
-  onFilterGAs: (addresses: string[]) => void;
+  onFilterDevice: (pa: string, exclusive?: boolean) => void;
+  onFilterGAs: (addresses: string[], exclusive?: boolean) => void;
   onLastSeen: (address: string | string[], mode: 'ga' | 'pa') => void;
   onVisualizeGAs: (addresses: string[]) => void;
   onDeviceStatus: (device: DeviceNode) => void;
@@ -1017,9 +1017,9 @@ const TradeRow: React.FC<{
   depth: number;
   query: string;
   byAddress: Map<string, DeviceNode>;
-  onFilterDevice: (pa: string) => void;
-  onFilterDevices?: (pas: string[]) => void;
-  onFilterGAs: (addresses: string[]) => void;
+  onFilterDevice: (pa: string, exclusive?: boolean) => void;
+  onFilterDevices?: (pas: string[], exclusive?: boolean) => void;
+  onFilterGAs: (addresses: string[], exclusive?: boolean) => void;
   onLastSeen: (address: string | string[], mode: 'ga' | 'pa') => void;
   onVisualizeGAs: (addresses: string[]) => void;
   onDeviceStatus: (device: DeviceNode) => void;
@@ -1072,7 +1072,7 @@ const TradeRow: React.FC<{
           <button
             style={iconBtnStyle}
             title={`Filter by the ${addresses.length} device${addresses.length > 1 ? 's' : ''} of this trade (sources)`}
-            onClick={e => { e.stopPropagation(); onFilterDevices(addresses); }}
+            onClick={e => { e.stopPropagation(); onFilterDevices(addresses, !(e.ctrlKey || e.metaKey)); }}
             onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
             onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
           >
@@ -1083,7 +1083,7 @@ const TradeRow: React.FC<{
           <button
             style={iconBtnStyle}
             title={`Filter all ${allGAs.length} group address${allGAs.length > 1 ? 'es' : ''} of this trade's devices (targets)`}
-            onClick={e => { e.stopPropagation(); rest.onFilterGAs(allGAs); }}
+            onClick={e => { e.stopPropagation(); rest.onFilterGAs(allGAs, !(e.ctrlKey || e.metaKey)); }}
             onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
             onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
           >

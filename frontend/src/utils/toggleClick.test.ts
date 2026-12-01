@@ -43,18 +43,24 @@ describe('applyToggleMany', () => {
 });
 
 describe('checkboxGesture', () => {
-  test('Alt alone inverts; Alt with other modifiers is none', () => {
+  test('Alt and Shift do nothing; Ctrl is additive', () => {
     expect(checkboxGesture({ altKey: true, ctrlKey: false, metaKey: false, shiftKey: false })).toEqual({
-      kind: 'invert',
-    });
-    expect(checkboxGesture({ altKey: true, ctrlKey: true, metaKey: false, shiftKey: false })).toEqual({
       kind: 'none',
+    });
+    expect(checkboxGesture({ altKey: false, ctrlKey: true, metaKey: false, shiftKey: false })).toEqual({
+      kind: 'toggle', exclusive: false, navigate: false,
     });
   });
 
-  test('icons keep Alt = navigate via toggleGesture', () => {
+  test('icons: Alt navigates, Ctrl-Alt is exclusive and navigates', () => {
     expect(toggleGesture({ altKey: true, ctrlKey: false, metaKey: false, shiftKey: false })).toEqual({
       kind: 'navigate',
+    });
+    expect(toggleGesture({ altKey: true, ctrlKey: true, metaKey: false, shiftKey: false })).toEqual({
+      kind: 'toggle', exclusive: true, navigate: true,
+    });
+    expect(toggleGesture({ altKey: false, ctrlKey: false, metaKey: false, shiftKey: false })).toEqual({
+      kind: 'toggle', exclusive: true, navigate: false,
     });
   });
 });
@@ -69,27 +75,25 @@ describe('soloExclusiveTurnOn', () => {
 
 describe('focusIconGesture', () => {
   const none = { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false };
-  test('plain is additive; Ctrl is exclusive; Alt only navigates', () => {
-    expect(focusIconGesture(none)).toEqual({ kind: 'toggle', exclusive: false, navigate: false });
+  test('plain is exclusive; Ctrl keeps the others; Alt only navigates; Ctrl-Alt does both', () => {
+    expect(focusIconGesture(none)).toEqual({ kind: 'toggle', exclusive: true, navigate: false });
     expect(focusIconGesture({ ...none, ctrlKey: true })).toEqual({
-      kind: 'toggle', exclusive: true, navigate: false,
+      kind: 'toggle', exclusive: false, navigate: false,
     });
     expect(focusIconGesture({ ...none, altKey: true })).toEqual({ kind: 'navigate' });
-  });
-
-  test('Shift still toggles and navigates; Alt with other modifiers is none', () => {
-    expect(focusIconGesture({ ...none, shiftKey: true })).toEqual({
+    expect(focusIconGesture({ ...none, altKey: true, ctrlKey: true })).toEqual({
       kind: 'toggle', exclusive: true, navigate: true,
     });
-    expect(focusIconGesture({ ...none, ctrlKey: true, shiftKey: true })).toEqual({
-      kind: 'toggle', exclusive: false, navigate: true,
-    });
+  });
+
+  test('Shift is not an icon gesture', () => {
+    expect(focusIconGesture({ ...none, shiftKey: true })).toEqual({ kind: 'none' });
     expect(focusIconGesture({ ...none, altKey: true, shiftKey: true })).toEqual({ kind: 'none' });
   });
 
-  test('title mentions additive click and Ctrl exclusivity', () => {
-    expect(focusIconTitle('Focus filter', 'the telegram list')).toContain('Click keeps the others');
-    expect(focusIconTitle('Focus filter', 'the telegram list')).toContain('Ctrl-click is exclusive for this action');
+  test('title mentions selection, Ctrl collect, and Alt navigate', () => {
+    expect(focusIconTitle('Focus filter', 'the telegram list')).toContain('Ctrl-click keeps the others');
+    expect(focusIconTitle('Focus filter', 'the telegram list')).toContain('applies to the selection');
     expect(focusIconTitle('Focus filter', 'the telegram list')).toContain('Alt-click only opens the telegram list');
   });
 });

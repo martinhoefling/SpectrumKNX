@@ -231,7 +231,7 @@ test('shows row actions on focused rows and on hover, and quick filter toggles o
   expect(seen).toHaveAttribute('aria-pressed', 'false');
 });
 
-test('Focus icons: plain click is additive; Ctrl-click is exclusive for that action', () => {
+test('Focus icons: plain click is exclusive; Ctrl-click keeps the others; Alt only opens the list', () => {
   const onNavigateList = vi.fn();
   renderList({ onNavigateList });
   const filter = (address: string) => within(row(address)).getByRole('button', { name: 'Focus filter' });
@@ -239,28 +239,27 @@ test('Focus icons: plain click is additive; Ctrl-click is exclusive for that act
 
   fireEvent.click(filter('0/1/2'));
   fireEvent.click(filter('1/0/1'));
-  expect(filter('0/1/2')).toHaveAttribute('aria-pressed', 'true');
+  expect(filter('0/1/2')).toHaveAttribute('aria-pressed', 'false');
   expect(filter('1/0/1')).toHaveAttribute('aria-pressed', 'true');
   expect(onNavigateList).not.toHaveBeenCalled();
 
   fireEvent.click(filter('2/0/1'), { ctrlKey: true });
   expect(filter('0/1/2')).toHaveAttribute('aria-pressed', 'false');
-  expect(filter('1/0/1')).toHaveAttribute('aria-pressed', 'false');
+  expect(filter('1/0/1')).toHaveAttribute('aria-pressed', 'true');
   expect(filter('2/0/1')).toHaveAttribute('aria-pressed', 'true');
   expect(onNavigateList).not.toHaveBeenCalled();
 
   fireEvent.click(viz('0/1/2'));
-  fireEvent.click(filter('1/0/1'), { ctrlKey: true });
+  fireEvent.click(filter('0/1/2'), { ctrlKey: true });
   expect(viz('0/1/2')).toHaveAttribute('aria-pressed', 'true');
+  expect(filter('0/1/2')).toHaveAttribute('aria-pressed', 'true');
   expect(filter('1/0/1')).toHaveAttribute('aria-pressed', 'true');
-  expect(filter('2/0/1')).toHaveAttribute('aria-pressed', 'false');
 
   fireEvent.click(filter('2/0/1'), { altKey: true });
-  expect(filter('2/0/1')).toHaveAttribute('aria-pressed', 'false');
+  expect(filter('2/0/1')).toHaveAttribute('aria-pressed', 'true');
   expect(onNavigateList).toHaveBeenCalledTimes(1);
 
-  expect(filter('2/0/1').getAttribute('title') ?? '').toContain('Click keeps the others');
-  expect(filter('2/0/1').getAttribute('title') ?? '').toContain('Ctrl-click is exclusive for this action');
+  expect(filter('2/0/1').getAttribute('title') ?? '').toContain('Ctrl-click keeps the others');
   expect(filter('2/0/1').getAttribute('title') ?? '').toContain('Alt-click only opens');
 });
 
@@ -569,8 +568,7 @@ test('Verdichten keeps an entry while a toggle on it is on', () => {
   const shown = () => [...document.querySelectorAll('[data-focus-address]')].map(el => el.getAttribute('data-focus-address'));
   const { rerender } = render(<Harness />);
 
-  fireEvent.click(within(row('0/1/2')).getByRole('button', { name: 'Focus filter' }));
-  fireEvent.click(within(row('2/0/1')).getByRole('button', { name: 'Focus filter' }), { ctrlKey: true });
+  fireEvent.click(within(row('2/0/1')).getByRole('button', { name: 'Focus filter' }));
   fireEvent.click(within(row('2/0/1')).getByRole('button', { name: 'Toggle last seen values' }));
   fireEvent.click(screen.getByRole('button', { name: 'Verdichten' }));
   expect(shown()).toEqual(['2/0/1', '3/0/1']);
@@ -791,7 +789,7 @@ test('checking or unchecking a checkbox leaves the other checkboxes as they are'
   expect(onFocusedChange).toHaveBeenLastCalledWith(['2/0/1']);
 });
 
-test('a checkbox keeps the others with any modifier; shift-click also navigates', () => {
+test('a checkbox Ctrl-click keeps the others; Alt and Shift do nothing', () => {
   const onFocusedChange = vi.fn();
   const onNavigateFocus = vi.fn();
   renderList({ focused: ['0/1/2'], onFocusedChange, onNavigateFocus });
@@ -802,29 +800,12 @@ test('a checkbox keeps the others with any modifier; shift-click also navigates'
 
   onFocusedChange.mockClear();
   fireEvent.click(screen.getByRole('checkbox', { name: 'Focus 3/0/1' }), { shiftKey: true });
-  expect(onFocusedChange).toHaveBeenCalledWith(['0/1/2', '3/0/1']);
-  expect(onNavigateFocus).toHaveBeenCalledTimes(1);
-
-  // Alt alone on a checkbox inverts every other leaf (clicked stays).
-  onFocusedChange.mockClear();
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Focus 0/1/2' }), { altKey: true });
-  expect(onFocusedChange).toHaveBeenCalledWith(['0/1/2', '1/0/1', '2/0/1', '3/0/1']);
-  expect(onNavigateFocus).toHaveBeenCalledTimes(1);
-
-  const calls = onNavigateFocus.mock.calls.length;
-  onFocusedChange.mockClear();
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Focus 1/0/1' }), { altKey: true, shiftKey: true });
   expect(onFocusedChange).not.toHaveBeenCalled();
-  expect(onNavigateFocus).toHaveBeenCalledTimes(calls);
-});
-
-test('Alt-click on a focus checkbox inverts every other checkbox', () => {
-  const onFocusedChange = vi.fn();
-  renderList({ focused: ['0/1/2', '2/0/1'], onFocusedChange });
+  expect(onNavigateFocus).not.toHaveBeenCalled();
 
   fireEvent.click(screen.getByRole('checkbox', { name: 'Focus 0/1/2' }), { altKey: true });
-  // 0/1/2 stays on; 1/0/1 and 3/0/1 flip on; 2/0/1 flips off.
-  expect(onFocusedChange).toHaveBeenCalledWith(['0/1/2', '1/0/1', '3/0/1']);
+  expect(onFocusedChange).not.toHaveBeenCalled();
+  expect(onNavigateFocus).not.toHaveBeenCalled();
 });
 
 function ColorList() {

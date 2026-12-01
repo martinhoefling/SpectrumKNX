@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { withDeltaContextEnabled, withDeltaContextWindow } from '../utils/deltaContextPref';
+import { applyToggleMany, flashLoss, lossGesture, soloExclusiveTurnOn, type ToggleGesture } from '../utils/toggleClick';
 import { TelegramTable, type ListGotoRequest, type SortConfig, type SortKey } from './TelegramTable';
 import { readSortConfigPref, writeSortConfigPref, toggleSortLevel, sortTelegrams } from '../utils/sortConfig';
 import {
@@ -25,7 +26,10 @@ import {
   enabledFilters,
   appliedFilterSets,
   filterSetsFromFilters,
+  findFilterSetByName,
   hasActiveFilters,
+  HISTORY_SEARCH_FILTER_SET_NAME,
+  writeNamedFilterSetValues,
   DEFAULT_FILTERS,
   type ActiveFilters,
   type AddFilterSetOpts,
@@ -89,6 +93,10 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
   const filterSets = filterSetsProp?.length
     ? filterSetsProp
     : filterSetsFromFilters(activeFilters);
+  const historyIconFilters = useMemo(
+    () => findFilterSetByName(filterSets, HISTORY_SEARCH_FILTER_SET_NAME)?.filters,
+    [filterSets],
+  );
   const [telegrams, setTelegrams] = useState<Telegram[]>([]);
   const [isLoaderOpen, setIsLoaderOpen] = useState(false);
   const [metadata, setMetadata] = useState<{ total_count: number; limit_reached: boolean } | null>(null);
@@ -153,22 +161,49 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
     });
   };
 
-  const handleQuickFilter = (key: 'sources' | 'targets' | 'types' | 'dpts', value: string | number) => {
-    const current = activeFilters[key] as (string | number)[];
-    const isPresent = current.includes(value as never);
-    onFiltersChange({
-      ...activeFilters,
-      [key]: isPresent ? current.filter(v => v !== value) : [...current, value]
-    });
+  const handleQuickFilter = (
+    key: 'sources' | 'targets' | 'types' | 'dpts',
+    value: string | number | readonly (string | number)[],
+    gesture?: ToggleGesture,
+  ) => {
+    if (gesture?.kind === 'navigate') {
+      setIsFilterOpen(true);
+      return;
+    }
+    if (gesture?.kind === 'none' || gesture?.kind === 'invert') return;
+    const values = typeof value === 'string' || typeof value === 'number' ? [value] : value;
+    const exclusive = !gesture || (gesture.kind === 'toggle' && gesture.exclusive);
+    const { sets, activeId } = writeNamedFilterSetValues(
+      filterSets,
+      HISTORY_SEARCH_FILTER_SET_NAME,
+      key,
+      values,
+      exclusive ? 'exclusive' : 'collect',
+    );
+    onFilterSetsChange?.(sets);
+    onActiveFilterSetIdChange?.(activeId);
     setIsFilterOpen(true);
   };
 
-  const handleQuickVisualize = (targetAddress: string) => {
-    onVisualizationTargetsChange(prev =>
-      prev.includes(targetAddress) ? prev : [...prev, targetAddress]
-    );
-    setIsVisualizerOpen(true);
-    setIsFilterOpen(false);
+  const handleQuickVisualize = (
+    address: string | readonly string[],
+    _mode?: 'ga' | 'pa',
+    gesture?: ToggleGesture,
+  ) => {
+    const addresses = typeof address === 'string' ? [address] : [...address];
+    const g = gesture ?? { kind: 'toggle' as const, exclusive: true, navigate: false };
+    if (g.kind === 'none' || g.kind === 'invert') return;
+    onVisualizationTargetsChange(prev => {
+      if (g.kind !== 'toggle') return prev;
+      const turnOn = g.exclusive
+        ? soloExclusiveTurnOn(prev, addresses)
+        : !addresses.every(a => prev.includes(a));
+      return applyToggleMany(prev, addresses, turnOn, g.exclusive);
+    });
+    if (g.kind === 'navigate' || (g.kind === 'toggle' && g.navigate)) {
+      setIsVisualizerOpen(true);
+      setIsFilterOpen(false);
+    }
   };
 
   // Quick-Filter edits its own window; the sidepanel window caps it only while in play.
@@ -373,8 +408,14 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
           {telegrams.length > 0 && (
             <button
               className="icon-button"
-              onClick={() => { setTelegrams([]); setMetadata(null); }}
-              title="Clear results"
+              onClick={e => {
+                const gesture = lossGesture(e, 'delete-only');
+                if (gesture === 'flash') { flashLoss(e.currentTarget); return; }
+                if (gesture !== 'delete') return;
+                setTelegrams([]);
+                setMetadata(null);
+              }}
+              title="Alt clears the loaded results"
               style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.4rem 0.85rem', border: '1px solid var(--border-color)', borderRadius: '7px', fontSize: '0.8125rem', color: 'var(--text-dim)' }}
             >
               <Trash2 size={16} /> Clear
@@ -528,6 +569,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
                 sortConfig={sortConfig}
                 onSort={handleSort}
                 activeFilters={activeFilters}
+                filterIconFilters={historyIconFilters}
                 onQuickFilter={handleQuickFilter}
                 onQuickVisualize={handleQuickVisualize}
                 quickFilterOpen={quickFilterOpen}

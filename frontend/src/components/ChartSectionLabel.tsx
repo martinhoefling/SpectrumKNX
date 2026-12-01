@@ -24,24 +24,26 @@ function AttributeText({ label }: { label: string }) {
 
 /**
  * Fold modifiers for outer groups, chart sections, and chart headers.
- * - `all`: Ctrl/Cmd — apply the same open/closed state to every peer.
- * - `exclusive`: Alt — open this item and collapse every peer.
+ * - `all`: Ctrl/Cmd — same open/closed state for every peer at this level.
+ * - `deep`: Alt — also apply that state to nested sub-branches.
+ * Both can be set together.
  */
-export type GroupFoldOpts = { all?: boolean; exclusive?: boolean };
+export type GroupFoldOpts = { all?: boolean; deep?: boolean; exclusive?: boolean };
 
-/** Map click/keyboard modifiers to fold opts (Alt wins over Ctrl). */
+/** Map click/keyboard modifiers to fold opts. Same map as tree chevrons. */
 // eslint-disable-next-line react-refresh/only-export-components -- shared fold modifier helper
 export function foldOptsFromEvent(e: {
   altKey: boolean;
   ctrlKey: boolean;
   metaKey: boolean;
 }): GroupFoldOpts | undefined {
-  if (e.altKey) return { exclusive: true };
-  if (e.ctrlKey || e.metaKey) return { all: true };
-  return undefined;
+  const all = e.ctrlKey || e.metaKey;
+  const deep = e.altKey;
+  if (!all && !deep) return undefined;
+  return { ...(all ? { all: true } : {}), ...(deep ? { deep: true } : {}) };
 }
 
-const FOLD_HINT = 'Ctrl-click: all · Alt-click: this only';
+const FOLD_HINT = 'Ctrl-click: same level · Alt-click: sub-branches';
 
 /** Section attribute under the grouping dropdown — right edge flush with the select. */
 export function ChartSectionLabel({
@@ -60,7 +62,7 @@ export function ChartSectionLabel({
   collapsed?: boolean;
   /**
    * Makes the row a fold control; chevron sits to the right of the attribute.
-   * Ctrl/Cmd-click sets `all`; Alt-click opens this section exclusively.
+   * Ctrl/Cmd-click sets `all`; Alt-click sets `deep`.
    */
   onToggle?: (opts?: GroupFoldOpts) => void;
 }) {

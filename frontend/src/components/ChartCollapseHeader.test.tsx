@@ -4,12 +4,12 @@ import { ChartCollapseHeader } from './ChartCollapseHeader';
 import { ChartOuterGroup } from './ChartOuterGroup';
 import { ChartSectionLabel } from './ChartSectionLabel';
 
-describe('Alt-click exclusive fold', () => {
-  test('chart header Alt-click passes exclusive', () => {
+describe('Alt-click deep fold', () => {
+  test('chart header Alt-click passes deep', () => {
     const onToggle = vi.fn();
     render(<ChartCollapseHeader title="Metrics" collapsed={false} onToggle={onToggle} />);
     fireEvent.click(screen.getByRole('button', { name: 'Collapse Metrics' }), { altKey: true });
-    expect(onToggle).toHaveBeenCalledWith({ exclusive: true });
+    expect(onToggle).toHaveBeenCalledWith({ deep: true });
   });
 
   test('chart header Ctrl-click passes all', () => {
@@ -27,13 +27,13 @@ describe('Alt-click exclusive fold', () => {
       </ChartOuterGroup>,
     );
     fireEvent.click(screen.getByRole('button', { name: 'Collapse Location: Living' }), { altKey: true });
-    expect(onToggle).toHaveBeenCalledWith({ exclusive: true });
+    expect(onToggle).toHaveBeenCalledWith({ deep: true });
   });
 
-  test('section label Alt-click passes exclusive', () => {
+  test('section label Alt-click passes deep', () => {
     const onToggle = vi.fn();
     render(<ChartSectionLabel label="Floor 1" collapsed={false} onToggle={onToggle} />);
     fireEvent.click(screen.getByRole('button', { name: 'Collapse Floor 1' }), { altKey: true });
-    expect(onToggle).toHaveBeenCalledWith({ exclusive: true });
+    expect(onToggle).toHaveBeenCalledWith({ deep: true });
   });
 });

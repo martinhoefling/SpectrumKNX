@@ -526,6 +526,8 @@ test('device and target rows toggle focus, visualize and last seen, and offer a 
   expect(focus).toHaveAttribute('aria-pressed', 'true');
   fireEvent.click(focus);
   expect(onFocusChange).toHaveBeenCalledWith([], 'pa');
+  expect(onNavigateFocus).not.toHaveBeenCalled();
+  fireEvent.click(focus, { altKey: true });
   expect(onNavigateFocus).toHaveBeenCalledWith('pa');
   fireEvent.click(focus, { ctrlKey: true });
   expect(onNavigateFocus).toHaveBeenCalledTimes(1);
@@ -546,7 +548,7 @@ test('device and target rows toggle focus, visualize and last seen, and offer a 
   expect(target.getByRole('button', { name: 'Visualize this GA' })).toHaveAttribute('aria-pressed', 'false');
   fireEvent.click(target.getByRole('button', { name: 'Toggle focus' }));
   expect(onFocusChange).toHaveBeenCalledWith(['0/1/2'], 'ga');
-  expect(onNavigateFocus).toHaveBeenCalledWith('ga');
+  expect(onNavigateFocus).toHaveBeenCalledTimes(1);
   fireEvent.click(target.getByRole('button', { name: 'Visualize this GA' }));
   expect(onVisualizedChange).toHaveBeenCalledWith(['0/1/2'], 'ga');
   expect(target.getByRole('button', { name: 'Colour of 0/1/2' }))
@@ -602,7 +604,7 @@ test('compact target rows offer send-to-GA and last-seen actions (#214)', () => 
   expect(onQuickLastSeen).toHaveBeenCalledWith('0/1/2', 'ga');
 });
 
-test('Alt-click on a Devices checkbox inverts every other leaf', () => {
+test('Alt-click on a Devices checkbox does not change the other leaves', () => {
   const options: FilterOptions = {
     ...GA_OPTIONS,
     sources: [
@@ -628,10 +630,9 @@ test('Alt-click on a Devices checkbox inverts every other leaf', () => {
   render(<Harness />);
   clickFlat('source');
   fireEvent.click(categorySection('source').getByRole('checkbox', { name: '1.2.3' }), { altKey: true });
-  // 1.2.3 stays on; 2.0.1 flips on; 3.0.1 flips off.
   expect(categorySection('source').getByRole('checkbox', { name: '1.2.3' })).toHaveAttribute('aria-checked', 'true');
-  expect(categorySection('source').getByRole('checkbox', { name: '2.0.1' })).toHaveAttribute('aria-checked', 'true');
-  expect(categorySection('source').getByRole('checkbox', { name: '3.0.1' })).toHaveAttribute('aria-checked', 'false');
+  expect(categorySection('source').getByRole('checkbox', { name: '2.0.1' })).toHaveAttribute('aria-checked', 'false');
+  expect(categorySection('source').getByRole('checkbox', { name: '3.0.1' })).toHaveAttribute('aria-checked', 'true');
 });
 
 test('selected Devices / Groups leaves keep action icons visible without hover', () => {
@@ -939,7 +940,7 @@ test('set checkbox toggles do not change the global master', () => {
       onFiltersEnabledChange={onFiltersEnabledChange}
     />,
   );
-  fireEvent.click(screen.getByRole('checkbox', { name: /Disable filter set Licht/ }));
+  fireEvent.click(screen.getByRole('checkbox', { name: /Disable filter set Licht/ }), { ctrlKey: true });
   expect(onFilterSetsChange).toHaveBeenCalledWith([
     expect.objectContaining({ id: a.id, enabled: false }),
     expect.objectContaining({ id: b.id, enabled: true }),
@@ -989,7 +990,7 @@ test('Reset all clears the entire filter set (no Ctrl+Power)', () => {
   expect(onFiltersChange).not.toHaveBeenCalled();
   expect(onFiltersEnabledChange).toHaveBeenCalledWith(false);
 
-  fireEvent.click(screen.getByRole('button', { name: 'Reset all' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Reset all' }), { altKey: true });
   expect(onFiltersChange).toHaveBeenCalledWith({
     ...DEFAULT_FILTERS,
     deltaBeforeMs: 1000,
@@ -1024,7 +1025,7 @@ test('Reset all also clears focus, visualize, last-seen and colours', () => {
       onLastSeenChange={onLastSeenChange}
     />,
   );
-  fireEvent.click(screen.getByRole('button', { name: 'Reset all' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Reset all' }), { altKey: true });
   expect(onFocusChange).toHaveBeenCalledWith([], 'ga');
   expect(onFocusChange).toHaveBeenCalledWith([], 'pa');
   expect(onVisualizedChange).toHaveBeenCalledWith([], 'ga');
@@ -1052,7 +1053,7 @@ test('Reset all collapses every category and nested tree', () => {
   openCategory('Type');
   expect(screen.getByText('Write')).toBeInTheDocument();
 
-  fireEvent.click(screen.getByRole('button', { name: 'Reset all' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Reset all' }), { altKey: true });
   settleClosingCategoryFolds();
 
   // Every collapsible category body is gone.
@@ -1086,7 +1087,7 @@ test('Reset all resets every category chrome and clears search', async () => {
   fireEvent.change(categoryBar('source').getByPlaceholderText('filter...'), { target: { value: 'licht' } });
   expect(categoryBar('source').getByPlaceholderText('filter...')).toHaveValue('licht');
 
-  fireEvent.click(screen.getByRole('button', { name: 'Reset all' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Reset all' }), { altKey: true });
   // Sections collapse — reopen Source to inspect its reset chrome.
   const sourceTitle = () => screen.getByRole('button', { name: 'Source' });
   await waitFor(() => expect(sourceTitle()).toHaveAttribute('aria-expanded', 'false'));
@@ -2058,7 +2059,7 @@ test('header Reset all and Plus align with filter-set ± (Write-to-bus parity)',
   fireEvent.click(setPlus, { ctrlKey: true });
   expect(onAdd).toHaveBeenLastCalledWith({ afterId: a.id });
 
-  // Ctrl+Minus initializes that set (keeps id/name); plain Minus removes when allowed.
+  // Ctrl+Minus initializes that set (keeps id/name); Alt removes it.
   // Clearing every category turns set Power off.
   fireEvent.click(screen.getByRole('button', { name: 'Remove filter set Licht' }), { ctrlKey: true });
   expect(onFilterSetsChange).toHaveBeenCalledWith([
@@ -2072,8 +2073,8 @@ test('header Reset all and Plus align with filter-set ± (Write-to-bus parity)',
   ]);
   expect(onRemove).not.toHaveBeenCalled();
 
-  fireEvent.click(reset);
-  // Drops every set and recreates the initial sole "Set 1" set.
+  fireEvent.click(reset, { altKey: true });
+  // Alt drops every set and recreates the initial sole "Set 1" set.
   expect(onFilterSetsChange).toHaveBeenCalledWith([
     expect.objectContaining({
       id: 'fs-default',
@@ -2470,7 +2471,7 @@ test('filter-set name input renames; Power toggles set.enabled', () => {
   ]);
 
   const setCheck = within(setEl).getByRole('checkbox', { name: /Disable filter set Licht|Disable filter set Set 1/ });
-  fireEvent.click(setCheck);
+  fireEvent.click(setCheck, { ctrlKey: true });
   expect(onFilterSetsChange).toHaveBeenLastCalledWith([
     expect.objectContaining({ id: a.id, enabled: false }),
     expect.objectContaining({ id: b.id }),

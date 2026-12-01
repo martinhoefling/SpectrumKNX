@@ -80,14 +80,14 @@ describe('colorGroupLegendClick', () => {
     expect(isSeriesHidden('1/1/2')).toBe(false);
   });
 
-  test('plain click hides the only visible member', () => {
+  test('plain click shows only this GA', () => {
     enforceColorGroupVisibility(['1/1/1', '1/1/2'], colorOf);
     colorGroupLegendClick('1/1/1', ['1/1/1', '1/1/2'], colorOf, {});
-    expect(isSeriesHidden('1/1/1')).toBe(true);
+    expect(isSeriesHidden('1/1/1')).toBe(false);
     expect(isSeriesHidden('1/1/2')).toBe(true);
   });
 
-  test('plain click on a visible member hides the whole colour group including extras', () => {
+  test('plain click on a visible member shows only that GA', () => {
     enforceColorGroupVisibility(['1/1/1', '1/1/2', '1/1/4'], colorOf);
     colorGroupLegendClick('1/1/2', ['1/1/1', '1/1/2', '1/1/4'], colorOf, { ctrlKey: true });
     colorGroupLegendClick('1/1/4', ['1/1/1', '1/1/2', '1/1/4'], colorOf, { ctrlKey: true });
@@ -98,14 +98,13 @@ describe('colorGroupLegendClick', () => {
     const { visibility } = colorGroupLegendClick('1/1/2', ['1/1/1', '1/1/2', '1/1/4'], colorOf, {});
     expect([...visibility.entries()]).toEqual([
       ['1/1/1', false],
-      ['1/1/2', false],
+      ['1/1/2', true],
       ['1/1/4', false],
     ]);
     expect(isSeriesHidden('1/1/1')).toBe(true);
-    expect(isSeriesHidden('1/1/2')).toBe(true);
+    expect(isSeriesHidden('1/1/2')).toBe(false);
     expect(isSeriesHidden('1/1/4')).toBe(true);
     expect(isColorGroupExtra('1/1/2')).toBe(false);
-    expect(enforceColorGroupVisibility(['1/1/1', '1/1/2', '1/1/4'], colorOf)).toBe(false);
   });
 
   test('ctrl-click shows a second blue without hiding the first', () => {
@@ -122,14 +121,15 @@ describe('colorGroupLegendClick', () => {
     expect(isColorGroupExtra('1/1/2')).toBe(true);
   });
 
-  test('solo colour toggles normally', () => {
-    colorGroupLegendClick('1/1/3', ['1/1/1', '1/1/3'], colorOf, {});
-    expect(isSeriesHidden('1/1/3')).toBe(true);
+  test('plain click solos one GA; Ctrl toggles that series', () => {
     colorGroupLegendClick('1/1/3', ['1/1/1', '1/1/3'], colorOf, {});
     expect(isSeriesHidden('1/1/3')).toBe(false);
+    expect(isSeriesHidden('1/1/1')).toBe(true);
+    colorGroupLegendClick('1/1/3', ['1/1/1', '1/1/3'], colorOf, { ctrlKey: true });
+    expect(isSeriesHidden('1/1/3')).toBe(true);
   });
 
-  test('alt-click shows only this GA and hides every other series', () => {
+  test('plain click shows only this GA and hides every other series', () => {
     enforceColorGroupVisibility(['1/1/1', '1/1/2', '1/1/3'], colorOf);
     colorGroupLegendClick('1/1/2', ['1/1/1', '1/1/2', '1/1/3'], colorOf, { ctrlKey: true });
     expect(isSeriesHidden('1/1/1')).toBe(false);
@@ -140,7 +140,7 @@ describe('colorGroupLegendClick', () => {
       '1/1/2',
       ['1/1/1', '1/1/2', '1/1/3'],
       colorOf,
-      { altKey: true, ctrlKey: true },
+      {},
     );
     expect([...visibility.entries()]).toEqual([
       ['1/1/1', false],
@@ -175,7 +175,8 @@ describe('colorGroupLegendClick', () => {
     expect(isSeriesHidden('1/1/4', 'sec-b')).toBe(false);
 
     colorGroupLegendClick('1/1/1', ['1/1/1', '1/1/2'], colorOf, {}, 'sec-a');
-    expect(isSeriesHidden('1/1/1', 'sec-a')).toBe(true);
+    expect(isSeriesHidden('1/1/1', 'sec-a')).toBe(false);
+    expect(isSeriesHidden('1/1/2', 'sec-a')).toBe(true);
     expect(isSeriesHidden('1/1/4', 'sec-b')).toBe(false);
   });
 });

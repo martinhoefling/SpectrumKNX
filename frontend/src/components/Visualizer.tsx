@@ -171,7 +171,7 @@ interface VisualizerProps {
   /** A click in a chart while following: stop following. */
   onPauseFollow?: () => void;
   /** Show a GA's telegrams in the telegram list (legend click, #521). */
-  onShowGaTelegrams?: (address: string) => void;
+  onShowGaTelegrams?: (address: string, jump?: boolean) => void;
   /** List overview inputs mirrored into the TimeBrush backdrop. */
   markedKeys?: readonly string[];
   markColorIndices?: MarkColorIndexMap;
@@ -901,30 +901,23 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   }
 
   const toggleOuterGroup = useCallback((secKey: string, opts?: GroupFoldOpts) => {
-    setOuterCollapsed(prev => {
-      if (opts?.exclusive) {
-        const m: Record<string, boolean> = {};
-        for (const key of outerKeysRef.current) {
-          const collapsed = key !== secKey;
-          m[key] = collapsed;
-          writeChartCollapsed(outerCollapsePref(key), collapsed);
-        }
-        return m;
+    const cur = outerCollapsed[secKey] === true;
+    const nextVal = !cur;
+    const keys = opts?.all ? outerKeysRef.current : [secKey];
+    const m: Record<string, boolean> = { ...outerCollapsed };
+    for (const key of keys) {
+      m[key] = nextVal;
+      writeChartCollapsed(outerCollapsePref(key), nextVal);
+    }
+    if (opts?.deep) {
+      for (const key of keys) {
+        const sec = outerSections.find(s => s.key === key);
+        for (const item of sec?.items ?? []) writeChartCollapsed(item.key, nextVal);
       }
-      const cur = prev[secKey] === true;
-      const nextVal = !cur;
-      if (opts?.all) {
-        const m: Record<string, boolean> = {};
-        for (const key of outerKeysRef.current) {
-          m[key] = nextVal;
-          writeChartCollapsed(outerCollapsePref(key), nextVal);
-        }
-        return m;
-      }
-      writeChartCollapsed(outerCollapsePref(secKey), nextVal);
-      return { ...prev, [secKey]: nextVal };
-    });
-  }, [outerCollapsePref]);
+      setFoldSync(n => n + 1);
+    }
+    setOuterCollapsed(m);
+  }, [outerCollapsePref, outerCollapsed, outerSections]);
 
   /** Chart keys in the same Obergruppe as `chartKey` (or all charts if ungrouped). */
   const peerKeysInOuterGroup = (chartKey: string): string[] => {

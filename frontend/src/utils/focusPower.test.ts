@@ -6,9 +6,9 @@ test('an empty address list turns focus power off', () => {
   expect(focusPowerAfterCount(0, 0)).toBe(false);
 });
 
-test('the first address turns focus power on', () => {
-  expect(focusPowerAfterCount(0, 1)).toBe(true);
-  expect(focusPowerAfterCount(0, 4)).toBe(true);
+test('the first address does not turn focus power on', () => {
+  expect(focusPowerAfterCount(0, 1)).toBeNull();
+  expect(focusPowerAfterCount(0, 4)).toBeNull();
 });
 
 test('adding or removing while some addresses remain leaves the switch', () => {

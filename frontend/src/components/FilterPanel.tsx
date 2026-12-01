@@ -97,7 +97,7 @@ import { TtDirectionLabel } from './TtCellLabels';
 import { ttAddrClass, ttAddrSubtitleClass, ttDptKeyClass, ttDptSubtitleClass, ttTypeClass } from '../utils/telegramCellStyles';
 import { toggleButtonColors } from './filterControls';
 import { useStickyChecked } from '../hooks/useStickyChecked';
-import { applyToggle, checkboxTitle, invertOthers, isAltInvertClick, type ToggleGesture } from '../utils/toggleClick';
+import { applyToggle, applyToggleMany, checkboxGesture, checkboxTitle, flashLoss, lossGesture, soloExclusiveTurnOn, type ToggleGesture } from '../utils/toggleClick';
 import { LeafQuickActions } from './telegramCell';
 import { useCollapse } from '../hooks/useCollapse';
 import {
@@ -1862,14 +1862,14 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
   const toggle = <T extends string | number>(list: T[], value: T): T[] =>
     list.includes(value) ? list.filter(v => v !== value) : [...list, value];
 
-  /** Leaf checkbox: Alt inverts every other leaf in `domain`; otherwise toggles `value`. */
+  /** Leaf checkbox. Plain toggles this leaf. Ctrl keeps the others (same toggle). Alt does nothing. */
   const toggleLeaf = (
     list: string[],
-    domain: readonly string[],
+    _domain: readonly string[],
     value: string,
     e?: React.MouseEvent,
   ): string[] => {
-    if (e && isAltInvertClick(e)) return invertOthers(list, domain, value);
+    if (e && checkboxGesture(e).kind === 'none') return list;
     return toggle(list, value);
   };
 
@@ -2073,6 +2073,21 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
    * Wipe every filter set, recreate the initial sole set, collapse chrome, master off.
    * Without multi-set props: clear the single ActiveFilters blob (legacy / History).
    */
+  /** Ctrl on Reset all: empty every set and keep the sets. */
+  const clearSelectionsKeepSets = useCallback(() => {
+    if (!filterSets || !onFilterSetsChange) {
+      onFiltersChange(resetFilterValues(activeFilters));
+      return;
+    }
+    const next = filterSets.map(s => {
+      const cleared = cloneActiveFilters(resetFilterValues(s.filters));
+      return withFilterSetEnabledFromCategories(s, cleared, s.filters);
+    });
+    onFilterSetsChange(next);
+    const active = next.find(s => s.id === resolvedActiveFilterSetId) ?? next[0];
+    if (active) onFiltersChange(active.filters);
+  }, [activeFilters, filterSets, onFilterSetsChange, onFiltersChange, resolvedActiveFilterSetId]);
+
   const resetAllFilters = useCallback(() => {
     // Fresh arrays — never alias DEFAULT_FILTERS leaf lists into a live set.
     // Side-panel before/after come back as 1000 ms. Quick-Filter before/after stay.
@@ -2218,10 +2233,11 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
       : kind === 'visualize'
         ? onVisualizedChange
         : onLastSeenChange;
-    apply?.(applyToggle(current, address, !current.includes(address), gesture.exclusive), mode);
-    // A plain click on the side-panel focus toggle follows that side in the
-    // Focus panel (Source → Sources, Target → Targets). Ctrl stays put.
-    if (gesture.navigate || (kind === 'focus' && gesture.exclusive)) navigate();
+    const turnOn = gesture.exclusive
+      ? soloExclusiveTurnOn(current, [address])
+      : !current.includes(address);
+    apply?.(applyToggle(current, address, turnOn, gesture.exclusive), mode);
+    if (gesture.navigate) navigate();
   };
 
   /** Colour plus the focus / visualize / last-seen toggles for one device or GA leaf. */
@@ -2290,17 +2306,11 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
         : kind === 'visualize'
           ? onVisualizedChange
           : onLastSeenChange;
-      const allOn = addresses.every(a => current.includes(a));
-      const turnOn = !allOn;
-      if (gesture.exclusive) {
-        apply?.(turnOn ? [...addresses] : [], mode);
-      } else if (turnOn) {
-        apply?.([...new Set([...current, ...addresses])], mode);
-      } else {
-        const drop = new Set(addresses);
-        apply?.(current.filter(a => !drop.has(a)), mode);
-      }
-      if (gesture.navigate || (kind === 'focus' && gesture.exclusive)) navigate();
+      const turnOn = gesture.exclusive
+        ? soloExclusiveTurnOn(current, addresses)
+        : !addresses.every(a => current.includes(a));
+      apply?.(applyToggleMany(current, addresses, turnOn, gesture.exclusive), mode);
+      if (gesture.navigate) navigate();
     };
     return {
       pin,
@@ -2828,8 +2838,13 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
           <button
             type="button"
             className="icon-button"
-            onClick={resetAllFilters}
-            title="Reset all · remove every filter set and start with a fresh one"
+            onClick={e => {
+              const gesture = lossGesture(e);
+              if (gesture === 'flash') { flashLoss(e.currentTarget); return; }
+              if (gesture === 'reset') { clearSelectionsKeepSets(); return; }
+              if (gesture === 'delete') resetAllFilters();
+            }}
+            title="Ctrl clears every set · Alt removes every set"
             aria-label="Reset all"
             style={{
               color: 'var(--text-dim)',
@@ -2972,9 +2987,20 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
                           state={setOn ? 'on' : 'off'}
                           label={setCheckTitle}
                           title={setCheckTitle}
-                          onChange={() => {
+                          onChange={(_target, e) => {
                             selectFilterSet(set.id);
-                            toggleFilterSetEnabled(set.id);
+                            if (!filterSets || !onFilterSetsChange) return;
+                            if (e.altKey || e.shiftKey) return;
+                            if (e.ctrlKey || e.metaKey) {
+                              toggleFilterSetEnabled(set.id);
+                              return;
+                            }
+                            const enabled = filterSets.filter(s => s.enabled !== false);
+                            const sole = enabled.length === 1 && enabled[0]?.id === set.id;
+                            onFilterSetsChange(filterSets.map(s => ({
+                              ...s,
+                              enabled: sole ? false : s.id === set.id,
+                            })));
                           }}
                         />
                       </span>
@@ -3072,7 +3098,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
                             type="button"
                             className="icon-button"
                             title={canRemoveSets
-                              ? `Remove filter set ${label} · Ctrl resets to empty`
+                              ? `Ctrl resets filter set ${label} · Alt removes it`
                               : `Ctrl resets filter set ${label} · at least one set is required`}
                             aria-label={canRemoveSets
                               ? `Remove filter set ${label}`
@@ -3080,12 +3106,10 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
                             aria-disabled={!canRemoveSets ? true : undefined}
                             onClick={e => {
                               e.stopPropagation();
-                              if (e.ctrlKey || e.metaKey) {
-                                initializeFilterSet(set.id);
-                                return;
-                              }
-                              if (!canRemoveSets) return;
-                              onRemoveFilterSet(set.id);
+                              const gesture = lossGesture(e, canRemoveSets ? 'reset-or-delete' : 'reset-or-delete');
+                              if (gesture === 'flash') { flashLoss(e.currentTarget); return; }
+                              if (gesture === 'reset') { initializeFilterSet(set.id); return; }
+                              if (gesture === 'delete' && canRemoveSets) onRemoveFilterSet(set.id);
                             }}
                             style={{
                               color: canRemoveSets

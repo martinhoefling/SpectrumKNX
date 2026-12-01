@@ -85,6 +85,8 @@ export interface FocusPanelProps {
   targetFocusOn?: boolean;
   onNavigateFocus?: () => void;
   onNavigateList?: () => void;
+  /** Focus-filter Alt reached the telegram list; arm the column header when set. */
+  onFocusFilterNavigate?: (armed: boolean) => void;
   onNavigateVisualizer?: () => void;
   onNavigateLastSeen?: () => void;
 }
@@ -141,6 +143,7 @@ export const FocusPanel = memo(function FocusPanel({
   targetFocusOn = false,
   onNavigateFocus,
   onNavigateList,
+  onFocusFilterNavigate,
   onNavigateVisualizer,
   onNavigateLastSeen,
 }: FocusPanelProps) {
@@ -322,6 +325,7 @@ export const FocusPanel = memo(function FocusPanel({
         onQuickFilterChange={isGa ? onFocusFilterGasChange : onFocusFilterDevicesChange}
         onNavigateFocus={onNavigateFocus}
         onNavigateList={onNavigateList}
+        onFocusFilterNavigate={onFocusFilterNavigate}
         onNavigateVisualizer={onNavigateVisualizer}
         onNavigateLastSeen={onNavigateLastSeen}
       />

@@ -148,38 +148,38 @@ test('wheel over the marks pill scrolls the port and does not activate a button'
   expect(railMarked(container).filter(Boolean)).toHaveLength(2);
 
   scrollBy.mockClear();
-  fireEvent.wheel(screen.getByTitle('Clear all marks'), { deltaY: -30, deltaX: 0 });
+  fireEvent.wheel(screen.getByTitle('Alt clears all marks'), { deltaY: -30, deltaX: 0 });
   expect(scrollBy).toHaveBeenCalledWith({ top: -30, left: 0 });
   expect(railMarked(container).filter(Boolean)).toHaveLength(2);
-  expect(screen.getByTitle('Clear all marks')).toBeInTheDocument();
+  expect(screen.getByTitle('Alt clears all marks')).toBeInTheDocument();
 });
 
 test('marks pill counts selection ∪ rail marks and clear wipes both', () => {
   const { container } = renderTable();
-  expect(screen.queryByTitle('Clear all marks')).not.toBeInTheDocument();
+  expect(screen.queryByTitle('Alt clears all marks')).not.toBeInTheDocument();
 
   // Selection alone shows the pill (implicit mark).
   fireEvent.click(rows(container)[0]);
-  expect(screen.getByTitle('Clear all marks')).toHaveTextContent('Clear 1 mark');
+  expect(screen.getByTitle('Alt clears all marks')).toHaveTextContent('Clear 1 mark');
 
   fireEvent.click(rows(container)[2], { ctrlKey: true });
-  expect(screen.getByTitle('Clear all marks')).toHaveTextContent('Clear 2 marks');
+  expect(screen.getByTitle('Alt clears all marks')).toHaveTextContent('Clear 2 marks');
 
   // Rail-marking a selected row marks the whole selection — still no double-count.
   fireEvent.click(rail(rows(container)[0]));
   expect(railMarked(container).filter(Boolean)).toHaveLength(2);
-  expect(screen.getByTitle('Clear all marks')).toHaveTextContent('Clear 2 marks');
+  expect(screen.getByTitle('Alt clears all marks')).toHaveTextContent('Clear 2 marks');
 
   // A rail mark outside the selection adds one.
   fireEvent.click(rail(rows(container)[4]));
-  expect(screen.getByTitle('Clear all marks')).toHaveTextContent('Clear 3 marks');
+  expect(screen.getByTitle('Alt clears all marks')).toHaveTextContent('Clear 3 marks');
   expect(railMarked(container).filter(Boolean)).toHaveLength(3);
   expect(selected(container)).toEqual([true, false, true, false, false]);
 
-  fireEvent.click(screen.getByTitle('Clear all marks'));
+  fireEvent.click(screen.getByTitle('Alt clears all marks'), { altKey: true });
   expect(railMarked(container).filter(Boolean)).toHaveLength(0);
   expect(selected(container)).toEqual([false, false, false, false, false]);
-  expect(screen.queryByTitle('Clear all marks')).not.toBeInTheDocument();
+  expect(screen.queryByTitle('Alt clears all marks')).not.toBeInTheDocument();
 });
 
 test('clicking a row still pauses live-following (#266) while selecting it', () => {
@@ -199,7 +199,7 @@ test('prev/next-mark arrows appear with rail marks or selection and stop live-fo
   // Selection alone is enough for the jump arrows.
   fireEvent.click(rows(container)[1]);
   expect(screen.getByTitle('Jump to next mark')).toBeInTheDocument();
-  fireEvent.click(screen.getByTitle('Clear all marks'));
+  fireEvent.click(screen.getByTitle('Alt clears all marks'), { altKey: true });
 
   fireEvent.click(rail(rows(container)[1]));
   fireEvent.click(rail(rows(container)[3]));

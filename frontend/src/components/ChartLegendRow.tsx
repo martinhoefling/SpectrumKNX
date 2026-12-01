@@ -15,8 +15,8 @@ interface ChartLegendRowProps {
   hidden?: boolean;
   /** Extra title hint (e.g. Ctrl-click for same-colour siblings). */
   toggleTitle?: string;
-  /** Click on the GA name: show that GA's telegrams in the list (#521). */
-  onGaClick?: (address: string) => void;
+  /** Click on the GA name fills the Visualization set. Alt also opens the telegram list. */
+  onGaClick?: (address: string, jump?: boolean) => void;
   /**
    * GA has a Focus/filter swatch colour: draw the dot at Focus size (14px).
    * Without a swatch the dot is smaller, still centered in the same slot so
@@ -165,8 +165,8 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
             pointerEvents: 'auto',
             cursor: onGaClick ? 'pointer' : undefined,
           }}
-          title={onGaClick ? `${name} (${address}) – show telegrams` : `${name} (${address})`}
-          onClick={onGaClick ? () => onGaClick(address) : undefined}
+          title={onGaClick ? `${name} (${address}) – Alt shows telegrams` : `${name} (${address})`}
+          onClick={onGaClick ? (e) => { e.stopPropagation(); onGaClick(address, e.altKey); } : undefined}
         >
           {name}
         </div>

@@ -30,6 +30,7 @@ import { deriveLiveTelegramView, type LiveTelegramView } from './utils/liveTeleg
 import { filtersVisibleRows } from './utils/selectVisibleTelegrams';
 import { markReasonsForList } from './utils/markReasons';
 import { focusPowerAfterCount } from './utils/focusPower';
+import { applyToggleMany, flashLoss, lossGesture, soloExclusiveTurnOn, type ToggleGesture } from './utils/toggleClick';
 import { Play, Pause, Download, Trash2, LineChart, ChevronLeft, ChevronRight, AlertTriangle, Sun, Moon, Monitor, Sparkles, Clock, List, Search } from 'lucide-react';
 import { getPref, setPref } from './utils/prefs';
 import { getLabel, getFileName } from './utils/labels';
@@ -113,8 +114,11 @@ import {
   hasActiveFilters,
   masterEnabledFromFilterSetTransition,
   TELEGRAM_LIST_FILTER_SET_NAME,
+  BUILDING_STRUCTURE_FILTER_SET_NAME,
+  LAST_SEEN_FILTER_SET_NAME,
+  VISUALIZATION_FILTER_SET_NAME,
   findFilterSetByName,
-  toggleNamedFilterSetValue,
+  writeNamedFilterSetValues,
   type ActiveFilters,
   type AddFilterSetOpts,
   type FilterOptions,
@@ -123,10 +127,6 @@ import {
 } from './types/filters';
 
 declare const __APP_VERSION__: string;
-
-function toggleAddressList(prev: string[], address: string): string[] {
-  return prev.includes(address) ? prev.filter(a => a !== address) : [...prev, address];
-}
 
 // Remembers the latest version the user already dismissed, so the popup shows
 // once per new release rather than on every load.
@@ -1155,13 +1155,14 @@ function App() {
     });
   }, []);
 
-  // Row filter icons (and Focus device filter) toggle the named "Telegram List"
-  // set — create it when missing, then set/clear the value there.
-  const handleQuickFilter = useCallback((key: 'sources' | 'targets' | 'types' | 'dpts', value: string | number) => {
+  const writeNamedFilter = useCallback((
+    name: string,
+    key: 'sources' | 'targets' | 'types' | 'dpts',
+    values: readonly (string | number)[],
+    mode: 'exclusive' | 'add' | 'toggle' | 'collect',
+  ) => {
     setFilterSets(prev => {
-      const { sets, activeId } = toggleNamedFilterSetValue(
-        prev, TELEGRAM_LIST_FILTER_SET_NAME, key, value,
-      );
+      const { sets, activeId } = writeNamedFilterSetValues(prev, name, key, values, mode);
       pendingActiveFilterSetIdRef.current = activeId;
       return ensureSoleFilterSetActive(
         sets.map(s => ({ ...s, filters: clampQfDeltaToMax(withTimeDelta(s.filters, timeDelta)) })),
@@ -1170,33 +1171,107 @@ function App() {
     setIsFilterOpen(true);
   }, [timeDelta]);
 
+  // Row filter icons toggle the named "Telegram List" set. Plain is exclusive
+  // in that category, Ctrl adds or removes the given values.
+  const handleQuickFilter = useCallback((
+    key: 'sources' | 'targets' | 'types' | 'dpts',
+    value: string | number | readonly (string | number)[],
+    gesture?: ToggleGesture,
+  ) => {
+    const values = Array.isArray(value) ? value : [value];
+    if (gesture?.kind === 'navigate') {
+      setIsFilterOpen(true);
+      return;
+    }
+    const exclusive = !gesture || (gesture.kind === 'toggle' && gesture.exclusive);
+    writeNamedFilter(TELEGRAM_LIST_FILTER_SET_NAME, key, values, exclusive ? 'exclusive' : 'collect');
+    if (gesture?.kind === 'toggle' && gesture.navigate) setIsFilterOpen(true);
+  }, [writeNamedFilter]);
+
   /** Selections that light the Telegram List row filter icons. */
   const telegramListFilterIcons = useMemo(() => {
     const set = findFilterSetByName(filterSets, TELEGRAM_LIST_FILTER_SET_NAME);
     return set?.filters ?? emptyActiveFilters();
   }, [filterSets]);
 
-  const handleQuickVisualize = useCallback((address: string, mode: 'ga' | 'pa' = 'ga') => {
+  const applyAddressGesture = (
+    prev: string[],
+    addresses: readonly string[],
+    gesture: ToggleGesture | undefined,
+  ): { next: string[]; navigate: boolean } | null => {
+    const g = gesture ?? { kind: 'toggle' as const, exclusive: true, navigate: false };
+    if (g.kind === 'none' || g.kind === 'invert') return null;
+    if (g.kind === 'navigate') return { next: prev, navigate: true };
+    const turnOn = g.exclusive
+      ? soloExclusiveTurnOn(prev, addresses)
+      : !addresses.every(a => prev.includes(a));
+    return { next: applyToggleMany(prev, addresses, turnOn, g.exclusive), navigate: g.navigate };
+  };
+
+  const handleQuickVisualize = useCallback((
+    address: string | readonly string[],
+    mode: 'ga' | 'pa' = 'ga',
+    gesture?: ToggleGesture,
+  ) => {
+    const addresses = typeof address === 'string' ? [address] : address;
+    const apply = (prev: string[]) => applyAddressGesture(prev, addresses, gesture);
     if (mode === 'pa') {
-      setVisualizedDevices(prev => toggleAddressList(prev, address));
+      setVisualizedDevices(prev => {
+        const step = apply(prev);
+        if (!step) return prev;
+        if (step.navigate) queueMicrotask(() => { goMonitor(); setActivePanel('visualizer'); });
+        return step.next;
+      });
     } else {
-      setSelectedVisualizationTargets(prev => toggleAddressList(prev, address));
+      setSelectedVisualizationTargets(prev => {
+        const step = apply(prev);
+        if (!step) return prev;
+        if (step.navigate) queueMicrotask(() => { goMonitor(); setActivePanel('visualizer'); });
+        return step.next;
+      });
     }
-    goMonitor();
-    setActivePanel('visualizer');
   }, [goMonitor]);
 
-  const handleRowFocus = useCallback((address: string, mode: 'ga' | 'pa') => {
-    if (mode === 'pa') setFocusDevices(prev => toggleAddressList(prev, address));
-    else setFocusGas(prev => toggleAddressList(prev, address));
-    setFocusTab(mode);
-    setIsFocusOpen(true);
+  const handleRowFocus = useCallback((
+    address: string | readonly string[],
+    mode: 'ga' | 'pa',
+    gesture?: ToggleGesture,
+  ) => {
+    const addresses = typeof address === 'string' ? [address] : address;
+    const apply = (prev: string[]) => applyAddressGesture(prev, addresses, gesture);
+    const setter = mode === 'pa' ? setFocusDevices : setFocusGas;
+    setter(prev => {
+      const step = apply(prev);
+      if (!step) return prev;
+      if (step.navigate) queueMicrotask(() => { setFocusTab(mode); setIsFocusOpen(true); });
+      return step.next;
+    });
   }, []);
 
-  const handleRowFocusFilter = useCallback((address: string, mode: 'ga' | 'pa') => {
-    if (mode === 'pa') setFocusFilterDevices(prev => toggleAddressList(prev, address));
-    else setFocusFilterGas(prev => toggleAddressList(prev, address));
-  }, []);
+  const handleRowFocusFilter = useCallback((
+    address: string | readonly string[],
+    mode: 'ga' | 'pa',
+    gesture?: ToggleGesture,
+  ) => {
+    const addresses = typeof address === 'string' ? [address] : address;
+    const setter = mode === 'pa' ? setFocusFilterDevices : setFocusFilterGas;
+    setter(prev => {
+      const step = applyAddressGesture(prev, addresses, gesture);
+      if (!step) return prev;
+      const armed = (gesture?.kind === 'navigate' ? prev : step.next).length > 0;
+      if (gesture?.kind === 'navigate' || gesture?.kind === 'toggle' && gesture.navigate) {
+        queueMicrotask(() => {
+          goMonitor();
+          setActivePanel('list');
+          if (armed) {
+            if (mode === 'pa') setSourceFocusOn(true);
+            else setTargetFocusOn(true);
+          }
+        });
+      }
+      return step.next;
+    });
+  }, [goMonitor]);
 
   const openSettings = useCallback(() => openWorkspaceSettings(), [openWorkspaceSettings]);
 
@@ -1372,42 +1447,41 @@ function App() {
     setSendPanelCommand(null);
   }, []);
 
-  const handleQuickLastSeen = useCallback((address: string | string[], mode: 'ga' | 'pa') => {
-    const next = Array.isArray(address) ? address : [address];
-    setLastSeenAddresses(prev => (
-      prev.length === next.length && prev.every((a, i) => a === next[i]) ? prev : next
-    ));
-    setLastSeenMode(prev => (prev === mode ? prev : mode));
-    goMonitor();
-    setActivePanel('lastseen');
+  const handleQuickLastSeen = useCallback((
+    address: string | readonly string[],
+    mode: 'ga' | 'pa',
+    gesture?: ToggleGesture,
+  ) => {
+    const addresses = typeof address === 'string' ? [address] : [...address];
+    const setter = mode === 'ga' ? setFocusLastSeenGas : setFocusLastSeenDevices;
+    setter(prev => {
+      const step = applyAddressGesture(prev, addresses, gesture);
+      if (!step) return prev;
+      if (step.navigate) {
+        queueMicrotask(() => {
+          setLastSeenMode(mode);
+          setLastSeenAddresses(step.next);
+          goMonitor();
+          setActivePanel('lastseen');
+        });
+      } else {
+        setLastSeenMode(mode);
+        setLastSeenAddresses(step.next);
+      }
+      return step.next;
+    });
   }, [goMonitor]);
 
-  // Add all of a KO's connected group addresses to the target filter (union).
-  // Several devices as sources at once, e.g. all devices of a trade (#420).
-  const handleFilterDevices = useCallback((addresses: string[]) => {
-    handleFiltersChange(prev => ({
-      ...prev,
-      sources: [...new Set([...prev.sources, ...addresses])],
-    }));
-    setIsFilterOpen(true);
-  }, [handleFiltersChange]);
-
-  const handleFilterGAs = useCallback((addresses: string[]) => {
-    handleFiltersChange(prev => ({
-      ...prev,
-      targets: [...new Set([...prev.targets, ...addresses])],
-    }));
-    setIsFilterOpen(true);
-  }, [handleFiltersChange]);
-
-  // Click a GA name in a chart legend: add it to the target filter, make sure
+  // Click a GA name in a chart legend: add it to the Visualization set. Alt jumps.
   // filtering is on and show the newest telegrams in the list (#521).
-  const handleShowGaTelegrams = useCallback((address: string) => {
-    handleFilterGAs([address]);
+  const handleShowGaTelegrams = useCallback((address: string, jump = false) => {
+    writeNamedFilter(VISUALIZATION_FILTER_SET_NAME, 'targets', [address], 'add');
+    if (!jump) return;
     setFiltersEnabled(true);
     handleListFollowChange(true);
+    goMonitor();
     setActivePanel('list');
-  }, [handleFilterGAs, handleListFollowChange]);
+  }, [writeNamedFilter, handleListFollowChange, goMonitor]);
 
   // Time-Delta-Context window, now edited from the telegram list's DELTA TIME
   // quick-filter cell rather than the filter pane (#309, #371).
@@ -1649,13 +1723,16 @@ function App() {
         {/* Buffer-related actions live with the count (#284): clear + load history */}
         <button
           className="icon-button"
-          onClick={() => {
+          onClick={e => {
+            const gesture = lossGesture(e, 'delete-only');
+            if (gesture === 'flash') { flashLoss(e.currentTarget); return; }
+            if (gesture !== 'delete') return;
             setPauseMode('auto');
             setCachePaused(true);
             setListFollow(false);
             void clearTelegrams();
           }}
-          title="Clear (also wipes the local telegram cache)"
+          title="Alt clears the list and the local telegram cache"
           style={{ color: 'var(--text-dim)', padding: 0, display: 'inline-flex' }}
         >
           <Trash2 size={15} />
@@ -2115,9 +2192,15 @@ function App() {
           <LatestTelegram>{latestTelegram => (
             <BuildingOverlay
               onClose={() => goMonitor()}
-              onFilterDevice={(pa) => handleQuickFilter('sources', pa)}
-              onFilterDevices={handleFilterDevices}
-              onFilterGAs={handleFilterGAs}
+              onFilterDevice={(pa, exclusive = true) => writeNamedFilter(
+                BUILDING_STRUCTURE_FILTER_SET_NAME, 'sources', [pa], exclusive ? 'exclusive' : 'collect',
+              )}
+              onFilterDevices={(pas, exclusive = true) => writeNamedFilter(
+                BUILDING_STRUCTURE_FILTER_SET_NAME, 'sources', pas, exclusive ? 'exclusive' : 'collect',
+              )}
+              onFilterGAs={(addresses, exclusive = true) => writeNamedFilter(
+                BUILDING_STRUCTURE_FILTER_SET_NAME, 'targets', addresses, exclusive ? 'exclusive' : 'collect',
+              )}
               onLastSeen={handleQuickLastSeen}
               onVisualizeGAs={handleVisualizeGAs}
               onDeviceStatus={setStatusDevice}
@@ -2447,8 +2530,12 @@ function App() {
                     autoRefresh={lastSeenLive}
                     onAutoRefreshChange={setLastSeenLive}
                     onSelectionChange={(mode, addresses) => handleLeafLastSeenChange(addresses, mode)}
-                    onFilterDevice={(pa) => handleQuickFilter('sources', pa)}
-                    onFilterGAs={handleFilterGAs}
+                    onFilterDevice={(pa, exclusive = true) => writeNamedFilter(
+                      LAST_SEEN_FILTER_SET_NAME, 'sources', [pa], exclusive ? 'exclusive' : 'collect',
+                    )}
+                    onFilterGAs={(addresses, exclusive = true) => writeNamedFilter(
+                      LAST_SEEN_FILTER_SET_NAME, 'targets', addresses, exclusive ? 'exclusive' : 'collect',
+                    )}
                     onVisualizeGAs={handleVisualizeGAs}
                     onGotoTelegram={handleGotoTelegram}
                   />
@@ -2647,6 +2734,12 @@ function App() {
                   visualizedDevices={visualizedDevices}
                   onVisualizedDevicesChange={setVisualizedDevices}
                   onNavigateList={navigateToList}
+                  onFocusFilterNavigate={(armed) => {
+                    navigateToList();
+                    if (!armed) return;
+                    if (focusTab === 'pa') setSourceFocusOn(true);
+                    else setTargetFocusOn(true);
+                  }}
                   onNavigateVisualizer={navigateToVisualizer}
                   onNavigateLastSeen={navigateToLastSeen}
                   onNavigateFocus={openFocusPane}

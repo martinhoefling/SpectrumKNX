@@ -8,7 +8,7 @@ import type { FilterOption } from '../types/filters';
 import type { Telegram } from '../hooks/useWebSocket';
 import { patchFilterPanelUi, readFilterPanelUi, TREE_ALL_COLLAPSED, treeAllCollapsedKey } from '../utils/filterPanelUi';
 import type { Tristate, TristateTarget } from '../utils/tristate';
-import { checkboxTitle, invertOthers, isAltInvertClick } from '../utils/toggleClick';
+import { checkboxGesture, checkboxTitle, invertOthers } from '../utils/toggleClick';
 import { BadgeColumn, FilterCountBadge, sumLeafCounts } from './BadgeColumn';
 
 interface KnxAddressTreeProps {
@@ -83,7 +83,7 @@ interface LeafRowProps {
 const LEAF_ICON_SLOT = '1.625rem';
 
 const LeafRow: React.FC<LeafRowProps> = ({
-  address, name, keyColCh: colCh, dptMain, dptSub, checked, count, onToggle, onInvertOthers, onLastSeen, isGA, writeEnabled, onGotoTelegram,
+  address, name, keyColCh: colCh, dptMain, dptSub, checked, count, onToggle, onInvertOthers: _onInvertOthers, onLastSeen, isGA, writeEnabled, onGotoTelegram,
   panelMatched = false, jobActive = false, actions, pinActions = false, reserveNameLine = true,
 }) => {
   const [hovered, setHovered] = useState(false);
@@ -111,10 +111,7 @@ const LeafRow: React.FC<LeafRowProps> = ({
           title={checkboxTitle('Toggle filter')}
           onChange={(target, e) => {
             if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) e.preventDefault();
-            if (isAltInvertClick(e)) {
-              onInvertOthers();
-              return;
-            }
+            if (checkboxGesture(e).kind !== 'toggle') return;
             if ((target === 'on') !== checked) onToggle();
           }}
         />

@@ -68,6 +68,7 @@ import {
 } from '../utils/quickFilter';
 import { useTargetColors } from '../utils/targetColors';
 import { anchorKey } from '../utils/anchorKey';
+import { flashLoss, lossGesture, toggleGesture, type ToggleGesture } from '../utils/toggleClick';
 import {
   bucketOverview,
   overviewSample,
@@ -135,14 +136,18 @@ interface TelegramTableProps {
    * The live list passes the "Telegram List" filter-set selections.
    */
   filterIconFilters?: Pick<ActiveFilters, 'sources' | 'targets' | 'types' | 'dpts'>;
-  onQuickFilter: (key: 'sources' | 'targets' | 'types' | 'dpts', value: string | number) => void;
+  onQuickFilter: (
+    key: 'sources' | 'targets' | 'types' | 'dpts',
+    value: string | number | readonly (string | number)[],
+    gesture?: ToggleGesture,
+  ) => void;
   /** Visualize a GA (`ga`) or device (`pa`). */
-  onQuickVisualize: (address: string, mode?: 'ga' | 'pa') => void;
-  onQuickLastSeen?: (address: string, mode: 'ga' | 'pa') => void;
+  onQuickVisualize: (address: string | readonly string[], mode?: 'ga' | 'pa', gesture?: ToggleGesture) => void;
+  onQuickLastSeen?: (address: string | readonly string[], mode: 'ga' | 'pa', gesture?: ToggleGesture) => void;
   /** Toggle Focus selection for a device (`pa`) or GA (`ga`). */
-  onRowFocus?: (address: string, mode: 'ga' | 'pa') => void;
+  onRowFocus?: (address: string | readonly string[], mode: 'ga' | 'pa', gesture?: ToggleGesture) => void;
   /** Toggle Focus-panel filter for a device (`pa`) or GA (`ga`). */
-  onRowFocusFilter?: (address: string, mode: 'ga' | 'pa') => void;
+  onRowFocusFilter?: (address: string | readonly string[], mode: 'ga' | 'pa', gesture?: ToggleGesture) => void;
   /** Enables the per-row "Send to this GA" quick popover; true only when the bus is writable (#214). */
   canSend?: boolean;
   /** Jump from the send popover's last-value timestamp to the telegram list. */
@@ -764,6 +769,24 @@ function QfDeltaMsField({
   );
 }
 
+function rowToggle(
+  e: React.MouseEvent,
+  actions: RowActions,
+  rowKey: string,
+  field: RowField,
+  clicked: string | number,
+): { gesture: ToggleGesture; values: (string | number)[] } | null {
+  e.stopPropagation();
+  const gesture = toggleGesture(e);
+  if (gesture.kind === 'none') return null;
+  if (gesture.kind === 'navigate') return { gesture, values: [clicked] };
+  const keys = selectionTargets(actions.selectedKeys(), rowKey);
+  const raw = keys
+    .map(k => actions.rowValue(k, field))
+    .filter((v): v is string | number => v != null && v !== '');
+  return { gesture, values: raw.length > 0 ? [...new Set(raw)] : [clicked] };
+}
+
 // ── Row cells ────────────────────────────────────────────────────────────────
 // The cells of one row, rendered only when something that row shows changed.
 // The table itself renders on every scroll step and every list update; with
@@ -771,14 +794,22 @@ function QfDeltaMsField({
 // buttons and a send trigger per row — although only the new row was new.
 
 /** What a row can ask the table to do. One object for the table's lifetime. */
+type RowField = 'source' | 'target' | 'type' | 'dpt';
+
 interface RowActions {
   /** Toggle one Δt side; Ctrl/Cmd toggles both sides for the selection. */
   contextSideClick: (e: React.MouseEvent, key: string, side: 'before' | 'after') => void;
-  quickFilter: (key: 'sources' | 'targets' | 'types' | 'dpts', value: string | number) => void;
-  quickLastSeen: (address: string, mode: 'ga' | 'pa') => void;
-  quickVisualize: (address: string, mode: 'ga' | 'pa') => void;
-  rowFocus: (address: string, mode: 'ga' | 'pa') => void;
-  rowFocusFilter: (address: string, mode: 'ga' | 'pa') => void;
+  selectedKeys: () => readonly string[];
+  rowValue: (key: string, field: RowField) => string | number | null;
+  quickFilter: (
+    key: 'sources' | 'targets' | 'types' | 'dpts',
+    value: readonly (string | number)[],
+    gesture: ToggleGesture,
+  ) => void;
+  quickLastSeen: (address: readonly string[], mode: 'ga' | 'pa', gesture: ToggleGesture) => void;
+  quickVisualize: (address: readonly string[], mode: 'ga' | 'pa', gesture: ToggleGesture) => void;
+  rowFocus: (address: readonly string[], mode: 'ga' | 'pa', gesture: ToggleGesture) => void;
+  rowFocusFilter: (address: readonly string[], mode: 'ga' | 'pa', gesture: ToggleGesture) => void;
   jumpToResponse: (read: TelegramRow) => void;
   gotoTelegram: (telegram: Telegram) => void;
   altSend: () => void;
@@ -1104,7 +1135,10 @@ const RowCells = React.memo(function RowCells({
               <button
                 type="button"
                 className={`quick-filter-btn ${sourceFiltered ? 'active' : ''}`}
-                onClick={e => { e.stopPropagation(); actions.quickFilter('sources', t.source_address); }}
+                onClick={e => {
+                  const step = rowToggle(e, actions, rowKey, 'source', t.source_address);
+                  if (step) actions.quickFilter('sources', step.values, step.gesture);
+                }}
                 title="Toggle source filter (Telegram List)"
               >
                 {ICON_FILTER}
@@ -1115,7 +1149,10 @@ const RowCells = React.memo(function RowCells({
                   type="button"
                   className={`quick-focus-btn ${sourceFocused ? 'active' : ''}`}
                   aria-pressed={sourceFocused}
-                  onClick={e => { e.stopPropagation(); actions.rowFocus(t.source_address, 'pa'); }}
+                  onClick={e => {
+                    const step = rowToggle(e, actions, rowKey, 'source', t.source_address);
+                    if (step) actions.rowFocus(step.values as string[], 'pa', step.gesture);
+                  }}
                   title="Focus this device"
                 >
                   {ICON_FOCUS}
@@ -1126,7 +1163,10 @@ const RowCells = React.memo(function RowCells({
                   type="button"
                   className={`quick-filter-btn focus-filter-btn ${sourceFocusFiltered ? 'active' : ''}`}
                   aria-pressed={sourceFocusFiltered}
-                  onClick={e => { e.stopPropagation(); actions.rowFocusFilter(t.source_address, 'pa'); }}
+                  onClick={e => {
+                    const step = rowToggle(e, actions, rowKey, 'source', t.source_address);
+                    if (step) actions.rowFocusFilter(step.values as string[], 'pa', step.gesture);
+                  }}
                   title="Focus filter this device"
                 >
                   {ICON_FOCUS_FILTER}
@@ -1136,7 +1176,10 @@ const RowCells = React.memo(function RowCells({
                 type="button"
                 className={`quick-visualize-btn ${sourceVisualized ? 'active' : ''}`}
                 aria-pressed={sourceVisualized}
-                onClick={e => { e.stopPropagation(); actions.quickVisualize(t.source_address, 'pa'); }}
+                onClick={e => {
+                  const step = rowToggle(e, actions, rowKey, 'source', t.source_address);
+                  if (step) actions.quickVisualize(step.values as string[], 'pa', step.gesture);
+                }}
                 title="Visualize this device"
               >
                 {ICON_VISUALIZE}
@@ -1146,7 +1189,10 @@ const RowCells = React.memo(function RowCells({
                   type="button"
                   className={`quick-last-seen-btn ${sourceLastSeen ? 'active' : ''}`}
                   aria-pressed={sourceLastSeen}
-                  onClick={e => { e.stopPropagation(); actions.quickLastSeen(t.source_address, 'pa'); }}
+                  onClick={e => {
+                    const step = rowToggle(e, actions, rowKey, 'source', t.source_address);
+                    if (step) actions.quickLastSeen(step.values as string[], 'pa', step.gesture);
+                  }}
                   title="Show last seen values for this device"
                 >
                   {ICON_CLOCK}
@@ -1214,7 +1260,10 @@ const RowCells = React.memo(function RowCells({
               <button
                 type="button"
                 className={`quick-filter-btn ${targetFiltered ? 'active' : ''}`}
-                onClick={e => { e.stopPropagation(); actions.quickFilter('targets', t.target_address); }}
+                onClick={e => {
+                  const step = rowToggle(e, actions, rowKey, 'target', t.target_address);
+                  if (step) actions.quickFilter('targets', step.values, step.gesture);
+                }}
                 title="Toggle target filter (Telegram List)"
               >
                 {ICON_FILTER}
@@ -1225,7 +1274,10 @@ const RowCells = React.memo(function RowCells({
                   type="button"
                   className={`quick-focus-btn ${targetFocused ? 'active' : ''}`}
                   aria-pressed={targetFocused}
-                  onClick={e => { e.stopPropagation(); actions.rowFocus(t.target_address, 'ga'); }}
+                  onClick={e => {
+                    const step = rowToggle(e, actions, rowKey, 'target', t.target_address);
+                    if (step) actions.rowFocus(step.values as string[], 'ga', step.gesture);
+                  }}
                   title="Focus this GA"
                 >
                   {ICON_FOCUS}
@@ -1236,7 +1288,10 @@ const RowCells = React.memo(function RowCells({
                   type="button"
                   className={`quick-filter-btn focus-filter-btn ${targetFocusFiltered ? 'active' : ''}`}
                   aria-pressed={targetFocusFiltered}
-                  onClick={e => { e.stopPropagation(); actions.rowFocusFilter(t.target_address, 'ga'); }}
+                  onClick={e => {
+                    const step = rowToggle(e, actions, rowKey, 'target', t.target_address);
+                    if (step) actions.rowFocusFilter(step.values as string[], 'ga', step.gesture);
+                  }}
                   title="Focus filter this GA"
                 >
                   {ICON_FOCUS_FILTER}
@@ -1246,7 +1301,10 @@ const RowCells = React.memo(function RowCells({
                 type="button"
                 className={`quick-visualize-btn ${targetVisualized ? 'active' : ''}`}
                 aria-pressed={targetVisualized}
-                onClick={e => { e.stopPropagation(); actions.quickVisualize(t.target_address, 'ga'); }}
+                onClick={e => {
+                  const step = rowToggle(e, actions, rowKey, 'target', t.target_address);
+                  if (step) actions.quickVisualize(step.values as string[], 'ga', step.gesture);
+                }}
                 title="Visualize this GA"
               >
                 {ICON_VISUALIZE}
@@ -1256,7 +1314,10 @@ const RowCells = React.memo(function RowCells({
                   type="button"
                   className={`quick-last-seen-btn ${targetLastSeen ? 'active' : ''}`}
                   aria-pressed={targetLastSeen}
-                  onClick={e => { e.stopPropagation(); actions.quickLastSeen(t.target_address, 'ga'); }}
+                  onClick={e => {
+                    const step = rowToggle(e, actions, rowKey, 'target', t.target_address);
+                    if (step) actions.quickLastSeen(step.values as string[], 'ga', step.gesture);
+                  }}
                   title="Show last seen values for this GA"
                 >
                   {ICON_CLOCK}
@@ -1311,8 +1372,8 @@ const RowCells = React.memo(function RowCells({
               type="button"
               className={`quick-filter-btn ${typeFiltered ? 'active' : ''}`}
               onClick={e => {
-                e.stopPropagation();
-                actions.quickFilter('types', t.simplified_type || t.telegram_type);
+                const step = rowToggle(e, actions, rowKey, 'type', t.simplified_type || t.telegram_type);
+                if (step) actions.quickFilter('types', step.values, step.gesture);
               }}
               title="Toggle type filter (Telegram List)"
             >
@@ -1371,8 +1432,8 @@ const RowCells = React.memo(function RowCells({
                   className={`quick-filter-btn ${dptFiltered ? 'active' : ''}`}
                   style={{ flexShrink: 0 }}
                   onClick={e => {
-                    e.stopPropagation();
-                    actions.quickFilter('dpts', dptKey(eff.main, eff.sub));
+                    const step = rowToggle(e, actions, rowKey, 'dpt', dptKey(eff.main, eff.sub));
+                    if (step) actions.quickFilter('dpts', step.values, step.gesture);
                   }}
                   title="Toggle DPT filter (Telegram List)"
                 >
@@ -5541,14 +5602,29 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   // handlers behind it change with every render. `rowActions` is one object
   // for the table's lifetime; each entry forwards to this render's handler.
   const rowHandlersRef = useRef<RowActions | null>(null);
+  const mouseKeysRef = useRef<readonly string[]>([]);
+  mouseKeysRef.current = mouseKeysList;
+  const rowsByAnchorRef = useRef(new Map<string, TelegramRow>());
+  rowsByAnchorRef.current = new Map(telegramRows.map(t => [anchorKey(t), t]));
   useLayoutEffect(() => {
     rowHandlersRef.current = {
       contextSideClick: handleContextSideClick,
-      quickFilter: onQuickFilter,
-      quickLastSeen: (address, mode) => onQuickLastSeen?.(address, mode),
-      quickVisualize: (address, mode) => onQuickVisualize(address, mode),
-      rowFocus: (address, mode) => onRowFocus?.(address, mode),
-      rowFocusFilter: (address, mode) => onRowFocusFilter?.(address, mode),
+      selectedKeys: () => mouseKeysRef.current,
+      rowValue: (key, field) => {
+        const row = rowsByAnchorRef.current.get(key);
+        if (!row) return null;
+        if (field === 'source') return row.source_address;
+        if (field === 'target') return row.target_address;
+        if (field === 'type') return row.simplified_type || row.telegram_type || null;
+        const main = row.dpt_main;
+        if (main == null) return null;
+        return dptKey(main, row.dpt_sub);
+      },
+      quickFilter: (key, value, gesture) => onQuickFilter(key, value, gesture),
+      quickLastSeen: (address, mode, gesture) => onQuickLastSeen?.(address, mode, gesture),
+      quickVisualize: (address, mode, gesture) => onQuickVisualize(address, mode, gesture),
+      rowFocus: (address, mode, gesture) => onRowFocus?.(address, mode, gesture),
+      rowFocusFilter: (address, mode, gesture) => onRowFocusFilter?.(address, mode, gesture),
       // A Read's Response is looked up in the full buffer (incl. the pause
       // backlog) on click, so a Response off screen stays reachable.
       jumpToResponse: read => {
@@ -5569,11 +5645,13 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     const now = () => rowHandlersRef.current!;
     return {
       contextSideClick: (e, key, side) => now().contextSideClick(e, key, side),
-      quickFilter: (key, value) => now().quickFilter(key, value),
-      quickLastSeen: (address, mode) => now().quickLastSeen(address, mode),
-      quickVisualize: (address, mode) => now().quickVisualize(address, mode),
-      rowFocus: (address, mode) => now().rowFocus(address, mode),
-      rowFocusFilter: (address, mode) => now().rowFocusFilter(address, mode),
+      selectedKeys: () => now().selectedKeys(),
+      rowValue: (key, field) => now().rowValue(key, field),
+      quickFilter: (key, value, gesture) => now().quickFilter(key, value, gesture),
+      quickLastSeen: (address, mode, gesture) => now().quickLastSeen(address, mode, gesture),
+      quickVisualize: (address, mode, gesture) => now().quickVisualize(address, mode, gesture),
+      rowFocus: (address, mode, gesture) => now().rowFocus(address, mode, gesture),
+      rowFocusFilter: (address, mode, gesture) => now().rowFocusFilter(address, mode, gesture),
       jumpToResponse: read => now().jumpToResponse(read),
       gotoTelegram: telegram => now().gotoTelegram(telegram),
       altSend: () => now().altSend(),
@@ -6594,7 +6672,15 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
           <button onClick={() => jumpToMark(1)} disabled={markedIndices.length === 0} title="Jump to next mark">
             <ChevronDown size={14} />
           </button>
-          <button onClick={clearMarks} className="marks-pill-clear" title="Clear all marks">
+          <button
+            className="marks-pill-clear"
+            title="Alt clears all marks"
+            onClick={e => {
+              const gesture = lossGesture(e, 'delete-only');
+              if (gesture === 'flash') { flashLoss(e.currentTarget); return; }
+              if (gesture === 'delete') clearMarks();
+            }}
+          >
             <X size={13} /> Clear {pillCount} mark{pillCount === 1 ? '' : 's'}
           </button>
         </div>
