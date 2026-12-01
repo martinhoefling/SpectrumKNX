@@ -81,6 +81,7 @@ import {
   WorkspaceControl,
   type WorkspaceSelection,
 } from './components/WorkspaceControl';
+import { initialWorkspaceSelection } from './utils/initialWorkspaceSelection';
 import { SendGaCtrlProvider } from './components/SendToGaPopover';
 import { GaReadPhaseProvider } from './components/GaReadPhase';
 import { UpdateNotification } from './components/UpdateNotification';
@@ -277,14 +278,12 @@ function App() {
   );
   const [monitorTabs, setMonitorTabs] = useState<{ id: string }[]>([{ id: PRIMARY_MONITOR_ID }]);
   const monitorSeqRef = useRef(1);
-  const [workspaceSel, setWorkspaceSel] = useState<WorkspaceSelection>(() => {
-    if (initialUiState.sendPanelOpen) return { kind: 'fixed', id: 'send' };
-    if (initialView || initialWorkspace?.tab === 'history') return { kind: 'fixed', id: 'history' };
-    if (initialWorkspace?.tab === 'import' || initialWorkspace?.view === 'database') return { kind: 'fixed', id: 'settings' };
-    if (initialWorkspace?.view === 'building') return { kind: 'fixed', id: 'building' };
-    if (initialWorkspace?.view === 'statistics') return { kind: 'fixed', id: 'statistics' };
-    return { kind: 'monitor', id: PRIMARY_MONITOR_ID };
-  });
+  const [workspaceSel, setWorkspaceSel] = useState<WorkspaceSelection>(() => initialWorkspaceSelection({
+    sharedView: initialView != null,
+    sendPanelOpen: initialUiState.sendPanelOpen,
+    tab: initialWorkspace?.tab,
+    view: initialWorkspace?.view,
+  }));
   const [isFilterOpen, setIsFilterOpen] = useState(initialWorkspace?.filterOpen ?? true);
   const filterPanelRef = useRef<FilterPanelHandle>(null);
   const [isFocusOpen, setIsFocusOpen] = useState(initialUiState.focusOpen);
@@ -415,15 +414,19 @@ function App() {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [serverConfig, setServerConfig] = useState<any>(null);
   const writeEnabled = !!serverConfig?.status?.write_enabled;
+  const serverConfigLoaded = serverConfig != null;
   const isSendOpen = fixedTab === 'send' && writeEnabled;
   useEffect(() => {
+    // write_enabled is unknown until the config arrives. Leaving Send before
+    // that would persist the tab as closed.
+    if (!serverConfigLoaded) return;
     if (!writeEnabled && fixedTab === 'send') {
       /* eslint-disable react-hooks/set-state-in-effect -- leave Send when the server disables writes */
       goMonitor();
       setCtrlSendRequest(null);
       /* eslint-enable react-hooks/set-state-in-effect */
     }
-  }, [writeEnabled, fixedTab, goMonitor]);
+  }, [serverConfigLoaded, writeEnabled, fixedTab, goMonitor]);
 
   // ── Settings & Persistence ──────────────────────────────────────────────────
   const [loadLimit, setLoadLimit] = useState(Number(getPref('loadLimit') || 100000));
@@ -912,7 +915,7 @@ function App() {
         listFollow,
         listAnchorKey,
         infoBarOpen,
-        sendPanelOpen: isSendOpen,
+        sendPanelOpen: serverConfigLoaded ? isSendOpen : initialUiState.sendPanelOpen,
         zoomRange,
         statsSearch,
         buildingSearch,
@@ -949,6 +952,7 @@ function App() {
     listAnchorKey,
     infoBarOpen,
     isSendOpen,
+    serverConfigLoaded,
     zoomRange,
     statsSearch,
     buildingSearch,
