@@ -367,34 +367,37 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
   }, [seriesAddresses, colorOf, colorKey, hideScope, isBinary, minTime, maxTime]);
 
   // Indices (per series) where an actual telegram was received, so dots mark
-  // real receipts rather than every forward-filled column (#195). Held in a ref
-  // that is refreshed every render, so the points.filter (kept in the stable
-  // memoized options for #207) reads live data instead of a stale snapshot.
+  // real receipts rather than every forward-filled column (#195). The stable
+  // points.filter (#207) reads the ref. The memo skips hover re-renders; a
+  // brush frame reads the same arrays without scanning marks again.
   const realIndicesRef = useRef<number[][]>([]);
   const dotIndicesRef = useRef<number[][]>([]);
   const markedKeySetRef = useRef<Set<string>>(new Set());
   const markTimesByAddrRef = useRef<Map<string, number[]>>(new Map());
-  // Written in render (not an effect) so it is fresh before uPlot's child draw
-  // effect runs on this commit; only ever read inside the imperative points
-  // filter, never during React render.
-  const markedKeySet = mergeMarkedKeySet(markedKeys, markedDots);
+  const markOverlay = useMemo(() => {
+    const markedKeySet = mergeMarkedKeySet(markedKeys, markedDots);
+    const markTimesByAddr = mergeMarkTimesByAddress(
+      markedDots,
+      timestamps,
+      series.map(s => s.keys),
+      seriesAddresses,
+      markedKeySet,
+    );
+    const xs = timestamps.map(t => t / 1000);
+    const dotIndices = series.map(s => unmarkedRealIndices(
+      s.address, s.real, s.keys, timestamps, markedKeySet, markTimesByAddr,
+      markedDots, xs,
+    ));
+    return { markedKeySet, markTimesByAddr, dotIndices };
+  }, [markedKeys, markedDots, series, seriesAddresses, timestamps]);
   // eslint-disable-next-line react-hooks/refs
-  markedKeySetRef.current = markedKeySet;
+  markedKeySetRef.current = markOverlay.markedKeySet;
   // eslint-disable-next-line react-hooks/refs
-  markTimesByAddrRef.current = mergeMarkTimesByAddress(
-    markedDots,
-    timestamps,
-    series.map(s => s.keys),
-    series.map(s => s.address),
-    markedKeySet,
-  );
+  markTimesByAddrRef.current = markOverlay.markTimesByAddr;
   // eslint-disable-next-line react-hooks/refs
   realIndicesRef.current = series.map(s => s.real.flatMap((r, i) => (r ? [i] : [])));
   // eslint-disable-next-line react-hooks/refs
-  dotIndicesRef.current = series.map(s => unmarkedRealIndices(
-    s.address, s.real, s.keys, timestamps, markedKeySetRef.current, markTimesByAddrRef.current,
-    markedDots, data[0] as number[],
-  ));
+  dotIndicesRef.current = markOverlay.dotIndices;
   const markedDotsRef = useRef(markedDots ?? []);
   // eslint-disable-next-line react-hooks/refs
   markedDotsRef.current = markedDots ?? [];
@@ -996,16 +999,7 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
               show: true,
               size: 5,
               space: 0,
-              filter: (u: uPlot, seriesIdx: number) => {
-                const si = seriesIdx - 1;
-                const s = seriesRef.current[si];
-                if (!s) return null;
-                const xs = u.data[0] as number[];
-                return unmarkedRealIndices(
-                  s.address, s.real, s.keys, timestampsMsRef.current,
-                  markedKeySetRef.current, markTimesByAddrRef.current, markedDotsRef.current, xs,
-                );
-              },
+              filter: (_u: uPlot, seriesIdx: number) => dotIndicesRef.current[seriesIdx - 1] ?? null,
             }
             : { show: false },
           value: (_u: uPlot, v: number | null) => {

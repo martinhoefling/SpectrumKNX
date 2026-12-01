@@ -31,7 +31,9 @@ import {
   type DisplayBucket,
 } from '../utils/chartLock';
 import {
+  anyChartGrouping,
   buildChartGroupIndex,
+  EMPTY_CHART_GROUP_INDEX,
   partitionChartsByOuterGroup,
   type ChartGroupBy,
   type ChartGroupIndex,
@@ -53,7 +55,6 @@ import { anchorKey } from '../utils/anchorKey';
 import type { MarkColorIndexMap } from '../utils/markColors';
 import type { FilterOptions } from '../types/filters';
 import type { BuildingData } from './BuildingOverlay';
-import { apiUrl } from '../utils/basePath';
 
 /** From a chart card's outer edge to its plot: border only (cards have no padding). */
 const CHART_CARD_INSET = 1;
@@ -192,6 +193,8 @@ interface VisualizerProps {
   pausedTelegrams?: readonly Telegram[];
   /** Project filter options — names + line/hierarchy prefixes for chart grouping. */
   filterOptions?: FilterOptions;
+  /** Project building from the app. Grouping by location, trades, and function reads it. */
+  building?: BuildingData | null;
 }
 
 /** True when any telegram timestamp is strictly after `ms`. */
@@ -210,25 +213,11 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   markedKeys, markColorIndices, selectedKeys, lastSelectedKey, contextKeys, contextDimmed,
   isManualPause = false, onCatchUp, pausedTelegrams = [],
   filterOptions,
+  building = null,
 }) => {
 
   const chartWrapperRef = useRef<HTMLDivElement>(null);
   const headerActionsEl = useHeaderActionsSlot();
-
-  // Building tree for location/trades/function parents (same payload as FilterPanel).
-  const [building, setBuilding] = useState<BuildingData | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    fetch(apiUrl('/api/building'))
-      .then(r => r.json())
-      .then((data: BuildingData) => {
-        if (!cancelled && data?.status === 'ok') setBuilding(data);
-      })
-      .catch(() => {
-        if (!cancelled) setBuilding(null);
-      });
-    return () => { cancelled = true; };
-  }, []);
 
   /** Header dropdown: parent sections in the chart area (metrics nested inside). */
   const [headerGroupBy, setHeaderGroupBy] = useState<ChartGroupBy>('none');
@@ -278,15 +267,18 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   const chartTelegrams = useDeferredValue(pacedTelegrams);
 
   const groupIndex: ChartGroupIndex = useMemo(
-    () => buildChartGroupIndex(
-      building,
-      filterOptions?.sources ?? [],
-      filterOptions?.targets ?? [],
-      filterOptions?.pa_line_names ?? {},
-      filterOptions?.ga_group_names ?? {},
-      chartTelegrams,
-    ),
-    [building, filterOptions, chartTelegrams],
+    () => {
+      if (!anyChartGrouping(headerGroupBy, chartGroupBy)) return EMPTY_CHART_GROUP_INDEX;
+      return buildChartGroupIndex(
+        building,
+        filterOptions?.sources ?? [],
+        filterOptions?.targets ?? [],
+        filterOptions?.pa_line_names ?? {},
+        filterOptions?.ga_group_names ?? {},
+        chartTelegrams,
+      );
+    },
+    [building, filterOptions, chartTelegrams, headerGroupBy, chartGroupBy],
   );
 
   const matrixTelegrams = useMemo(

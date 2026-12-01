@@ -1,9 +1,10 @@
 import { useState, useEffect, useLayoutEffect, useCallback } from 'react';
 import { Visualizer } from './Visualizer';
+import type { BuildingData } from './BuildingOverlay';
 import { useWebSocket, type Telegram } from '../hooks/useWebSocket';
 import { loadHistoryTelegrams } from '../utils/historyLoad';
 import { hasActiveFilters, matchesTelegram } from '../types/filters';
-import { wsUrl } from '../utils/basePath';
+import { apiUrl, wsUrl } from '../utils/basePath';
 import type { VizViewState } from '../utils/viewUrl';
 
 const DEFAULT_REFRESH_SECONDS = 300;
@@ -19,6 +20,21 @@ export function EmbedView({ view }: { view: VizViewState }) {
   const [telegrams, setTelegrams] = useState<Telegram[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [building, setBuilding] = useState<BuildingData | null>(null);
+
+  // The embed has no filter pane, so this page owns its single building fetch.
+  useEffect(() => {
+    let cancelled = false;
+    fetch(apiUrl('/api/building'))
+      .then(r => r.json())
+      .then((data: BuildingData) => {
+        if (!cancelled && data?.status === 'ok') setBuilding(data);
+      })
+      .catch(() => {
+        if (!cancelled) setBuilding(null);
+      });
+    return () => { cancelled = true; };
+  }, []);
 
   // Force the requested theme (dashboards are commonly dark).
   useLayoutEffect(() => {
@@ -71,6 +87,7 @@ export function EmbedView({ view }: { view: VizViewState }) {
       <Visualizer
         telegrams={telegrams}
         selectedTargets={view.plot}
+        building={building}
         embed
       />
     </div>

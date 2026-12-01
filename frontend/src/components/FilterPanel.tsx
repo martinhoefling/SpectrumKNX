@@ -265,6 +265,12 @@ interface FilterPanelProps {
    * status isn't known yet, in which case no notice is shown.
    */
   projectLoaded?: boolean;
+  /**
+   * Project building from the app. Passed as `null` while it is still loading
+   * or absent, so this pane does not fetch in parallel. Omitted, the pane
+   * loads `/api/building` itself (its tests).
+   */
+  building?: BuildingData | null;
   /** Opens the project upload flow (Settings). Enables the notice's CTA button. */
   onUploadProject?: () => void;
   writeEnabled?: boolean;
@@ -1317,6 +1323,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
   onNavigateVisualizer,
   onNavigateLastSeen,
   projectLoaded,
+  building: buildingProp,
   onUploadProject,
   writeEnabled,
   onGotoTelegram,
@@ -1427,8 +1434,11 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
     });
   };
   const [fetchedBuilding, setBuilding] = useState<BuildingData | null>(null);
+  const buildingFromParent = buildingProp !== undefined;
   // Without a loaded project there is no structure to show, whatever was fetched before.
-  const building = projectLoaded === true ? fetchedBuilding : null;
+  const building = projectLoaded === true
+    ? (buildingFromParent ? buildingProp : fetchedBuilding)
+    : null;
   /** Remove control only with ≥2 sets (sole set cannot be deleted). */
   const canRemoveSets = (filterSets?.length ?? 0) >= 2;
   const [openFilterSetId, setOpenFilterSetId] = useState<string | null>(
@@ -1624,7 +1634,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
   const targetDestinationOfSubViewShown: TargetDestinationOfSubView = noProject ? 'flat' : targetDestinationOfSubView;
 
   useEffect(() => {
-    if (projectLoaded !== true) return;
+    if (buildingFromParent || projectLoaded !== true) return;
     let cancelled = false;
     fetch(apiUrl('/api/building'))
       .then(r => r.json())
@@ -1635,7 +1645,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
         if (!cancelled) setBuilding(null);
       });
     return () => { cancelled = true; };
-  }, [projectLoaded]);
+  }, [buildingFromParent, projectLoaded]);
 
   const locationTree = useMemo(
     () => (building ? buildLocationTree(building) : []),

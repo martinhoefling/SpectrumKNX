@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  anyChartGrouping,
   buildChartGroupIndex,
   gaHierarchyParent,
   groupSeriesIntoSections,
@@ -226,5 +227,14 @@ describe('buildChartGroupIndex + sections', () => {
     expect(outer[0].items.map(i => i.key)).toEqual(['1.1.1::c', '1.1.1::bin']);
     expect(outer[0].items[0].bucket.series.map(s => s.address)).toEqual(['1/1/1']);
     expect(outer[1].items.map(i => i.bucket.unit)).toEqual(['°C']);
+  });
+});
+
+describe('anyChartGrouping', () => {
+  it('is off only while the header and every chart stay on no grouping', () => {
+    expect(anyChartGrouping('none', {})).toBe(false);
+    expect(anyChartGrouping('none', { c: 'none' })).toBe(false);
+    expect(anyChartGrouping('source', { c: 'none' })).toBe(true);
+    expect(anyChartGrouping('none', { c: 'line' })).toBe(true);
   });
 });

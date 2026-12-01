@@ -10,6 +10,7 @@ import {
 import { selectVisibleTelegrams } from '../utils/selectVisibleTelegrams';
 import { markReasonsForList } from '../utils/markReasons';
 import type { Telegram } from '../hooks/useWebSocket';
+import type { BuildingData } from './BuildingOverlay';
 import { History, Download, AlertTriangle, Trash2, ChevronLeft, LineChart, RefreshCw } from 'lucide-react';
 import { HistoryLoader } from './HistoryLoader';
 import { Visualizer } from './Visualizer';
@@ -66,6 +67,8 @@ interface HistorySearchProps {
   onRemoveFilterSet?: (id: string) => void;
   onOpenSettings: () => void;
   projectLoaded?: boolean;
+  /** Project building from the app. The pane and the charts share it. */
+  building?: BuildingData | null;
   selectedVisualizationTargets: string[];
   onVisualizationTargetsChange: (targets: string[] | ((prev: string[]) => string[])) => void;
   /** Shared-view state parsed from the URL — triggers an auto-load on mount (#150). */
@@ -80,7 +83,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
   filterSets: filterSetsProp, activeFilterSetId, onActiveFilterSetIdChange,
   onFilterSetsChange, onAddFilterSet, onRemoveFilterSet,
   onOpenSettings,
-  projectLoaded, selectedVisualizationTargets, onVisualizationTargetsChange, initialView,
+  projectLoaded, building, selectedVisualizationTargets, onVisualizationTargetsChange, initialView,
   filtersEnabled = true, onFiltersEnabledChange,
 }) => {
   const filterSets = filterSetsProp?.length
@@ -414,6 +417,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
               filtersEnabled={filtersEnabled}
               onFiltersEnabledChange={onFiltersEnabledChange}
               projectLoaded={projectLoaded}
+              building={building}
               onUploadProject={onOpenSettings}
               onTogglePanel={() => setIsFilterOpen(false)}
             />
@@ -452,6 +456,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
                 range: loadedRange,
                 limit: loadLimit,
               }) : undefined}
+              building={building}
             />
           ) : telegrams.length === 0 ? (
             <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '1.5rem' }}>

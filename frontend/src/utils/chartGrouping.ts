@@ -79,6 +79,29 @@ export interface ChartGroupIndex {
   functionParent: Map<string, SectionRef>;
 }
 
+/** Index the none-paths never read. Shared so a closed grouping does not allocate. */
+export const EMPTY_CHART_GROUP_INDEX: ChartGroupIndex = {
+  gaToSource: new Map(),
+  sourceName: new Map(),
+  lineParent: new Map(),
+  locationParent: new Map(),
+  tradeParent: new Map(),
+  hierarchyParent: new Map(),
+  functionParent: new Map(),
+};
+
+/** Header or any per-chart choice other than "No grouping". */
+export function anyChartGrouping(
+  header: ChartGroupBy,
+  perChart: Record<string, ChartGroupBy>,
+): boolean {
+  if (header !== 'none') return true;
+  for (const value of Object.values(perChart)) {
+    if (value !== 'none') return true;
+  }
+  return false;
+}
+
 /** Separator between branch labels in a section attribute (`Area / Line`). */
 export const SECTION_PATH_SEP = ' / ';
 const PATH_SEP = SECTION_PATH_SEP;

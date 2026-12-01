@@ -214,16 +214,39 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
   addressesRefForMarks.current = bucket.series.map(s => s.address);
   // eslint-disable-next-line react-hooks/refs
   timestampsMsRef.current = bucket.timestamps;
+  const hideNormalDotRef = useRef<boolean[][]>([]);
+  // Hide flags do not depend on the visible x scale, so a brush reuses them.
+  const markOverlay = useMemo(() => {
+    const markedKeySet = mergeMarkedKeySet(markedKeys, markedDots);
+    const keys = bucket.series.map(s => s.keys);
+    const addresses = bucket.series.map(s => s.address);
+    const markTimesByAddr = mergeMarkTimesByAddress(
+      markedDots,
+      bucket.timestamps,
+      keys,
+      addresses,
+      markedKeySet,
+    );
+    const xs = bucket.timestamps.map(t => t / 1000);
+    const hide = bucket.series.map((s, sIdx) => {
+      const row = new Array<boolean>(s.real.length).fill(false);
+      for (let i = 0; i < s.real.length; i++) {
+        if (!s.real[i]) continue;
+        row[i] = columnHidesNormalDot(
+          addresses[sIdx] ?? '', i, xs, bucket.timestamps, keys[sIdx]?.[i],
+          markedKeySet, markTimesByAddr, markedDots,
+        );
+      }
+      return row;
+    });
+    return { markedKeySet, markTimesByAddr, hide };
+  }, [bucket.series, bucket.timestamps, markedKeys, markedDots]);
   // eslint-disable-next-line react-hooks/refs
-  markedKeySetRef.current = mergeMarkedKeySet(markedKeys, markedDots);
+  markedKeySetRef.current = markOverlay.markedKeySet;
   // eslint-disable-next-line react-hooks/refs
-  markTimesByAddrRef.current = mergeMarkTimesByAddress(
-    markedDots,
-    bucket.timestamps,
-    keysRef.current,
-    addressesRefForMarks.current,
-    markedKeySetRef.current,
-  );
+  markTimesByAddrRef.current = markOverlay.markTimesByAddr;
+  // eslint-disable-next-line react-hooks/refs
+  hideNormalDotRef.current = markOverlay.hide;
   const markedDotsRef = useRef(markedDots ?? []);
   // eslint-disable-next-line react-hooks/refs
   markedDotsRef.current = markedDots ?? [];
@@ -437,10 +460,8 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
             const yData = u.data[sIdx + 1];
             const yTop = top + (sIdx * ROW_PITCH + ROW_GAP) * px;
             const real = realRef.current[sIdx];
-            const rowKeys = keysRef.current[sIdx];
             const addr = addressesRef.current[sIdx] ?? '';
-            const marked = markedKeySetRef.current;
-            const markTimes = markTimesByAddrRef.current;
+            const hideNormal = hideNormalDotRef.current[sIdx];
             const base = colorOfRef.current(addr);
             const rowViews = viewsRef.current[sIdx];
             const rowDpt = dptRef.current[sIdx];
@@ -510,9 +531,7 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
                 const x = u.valToPos(xs[i], 'x', true);
                 eventXs.push(x);
                 rowEventXs.push(x);
-                if (!columnHidesNormalDot(
-                  addr, i, xs as number[], timestampsMsRef.current, rowKeys?.[i], marked, markTimes, markedDotsRef.current,
-                )) dotXs.push(x);
+                if (!hideNormal?.[i]) dotXs.push(x);
               }
             }
             flushRun(xs.length);

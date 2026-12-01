@@ -35,6 +35,7 @@ import { getPref, setPref } from './utils/prefs';
 import { getLabel, getFileName } from './utils/labels';
 import { useTheme } from './hooks/useTheme';
 import { apiUrl, wsUrl } from './utils/basePath';
+import type { BuildingData } from './components/BuildingOverlay';
 import { HistoryLoader } from './components/HistoryLoader';
 import { useTelegramCache } from './hooks/useTelegramCache';
 import { useFrameBatcher } from './hooks/useFrameBatcher';
@@ -701,6 +702,28 @@ function App() {
     // Load server config
     refreshServerConfig();
   }, [refreshServerConfig]);
+
+  // One building payload for the filter pane and the charts. A replaced project
+  // keeps project_loaded true; project_imported_at is the stamp that changes.
+  const projectLoadedFlag = projectStatus?.project_loaded === true;
+  const projectImportedAt = serverConfig?.files?.project_imported_at as string | number | undefined;
+  const [building, setBuilding] = useState<BuildingData | null>(null);
+  useEffect(() => {
+    if (!projectLoadedFlag) {
+      setBuilding(null);
+      return;
+    }
+    let cancelled = false;
+    fetch(apiUrl('/api/building'))
+      .then(r => r.json())
+      .then((data: BuildingData) => {
+        if (!cancelled) setBuilding(data?.status === 'ok' ? data : null);
+      })
+      .catch(() => {
+        if (!cancelled) setBuilding(null);
+      });
+    return () => { cancelled = true; };
+  }, [projectLoadedFlag, projectImportedAt]);
 
   // A new release the user hasn't been shown yet (seenUpdateVersion is frozen
   // at mount, so it stays true for the session once detected). Auto-shows once;
@@ -1798,6 +1821,7 @@ function App() {
             onRemoveFilterSet={handleRemoveFilterSet}
             onOpenSettings={openWorkspaceSettings}
             projectLoaded={projectStatus?.project_loaded}
+            building={building}
             selectedVisualizationTargets={selectedVisualizationTargets}
             onVisualizationTargetsChange={setSelectedVisualizationTargets}
             initialView={initialView}
@@ -2290,6 +2314,7 @@ function App() {
                     onNavigateVisualizer={navigateToVisualizer}
                     onNavigateLastSeen={navigateLastSeen}
                     projectLoaded={projectStatus?.project_loaded}
+                    building={building}
                     onUploadProject={openSettings}
                     writeEnabled={serverConfig?.status?.write_enabled}
                     sendPanelAddresses={sendPanelAddresses}
@@ -2400,6 +2425,7 @@ function App() {
                     onCatchUp={catchUpVisualization}
                     pausedTelegrams={pausedTelegrams}
                     filterOptions={filterOptions}
+                    building={building}
                   />
                 ) : (
                   <LatestTelegram>{latestTelegram => (

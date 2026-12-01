@@ -233,16 +233,39 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
   addressesRefForMarks.current = series.map(s => s.address);
   // eslint-disable-next-line react-hooks/refs
   timestampsMsRef.current = bucket.timestamps;
+  const hideNormalDotRef = useRef<boolean[][]>([]);
+  // Hide flags do not depend on the visible x scale, so a brush reuses them.
+  const markOverlay = useMemo(() => {
+    const markedKeySet = mergeMarkedKeySet(markedKeys, markedDots);
+    const keys = series.map(s => s.keys);
+    const addresses = series.map(s => s.address);
+    const markTimesByAddr = mergeMarkTimesByAddress(
+      markedDots,
+      bucket.timestamps,
+      keys,
+      addresses,
+      markedKeySet,
+    );
+    const xs = bucket.timestamps.map(t => t / 1000);
+    const hide = series.map((s, sIdx) => {
+      const row = new Array<boolean>(s.real.length).fill(false);
+      for (let i = 0; i < s.real.length; i++) {
+        if (!s.real[i]) continue;
+        row[i] = columnHidesNormalDot(
+          addresses[sIdx] ?? '', i, xs, bucket.timestamps, keys[sIdx]?.[i],
+          markedKeySet, markTimesByAddr, markedDots,
+        );
+      }
+      return row;
+    });
+    return { markedKeySet, markTimesByAddr, hide };
+  }, [series, bucket.timestamps, markedKeys, markedDots]);
   // eslint-disable-next-line react-hooks/refs
-  markedKeySetRef.current = mergeMarkedKeySet(markedKeys, markedDots);
+  markedKeySetRef.current = markOverlay.markedKeySet;
   // eslint-disable-next-line react-hooks/refs
-  markTimesByAddrRef.current = mergeMarkTimesByAddress(
-    markedDots,
-    bucket.timestamps,
-    keysRef.current,
-    addressesRefForMarks.current,
-    markedKeySetRef.current,
-  );
+  markTimesByAddrRef.current = markOverlay.markTimesByAddr;
+  // eslint-disable-next-line react-hooks/refs
+  hideNormalDotRef.current = markOverlay.hide;
   const markedDotsRef = useRef(markedDots ?? []);
   // eslint-disable-next-line react-hooks/refs
   markedDotsRef.current = markedDots ?? [];
@@ -454,13 +477,9 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
             ctx.stroke();
 
             const real = realRef.current[sIdx];
-            const rowKeys = keysRef.current[sIdx];
             const rowLabels = labelsRef.current[sIdx];
             const rowLearn = sceneLearnRef.current[sIdx];
-            const addr = addressesRefForMarks.current[sIdx] ?? '';
-            const marked = markedKeySetRef.current;
-            const markTimes = markTimesByAddrRef.current;
-            const tsMs = timestampsMsRef.current;
+            const hideNormal = hideNormalDotRef.current[sIdx];
             const rowEventXs: number[] = [];
             for (let i = 0; i < xs.length; i++) {
               if (!real?.[i]) continue;
@@ -469,9 +488,7 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
               rowEventXs.push(x);
               // Always draw event dots (small). Marked receipts skip this and
               // get the larger mark overlay below — same sizes as Timeline.
-              if (columnHidesNormalDot(
-                addr, i, xs as number[], tsMs, rowKeys?.[i], marked, markTimes, markedDotsRef.current,
-              )) continue;
+              if (hideNormal?.[i]) continue;
               if (scenesMode) {
                 const learn = rowLearn?.[i] === true;
                 const ring = learn ? sceneStore : sceneRecall;
