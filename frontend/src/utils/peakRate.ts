@@ -43,9 +43,11 @@ export function peakRate(timesMs: number[], windowMs = 1000): PeakRate | null {
 
 /**
  * Quietest window dual of {@link peakRate}: fewest telegrams in any
- * half-open `[t, t + windowMs)` that starts on a telegram. Ties keep the
- * earliest start. (A backward min would falsely treat every cluster’s first
- * telegram as a trough of one.)
+ * half-open `[t, t + windowMs)` that starts on a telegram and ends at or
+ * before the last one. A window that runs past the last telegram is dropped:
+ * it looks empty only because the series ended. When no window fits, the
+ * trough is the whole series. Ties keep the earliest start. (A backward min
+ * would falsely treat every cluster’s first telegram as a trough of one.)
  */
 export function troughRate(timesMs: number[], windowMs = 1000): PeakRate | null {
   return peakAndTroughRate(timesMs, windowMs)?.trough ?? null;
@@ -70,9 +72,14 @@ export function peakAndTroughRate(timesMs: number[], windowMs = 1000): PeakAndTr
     }
   }
 
+  const lastT = timesMs[order(n - 1)];
   let troughBest = Infinity, troughStart = 0, troughHi = 0;
+  let sawFull = false;
   for (let lo = 0; lo < n; lo++) {
     const t0 = timesMs[order(lo)];
+    // Later starts end even further past the last telegram.
+    if (t0 + windowMs > lastT) break;
+    sawFull = true;
     if (troughHi < lo) troughHi = lo;
     while (troughHi < n && timesMs[order(troughHi)] - t0 < windowMs) troughHi++;
     const count = troughHi - lo;
@@ -80,6 +87,11 @@ export function peakAndTroughRate(timesMs: number[], windowMs = 1000): PeakAndTr
       troughBest = count;
       troughStart = lo;
     }
+  }
+  // The series is shorter than one window, so the trough is the series.
+  if (!sawFull) {
+    troughBest = n;
+    troughStart = 0;
   }
 
   return {

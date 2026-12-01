@@ -56,6 +56,13 @@ test('troughRate on a single telegram is one', () => {
   expect(troughRate([5000])).toEqual({ count: 1, startIdx: 0 });
 });
 
+test('a series shorter than the window is its own trough', () => {
+  // Four points inside 3s, window 5s. Every forward window runs past the last
+  // telegram, so the trough is the whole series rather than the trailing 1.
+  const t = [0, 1000, 2000, 3000];
+  expect(troughRate(t, 5000)).toEqual({ count: 4, startIdx: 0 });
+});
+
 test('peakAndTroughRate matches the separate peak and trough helpers', () => {
   const t = [0, 100, 200, 90_000];
   const both = peakAndTroughRate(t, RATE_WINDOW_MINUTE_MS);
