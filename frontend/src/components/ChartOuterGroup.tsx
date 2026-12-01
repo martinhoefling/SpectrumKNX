@@ -1,6 +1,7 @@
 import type { KeyboardEvent, MouseEvent, ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { foldOptsFromEvent, type GroupFoldOpts } from './ChartSectionLabel';
+import { FOLD_HINT } from '../utils/branchFold';
 import {
   CHART_GROUP_OPTIONS,
   NONE_FUNCTION_SECTION_LABEL,
@@ -11,8 +12,8 @@ import {
 /**
  * Parent chart-area section from the visualizer header grouping: one attribute
  * frame that optically encloses the metric charts (binary / units / events).
- * Click the header to fold/unfold; Ctrl/Cmd-click folds every outer group;
- * Alt-click opens this group exclusively.
+ * Click the header to fold. Plain opens this group and closes siblings, or
+ * closes only this group. Ctrl toggles this group. Alt folds down to the leaves.
  */
 export function ChartOuterGroup({
   label,
@@ -35,8 +36,10 @@ export function ChartOuterGroup({
     || label === UNKNOWN_SECTION_LABEL
     || label === NONE_FUNCTION_SECTION_LABEL;
 
-  const fire = (e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean }) => {
-    onToggle(foldOptsFromEvent(e));
+  const fire = (e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey?: boolean }) => {
+    const opts = foldOptsFromEvent(e, !collapsed);
+    if (!opts) return;
+    onToggle(opts);
   };
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -66,8 +69,8 @@ export function ChartOuterGroup({
         aria-expanded={!collapsed}
         aria-label={collapsed ? `Expand ${title}` : `Collapse ${title}`}
         title={collapsed
-          ? 'Expand group (Ctrl-click: all · Alt-click: this only)'
-          : 'Collapse group (Ctrl-click: all · Alt-click: this only)'}
+          ? `Expand group (${FOLD_HINT})`
+          : `Collapse group (${FOLD_HINT})`}
         onClick={onClick}
         onKeyDown={onKeyDown}
         style={{

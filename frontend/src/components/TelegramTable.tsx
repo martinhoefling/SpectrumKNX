@@ -4706,7 +4706,6 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     if (!(e.shiftKey || e.ctrlKey || e.metaKey)) return;
     if (rowClickBlocked(e.target)) return;
     e.preventDefault();
-    window.getSelection()?.removeAllRanges();
   };
 
   // Clicking a row selects it (mouse selection) and pauses live-following
@@ -4716,11 +4715,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     if (rowClickBlocked(e.target)) return;
     const additive = e.ctrlKey || e.metaKey;
     const range = e.shiftKey;
-    if (additive || range) {
-      // Belt-and-braces with mousedown: clear any leftover native selection.
-      e.preventDefault();
-      window.getSelection()?.removeAllRanges();
-    }
+    if (additive || range) e.preventDefault();
     applyRowSelection(key, index, { additive, range });
   };
 
@@ -5711,6 +5706,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   return (
     <div
       ref={tableRootRef}
+      className="list-focus"
       data-telegram-table
       tabIndex={-1}
       onMouseDownCapture={e => {
@@ -5724,12 +5720,12 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
         // Ctrl+A selects telegrams rather than the page.
         if (t.closest('input, textarea, select, [contenteditable="true"]')) return;
         if (t.closest('button, a, [href], [tabindex]:not([tabindex="-1"])')) return;
-        window.getSelection()?.removeAllRanges();
+        if (e.shiftKey) e.preventDefault();
         tableRootRef.current?.focus({ preventScroll: true });
       }}
       style={{
         position: 'relative',
-        flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', outline: 'none',
+        flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden',
         userSelect: 'none',
       }}
     >

@@ -40,7 +40,6 @@ export function bindListSelectionKeys(
     const handlers = getHandlers();
 
     if (isPlainEscape(e)) {
-      window.getSelection()?.removeAllRanges();
       if (handlers.selectionEmpty()) return;
       e.preventDefault();
       handlers.clear();
@@ -49,7 +48,6 @@ export function bindListSelectionKeys(
     if (!isSelectAllChord(e)) return;
     e.preventDefault();
     e.stopPropagation();
-    window.getSelection()?.removeAllRanges();
     handlers.selectAll();
   };
   window.addEventListener('keydown', onKeyDown, true);

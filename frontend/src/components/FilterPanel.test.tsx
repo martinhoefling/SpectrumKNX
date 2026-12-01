@@ -274,7 +274,7 @@ test('without a project Source Association lists buffer sources of set-target GA
   expect(categorySection('source').getByText('1.1.9')).toBeInTheDocument();
   expect(categorySection('source').queryByText('2.2.2')).not.toBeInTheDocument();
   expect(categorySection('source').getByText('1.1.9').closest('[data-filter-leaf]')!.querySelector('.tt-subtitle')).toBeNull();
-  fireEvent.click(categorySection('source').getByText('1.1.9'));
+  fireEvent.click(categorySection('source').getByRole('checkbox', { name: '1.1.9' }));
   expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ sources: ['1.1.9'] }));
 });
 
@@ -303,7 +303,7 @@ test('without a project Target Association lists buffer GAs of set-source PAs', 
   fireEvent.click(categorySection('target').getByRole('tab', { name: 'Association' }));
   expect(categorySection('target').getByText('1.1.9')).toBeInTheDocument();
   expect(categorySection('target').getByText('9/9/9')).toBeInTheDocument();
-  fireEvent.click(categorySection('target').getByText('9/9/9'));
+  fireEvent.click(categorySection('target').getByRole('checkbox', { name: '9/9/9' }));
   expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ targets: ['9/9/9'] }));
 });
 
@@ -1674,7 +1674,7 @@ test('Ctrl-click Compact refreshes sticky Devices list and drops unselected leav
   expect(flatLeafOrder('source')).toEqual(['1.2.3', '2.0.1']);
 
   fireEvent.click(categoryBar('source').getByRole('button', { name: 'Compact' }), { ctrlKey: true });
-  expect(flatLeafOrder('source')).toEqual(['2.0.1']);
+  expect(flatLeafOrder('source')).toEqual(['1.2.3']);
 });
 
 test('search does not hide categories when Compact is off', () => {
@@ -1957,7 +1957,7 @@ test('compact leaf checkbox toggles selection in and out of the filter set', () 
   clickFlat('target');
 
   // Unticking a selected leaf removes it from the query selection and turns Power off.
-  fireEvent.click(screen.getByText('0/1/2'));
+  fireEvent.click(screen.getByRole('checkbox', { name: '0/1/2' }));
   expect(onFiltersChange).toHaveBeenLastCalledWith({
     ...ACTIVE,
     targets: [],
@@ -2004,7 +2004,8 @@ test('filter-set accordion nests categories; switching sets selects the set', ()
   expect(lichtBody).toHaveAttribute('data-collapsed');
   const hvac = document.querySelector('[data-filter-set="fs-b"]') as HTMLElement;
   expect(hvac.querySelector('[data-filter-set-body]')).toHaveAttribute('data-collapse-phase', 'opening');
-  expect(screen.getAllByRole('button', { name: /Remove filter set/ })).toHaveLength(2);
+  expect(screen.getAllByRole('button', { name: /Remove filter set/ })).toHaveLength(1);
+  expect(screen.getByRole('button', { name: 'Reset filter set Licht' })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Add filter set below Licht' }));
   expect(onAdd).toHaveBeenCalledWith({ afterId: a.id });
 });
@@ -2041,27 +2042,21 @@ test('header Reset all and Plus align with filter-set ± (Write-to-bus parity)',
   expect(actions.style.marginLeft).toBe('auto');
 
   const reset = within(actions).getByRole('button', { name: 'Reset all' });
-  const add = within(actions).getByRole('button', { name: 'Add filter set' });
-  expect(add.style.width).toBe('22px');
-  expect(add.style.height).toBe('22px');
+  expect(within(actions).queryByRole('button', { name: 'Add filter set' })).not.toBeInTheDocument();
+  expect(reset.style.width).toBe('22px');
+  expect(reset.style.height).toBe('22px');
 
   // Same footprint as the set-row Plus.
   const setPlus = screen.getByRole('button', { name: 'Add filter set below Licht' });
   expect(setPlus.style.width).toBe('22px');
 
-  // + always adds an empty set (Ctrl does not duplicate).
-  fireEvent.click(add);
-  expect(onAdd).toHaveBeenCalledWith({ atStart: true });
-  fireEvent.click(add, { ctrlKey: true });
-  expect(onAdd).toHaveBeenLastCalledWith({ atStart: true });
   fireEvent.click(setPlus);
-  expect(onAdd).toHaveBeenLastCalledWith({ afterId: a.id });
+  expect(onAdd).toHaveBeenCalledWith({ afterId: a.id });
   fireEvent.click(setPlus, { ctrlKey: true });
   expect(onAdd).toHaveBeenLastCalledWith({ afterId: a.id });
 
-  // Ctrl+Minus initializes that set (keeps id/name); Alt removes it.
-  // Clearing every category turns set Power off.
-  fireEvent.click(screen.getByRole('button', { name: 'Remove filter set Licht' }), { ctrlKey: true });
+  // Ctrl+Minus initializes the pinned set (keeps id/name). Alt does not remove it.
+  fireEvent.click(screen.getByRole('button', { name: 'Reset filter set Licht' }), { ctrlKey: true });
   expect(onFilterSetsChange).toHaveBeenCalledWith([
     expect.objectContaining({
       id: a.id,
@@ -2073,12 +2068,15 @@ test('header Reset all and Plus align with filter-set ± (Write-to-bus parity)',
   ]);
   expect(onRemove).not.toHaveBeenCalled();
 
+  fireEvent.click(screen.getByRole('button', { name: 'Reset filter set Licht' }), { altKey: true });
+  expect(onRemove).not.toHaveBeenCalled();
+
   fireEvent.click(reset, { altKey: true });
-  // Alt drops every set and recreates the initial sole "Set 1" set.
+  // Alt drops every set and recreates the initial sole "Default" set.
   expect(onFilterSetsChange).toHaveBeenCalledWith([
     expect.objectContaining({
       id: 'fs-default',
-      name: 'Set 1',
+      name: 'Default',
       filters: expect.objectContaining({ sources: [], targets: [], types: [], dpts: [] }),
     }),
   ]);
@@ -2417,13 +2415,11 @@ test('filter-set name input renames; Power toggles set.enabled', () => {
   expect(setHeader).toHaveAttribute('aria-expanded', 'false');
   fireEvent.click(setHeader);
   expect(setHeader).toHaveAttribute('aria-expanded', 'true');
-  const name = within(setEl).getByPlaceholderText('Set 1');
-  expect(name.style.border).toBe('1px solid var(--border-color)');
-  // Field hugs the name so the header background stays a chevron-sized toggle.
-  expect(name).toHaveAttribute('size', '1');
-  expect(name.style.minWidth).toBe('0px');
-  // Sizer wraps the input: content-wide, shrinks before ± disappear.
   const nameWrap = setEl.querySelector('[data-filter-set-name]') as HTMLElement;
+  expect(within(nameWrap).queryByRole('textbox')).not.toBeInTheDocument();
+  const pinnedName = within(nameWrap).getByLabelText('Filter set name Licht');
+  expect(pinnedName.tagName).toBe('SPAN');
+  expect(pinnedName.style.border).toBe('1px solid var(--border-color)');
   expect(nameWrap.style.gridTemplateColumns).toBe('max-content');
   expect(nameWrap.style.flexGrow).toBe('0');
   expect(nameWrap.style.flexShrink).toBe('1');
@@ -2443,13 +2439,14 @@ test('filter-set name input renames; Power toggles set.enabled', () => {
   expect(setEl.style.borderLeft).toBe('1px solid var(--accent-primary)');
   const source = document.querySelector('[data-filter-category="source"]')!;
   expect(setEl.contains(source)).toBe(true);
-  expect(name).toHaveValue('Licht');
+  const name = within(hvacEl).getByPlaceholderText('Set 1');
+  expect(name).toHaveValue('HVAC');
   fireEvent.change(name, { target: { value: 'Renamed' } });
   expect(onFilterSetsChange).toHaveBeenCalledWith([
-    expect.objectContaining({ id: a.id, name: 'Renamed' }),
-    expect.objectContaining({ id: b.id }),
+    expect.objectContaining({ id: a.id, name: 'Licht' }),
+    expect.objectContaining({ id: b.id, name: 'Renamed' }),
   ]);
-  const emptyName = [{ ...a, name: '' }, b];
+  const emptyName = [a, { ...b, name: '' }];
   view.rerender(
     <FilterPanel
       options={GA_OPTIONS}
@@ -2464,10 +2461,10 @@ test('filter-set name input renames; Power toggles set.enabled', () => {
       projectLoaded
     />,
   );
-  fireEvent.blur(within(setEl).getByPlaceholderText('Set 1'));
+  fireEvent.blur(within(hvacEl).getByPlaceholderText('Set 1'));
   expect(onFilterSetsChange).toHaveBeenLastCalledWith([
-    expect.objectContaining({ id: a.id, name: 'Set 1' }),
-    expect.objectContaining({ id: b.id }),
+    expect.objectContaining({ id: a.id, name: 'Licht' }),
+    expect.objectContaining({ id: b.id, name: 'Set 1' }),
   ]);
 
   const setCheck = within(setEl).getByRole('checkbox', { name: /Disable filter set Licht|Disable filter set Set 1/ });
@@ -2753,7 +2750,7 @@ test('clearing the last selection via compact list syncs disabledCategories', ()
     />,
   );
   clickFlat('source');
-  fireEvent.click(screen.getByText('1.2.3'));
+  fireEvent.click(screen.getByRole('checkbox', { name: '1.2.3' }));
   expect(onFiltersChange).toHaveBeenLastCalledWith(expect.objectContaining({
     sources: [],
     disabledCategories: expect.arrayContaining(['sources']),
@@ -2972,7 +2969,7 @@ test('plain collapse of a parent keeps nested open-state for reopen', () => {
   expect(screen.getByText('1.2.3')).toBeInTheDocument();
 });
 
-test('ctrl-click expands or collapses every sibling branch under the same parent', () => {
+test('ctrl-click toggles only the clicked branch', () => {
   const options: FilterOptions = {
     ...GA_OPTIONS,
     sources: [
@@ -2991,17 +2988,14 @@ test('ctrl-click expands or collapses every sibling branch under the same parent
   expect(screen.queryByText('1.1.1')).not.toBeInTheDocument();
   expect(screen.queryByText('1.2.3')).not.toBeInTheDocument();
 
-  // Ctrl-click one line → all lines under area 1 open.
+  // Ctrl-click one line → only that line opens.
   fireEvent.click(screen.getByText('1.1', { exact: true }), { ctrlKey: true });
   expect(screen.getByText('1.1.1')).toBeInTheDocument();
-  expect(screen.getByText('1.2.3')).toBeInTheDocument();
-  // Sibling area's mid-node stays collapsed.
+  expect(screen.queryByText('1.2.3')).not.toBeInTheDocument();
   expect(screen.queryByText('2.0.1')).not.toBeInTheDocument();
 
-  // Ctrl-click again → all lines under area 1 close.
-  fireEvent.click(screen.getByText('1.2', { exact: true }), { ctrlKey: true });
+  fireEvent.click(screen.getByText('1.1', { exact: true }), { ctrlKey: true });
   expect(screen.queryByText('1.1.1')).not.toBeInTheDocument();
-  expect(screen.queryByText('1.2.3')).not.toBeInTheDocument();
 });
 
 test('alt-click expands a branch and every nested sub-branch', () => {
@@ -3361,7 +3355,7 @@ test('Source Association Groups: set-target GA with buffer device leaf toggles s
   // Set target GA → device leaf from buffer telegram.
   expect(await categorySection('source').findByText('0/1/2')).toBeInTheDocument();
   expect(await categorySection('source').findByText('1.2.3')).toBeInTheDocument();
-  fireEvent.click(categorySection('source').getByText('1.2.3'));
+  fireEvent.click(categorySection('source').getByRole('checkbox', { name: '1.2.3' }));
   expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ sources: ['1.2.3'] }));
 });
 
@@ -3507,7 +3501,7 @@ test('Target Association Devices: set-source device with GA leaf toggles targets
   expect(categorySection('target').getByRole('tab', { name: 'Locations' })).toBeInTheDocument();
   expect(await categorySection('target').findByText('1.2.3')).toBeInTheDocument();
   expect(await categorySection('target').findByText('0/1/2')).toBeInTheDocument();
-  fireEvent.click(categorySection('target').getByText('0/1/2'));
+  fireEvent.click(categorySection('target').getByRole('checkbox', { name: '0/1/2' }));
   expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ targets: ['0/1/2'] }));
 });
 
@@ -3612,7 +3606,7 @@ test('Source Trades view nests trades and toggles device PAs (#420)', async () =
   fireEvent.click(await categorySection('source').findByRole('tab', { name: 'Trades' }));
   expect(await categorySection('source').findByText('Lighting')).toBeInTheDocument();
   expect(categorySection('source').getByText('1.2.3')).toBeInTheDocument();
-  fireEvent.click(categorySection('source').getByText('1.2.3'));
+  fireEvent.click(categorySection('source').getByRole('checkbox', { name: '1.2.3' }));
   expect(onFiltersChange).toHaveBeenCalledWith({
     ...DEFAULT_FILTERS,
     sources: ['1.2.3'],
@@ -3651,7 +3645,7 @@ test('Target Association Trades shows GA leaves under trade devices (#420)', asy
   // Trade root is open; the device association branch starts collapsed.
   fireEvent.click(await categorySection('target').findByText('1.2.3'));
   expect(await categorySection('target').findByText('0/1/2')).toBeInTheDocument();
-  fireEvent.click(categorySection('target').getByText('0/1/2'));
+  fireEvent.click(categorySection('target').getByRole('checkbox', { name: '0/1/2' }));
   expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ targets: ['0/1/2'] }));
 });
 
@@ -3680,7 +3674,7 @@ test('Locations selection stays selected when switching back to Lines', async ()
 
   fireEvent.click(await screen.findByRole('tab', { name: 'Locations' }));
   await waitFor(() => expect(screen.getByText('1.2.3')).toBeInTheDocument());
-  fireEvent.click(screen.getByText('1.2.3'));
+  fireEvent.click(screen.getByRole('checkbox', { name: '1.2.3' }));
   expect(onFiltersChange).toHaveBeenCalledWith({
     ...DEFAULT_FILTERS,
     sources: ['1.2.3'],
@@ -3741,7 +3735,7 @@ test('Functions selection stays selected when switching back to Hierarchy', asyn
   await waitFor(() => expect(screen.getByText('Küche Licht')).toBeInTheDocument());
   fireEvent.click(screen.getByText('Küche Licht'));
   await waitFor(() => expect(screen.getByText('0/1/2')).toBeInTheDocument());
-  fireEvent.click(screen.getByText('0/1/2'));
+  fireEvent.click(screen.getByRole('checkbox', { name: '0/1/2' }));
   expect(onFiltersChange).toHaveBeenCalledWith({
     ...DEFAULT_FILTERS,
     targets: ['0/1/2'],

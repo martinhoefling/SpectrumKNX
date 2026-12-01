@@ -49,7 +49,10 @@ const renderOverlay = async () => {
 };
 
 const openAll = () => {
-  for (const name of ['Kitchen', 'Hall', 'Storage', 'Office']) fireEvent.click(screen.getByText(name));
+  // Ctrl collects: a plain click would close the sibling room.
+  for (const name of ['Kitchen', 'Hall', 'Storage', 'Office']) {
+    fireEvent.click(screen.getByText(name), { ctrlKey: true });
+  }
 };
 
 test('ticking devices and hiding the rest leaves only those devices and their rooms (#505)', async () => {

@@ -678,7 +678,7 @@ test('Ctrl+A selects every visible row when the list has focus', () => {
   const list = row('0/1/2').closest('[tabindex="-1"]') as HTMLElement;
   expect(list).toBeTruthy();
   list.focus();
-  // Leftover HTML selection must be cleared — Ctrl+A is row selection only.
+  // An existing text selection stays. Ctrl+A selects rows and does not clear it.
   const range = document.createRange();
   range.selectNodeContents(row('0/1/2'));
   window.getSelection()?.removeAllRanges();
@@ -693,7 +693,7 @@ test('Ctrl+A selects every visible row when the list has focus', () => {
   expect(ENTRIES.map(e => row(e.address).getAttribute('aria-selected'))).toEqual([
     'true', 'true', 'true', 'true',
   ]);
-  expect(window.getSelection()?.rangeCount ?? 0).toBe(0);
+  expect(window.getSelection()?.rangeCount ?? 0).toBeGreaterThan(0);
 });
 
 test('Ctrl+A in the search field does not select rows', () => {

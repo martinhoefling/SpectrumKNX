@@ -3,6 +3,7 @@ import { ChartCollapseHeader } from './ChartCollapseHeader';
 import { ChartGroupSelect } from './ChartGroupSelect';
 import { ChartLockButton } from './ChartLockButton';
 import { ChartSectionLabel, type GroupFoldOpts } from './ChartSectionLabel';
+import { applyShellFold, peerDeepStamp } from '../utils/branchFold';
 import {
   readChartCollapsed,
   writeChartCollapsed,
@@ -45,7 +46,7 @@ export function ChartGroupedShell({
   onGroupByChange?: (next: ChartGroupBy, opts?: GroupFoldOpts) => void;
   locked?: boolean;
   onToggleLock?: () => void;
-  onFoldPeers?: (collapsed: boolean) => void;
+  onFoldPeers?: (collapsed: boolean, deep?: boolean) => void;
   foldSync?: number;
   sections: ChartSection[];
   renderSection: (section: ChartSection, opts: { isLast: boolean }) => ReactNode;
@@ -78,12 +79,6 @@ export function ChartGroupedShell({
       return changed ? next : prev;
     });
   }
-  const [seenFoldSync, setSeenFoldSync] = useState(foldSync);
-  if (seenFoldSync !== foldSync) {
-    setSeenFoldSync(foldSync);
-    if (foldSync != null && collapseKey) setCollapsed(readChartCollapsed(collapseKey));
-  }
-
   const writeSections = (next: boolean) => {
     const m: Record<string, boolean> = {};
     for (const sec of sections) {
@@ -93,29 +88,50 @@ export function ChartGroupedShell({
     }
     setSecCollapsed(m);
   };
+  const [seenFoldSync, setSeenFoldSync] = useState(foldSync);
+  const [seenPeerDeep, setSeenPeerDeep] = useState(0);
+  if (seenFoldSync !== foldSync) {
+    setSeenFoldSync(foldSync);
+    if (foldSync != null && collapseKey) setCollapsed(readChartCollapsed(collapseKey));
+    const deep = peerDeepStamp();
+    if (seenPeerDeep !== deep.nonce) {
+      setSeenPeerDeep(deep.nonce);
+      writeSections(deep.collapsed);
+    }
+  }
   const toggleCollapsed = (opts?: GroupFoldOpts) => {
-    const next = !collapsed;
-    setCollapsed(next);
-    if (collapseKey) writeChartCollapsed(collapseKey, next);
-    if (opts?.all) onFoldPeers?.(next);
-    if (opts?.deep) writeSections(next);
+    applyShellFold(opts, {
+      setSelf: next => {
+        setCollapsed(next);
+        if (collapseKey) writeChartCollapsed(collapseKey, next);
+      },
+      foldPeers: onFoldPeers,
+      setDeep: writeSections,
+    });
   };
   const toggleSection = (secKey: string, opts?: GroupFoldOpts) => {
-    const cur = secCollapsed[secKey] ?? false;
-    const next = !cur;
-    if (opts?.all) {
-      const m: Record<string, boolean> = {};
-      for (const sec of sections) {
-        m[sec.key] = next;
-        const pref = sectionCollapsePrefKey(collapseKey, sec.key);
-        if (pref) writeChartCollapsed(pref, next);
-      }
-      setSecCollapsed(m);
+    if (!opts || opts.open === undefined) return;
+    const next = !opts.open;
+    const writeOne = (key: string, collapsed: boolean) => {
+      const pref = sectionCollapsePrefKey(collapseKey, key);
+      if (pref) writeChartCollapsed(pref, collapsed);
+    };
+    if (opts.siblings === 'none') {
+      setSecCollapsed(prev => ({ ...prev, [secKey]: next }));
+      writeOne(secKey, next);
       return;
     }
-    setSecCollapsed(prev => ({ ...prev, [secKey]: next }));
-    const pref = sectionCollapsePrefKey(collapseKey, secKey);
-    if (pref) writeChartCollapsed(pref, next);
+    const m: Record<string, boolean> = {};
+    for (const sec of sections) {
+      const collapsed = sec.key === secKey
+        ? next
+        : opts.siblings === 'close'
+          ? true
+          : next;
+      m[sec.key] = collapsed;
+      writeOne(sec.key, collapsed);
+    }
+    setSecCollapsed(m);
   };
 
   return (

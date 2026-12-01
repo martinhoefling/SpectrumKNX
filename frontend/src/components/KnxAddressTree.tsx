@@ -8,7 +8,10 @@ import type { FilterOption } from '../types/filters';
 import type { Telegram } from '../hooks/useWebSocket';
 import { patchFilterPanelUi, readFilterPanelUi, TREE_ALL_COLLAPSED, treeAllCollapsedKey } from '../utils/filterPanelUi';
 import type { Tristate, TristateTarget } from '../utils/tristate';
-import { checkboxGesture, checkboxTitle, invertOthers } from '../utils/toggleClick';
+import { applyToggleInDomain, checkboxGesture, checkboxTitle, soloExclusiveTurnOn } from '../utils/toggleClick';
+import { foldOptsFromEvent, nextOpenMap } from '../utils/branchFold';
+import { LIST_LATEST_WASH, LIST_SELECTED_WASH, useSiblingSelection } from '../utils/siblingSelection';
+import { SiblingLeafList } from './SiblingLeafList';
 import { BadgeColumn, FilterCountBadge, sumLeafCounts } from './BadgeColumn';
 
 interface KnxAddressTreeProps {
@@ -65,9 +68,10 @@ interface LeafRowProps {
   checked: boolean;
   count?: number;
   filteredCount?: number;
-  onToggle: () => void;
-  /** Alt-click on the checkbox: invert every other visible leaf. */
-  onInvertOthers: () => void;
+  onToggle: (e: React.MouseEvent) => void;
+  onSelect?: (e: React.MouseEvent) => void;
+  mouseSelected?: boolean;
+  mouseLatest?: boolean;
   onLastSeen?: () => void;
   isGA?: boolean;
   writeEnabled?: boolean;
@@ -83,23 +87,31 @@ interface LeafRowProps {
 const LEAF_ICON_SLOT = '1.625rem';
 
 const LeafRow: React.FC<LeafRowProps> = ({
-  address, name, keyColCh: colCh, dptMain, dptSub, checked, count, onToggle, onInvertOthers: _onInvertOthers, onLastSeen, isGA, writeEnabled, onGotoTelegram,
+  address, name, keyColCh: colCh, dptMain, dptSub, checked, count, onToggle, onSelect, mouseSelected = false, mouseLatest = false, onLastSeen, isGA, writeEnabled, onGotoTelegram,
   panelMatched = false, jobActive = false, actions, pinActions = false, reserveNameLine = true,
 }) => {
   const [hovered, setHovered] = useState(false);
-  // Selected leaves, and leaves with a toggle or colour, keep icons visible without hover.
-  const showActions = checked || hovered || pinActions;
+  const showActions = checked || hovered || pinActions || mouseSelected;
+  const background = mouseLatest
+    ? LIST_LATEST_WASH
+    : mouseSelected
+      ? LIST_SELECTED_WASH
+      : hovered
+        ? 'var(--bg-hover)'
+        : 'transparent';
   return (
     <div
       data-filter-leaf=""
-      onClick={onToggle}
+      data-leaf-selected={mouseSelected ? '' : undefined}
+      onClick={e => onSelect?.(e)}
       style={{
         display: 'flex', alignItems: 'flex-start', gap: '0.35rem', padding: '0.28rem 0.25rem',
         borderRadius: '5px', cursor: 'pointer', userSelect: 'none',
         transition: 'background 0.15s',
+        background,
       }}
-      onMouseEnter={e => { (e.currentTarget as HTMLElement).style.background = 'var(--bg-hover)'; setHovered(true); }}
-      onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = 'transparent'; setHovered(false); }}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
     >
       <div style={{ height: LEAF_ICON_SLOT, display: 'flex', alignItems: 'center', flexShrink: 0 }}>
         <ChevronSpacer />
@@ -109,10 +121,9 @@ const LeafRow: React.FC<LeafRowProps> = ({
           state={checked ? 'on' : 'off'}
           label={address}
           title={checkboxTitle('Toggle filter')}
-          onChange={(target, e) => {
+          onChange={(_target, e) => {
             if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) e.preventDefault();
-            if (checkboxGesture(e).kind !== 'toggle') return;
-            if ((target === 'on') !== checked) onToggle();
+            onToggle(e);
           }}
         />
       </div>
@@ -282,36 +293,28 @@ export const KnxAddressTree: React.FC<KnxAddressTreeProps> = ({
     openMap[id] ?? (allCollapsed ? false : fallback);
   const leafShown = (entry: FilterOption) =>
     !!entry.address && (!keepLeaf || keepLeaf(entry.address));
+  const sel = useSiblingSelection();
   /**
-   * Toggle one branch.
-   * Ctrl/Cmd+click → same open/closed state for every sibling under the parent.
-   * Alt+click → also expand or collapse every nested sub-branch under the target(s).
-   * Plain close keeps nested open-state so reopening restores sub-branches.
+   * Plain opens this branch and closes siblings, or closes only this branch.
+   * Ctrl toggles this branch. Alt folds down to the leaves. Ctrl-Alt does that
+   * for the siblings. Shift does not fold. Nested state of closed siblings stays.
    */
   const toggleOpen = (target: OpenTarget, siblings: OpenTarget[], e?: React.MouseEvent) => {
-    const next = !isOpen(target.id, target.fallback);
-    const deep = !!e?.altKey;
-    const targets = e?.ctrlKey || e?.metaKey ? siblings : [target];
+    e?.preventDefault();
+    e?.stopPropagation();
+    const open = isOpen(target.id, target.fallback);
+    const opts = foldOptsFromEvent(e ?? { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false }, open);
+    if (!opts) return;
     setOpenMap(prev => {
-      const updated = { ...prev };
-      if (next) delete updated[TREE_ALL_COLLAPSED];
-      for (const t of targets) {
-        updated[t.id] = next;
-        if (deep) {
-          for (const child of t.childIds ?? []) updated[child] = next;
-        }
-      }
+      const updated = nextOpenMap(prev, target, siblings, opts);
+      if (opts.open) delete updated[TREE_ALL_COLLAPSED];
       return updated;
     });
     if (treeId) {
+      const touched = nextOpenMap({}, target, siblings, opts);
       const trees: Record<string, boolean> = {};
-      if (next) trees[treeAllCollapsedKey(treeId)] = false;
-      for (const t of targets) {
-        trees[`${treeId}:${t.id}`] = next;
-        if (deep) {
-          for (const child of t.childIds ?? []) trees[`${treeId}:${child}`] = next;
-        }
-      }
+      if (opts.open) trees[treeAllCollapsedKey(treeId)] = false;
+      for (const [id, isOn] of Object.entries(touched)) trees[`${treeId}:${id}`] = isOn;
       patchFilterPanelUi({ trees });
     }
   };
@@ -336,18 +339,17 @@ export const KnxAddressTree: React.FC<KnxAddressTreeProps> = ({
     leafShown(entry)
     && (!q || entry.address!.toLowerCase().includes(q) || (entry.name ?? '').toLowerCase().includes(q));
 
-  const invertDomain = useMemo(
-    () => entries.filter(matchesSearch).map(e => e.address!),
-    // matchesSearch closes over q / keepLeaf / leafShown
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [entries, q, keepLeaf],
-  );
-
-  const toggleLeaf = (address: string) => {
-    onToggle(selected.includes(address) ? selected.filter(a => a !== address) : [...selected, address]);
-  };
-  const invertLeafOthers = (address: string) => {
-    onToggle(invertOthers(selected, invertDomain, address));
+  const toggleLeaf = (domain: string[], address: string, e: React.MouseEvent) => {
+    const gesture = checkboxGesture(e);
+    if (gesture.kind !== 'toggle') return;
+    const domainSet = new Set(domain);
+    const picked = (sel?.targetsFor(address) ?? [address]).filter(id => domainSet.has(id));
+    const ids = picked.length > 0 ? picked : [address];
+    const inside = selected.filter(id => domainSet.has(id));
+    const turnOn = gesture.exclusive
+      ? soloExclusiveTurnOn(inside, ids)
+      : !selected.includes(address);
+    onToggle(applyToggleInDomain(selected, domain, ids, turnOn, gesture.exclusive));
   };
 
   const l1Siblings: OpenTarget[] = useMemo(
@@ -415,16 +417,21 @@ export const KnxAddressTree: React.FC<KnxAddressTreeProps> = ({
               actions={branchExtras?.(allL1Leaves)?.actions}
               pinActions={branchExtras?.(allL1Leaves)?.pin}
             >
+              <SiblingLeafList groupId={l1Key} order={leaves.flatMap(e => e.address ? [e.address] : [])}>
               {leaves.map(e => {
                 const isOn = selected.includes(e.address!);
                 const extra = leafExtras?.(e.address!);
+                const domain = leaves.flatMap(leaf => leaf.address ? [leaf.address] : []);
+                const mouseOn = sel?.group === l1Key && !!sel.keys.includes(e.address!);
                 return (
                 <LeafRow key={e.address} address={e.address!} name={e.name ?? ''} keyColCh={leafKeyCol}
                   checked={isOn}
                   dptMain={e.main} dptSub={e.sub}
                   count={counts != null ? (counts[e.address!] ?? 0) : undefined}
-                  onToggle={() => toggleLeaf(e.address!)}
-                  onInvertOthers={() => invertLeafOthers(e.address!)}
+                  onToggle={ev => toggleLeaf(domain, e.address!, ev)}
+                  onSelect={ev => sel?.select(l1Key, domain, e.address!, ev)}
+                  mouseSelected={mouseOn}
+                  mouseLatest={mouseOn && sel?.last === e.address}
                   onLastSeen={onLastSeen ? () => onLastSeen(e.address!) : undefined}
                   isGA={separator === '/'} writeEnabled={writeEnabled} onGotoTelegram={onGotoTelegram}
                   panelMatched={!!sendPanelAddresses?.has(e.address!)}
@@ -435,6 +442,7 @@ export const KnxAddressTree: React.FC<KnxAddressTreeProps> = ({
                 />
               );
               })}
+              </SiblingLeafList>
             </GroupNode>
           );
         }
@@ -480,16 +488,21 @@ export const KnxAddressTree: React.FC<KnxAddressTreeProps> = ({
                   actions={l2Extra?.actions}
                   pinActions={l2Extra?.pin}
                 >
+                  <SiblingLeafList groupId={l2Key} order={visibleLeaves.flatMap(e => e.address ? [e.address] : [])}>
                   {visibleLeaves.map(e => {
                     const isOn = selected.includes(e.address!);
                     const extra = leafExtras?.(e.address!);
+                    const domain = visibleLeaves.flatMap(leaf => leaf.address ? [leaf.address] : []);
+                    const mouseOn = sel?.group === l2Key && !!sel.keys.includes(e.address!);
                     return (
                     <LeafRow key={e.address} address={e.address!} name={e.name ?? ''} keyColCh={leafKeyCol}
                       checked={isOn}
                       dptMain={e.main} dptSub={e.sub}
                       count={counts != null ? (counts[e.address!] ?? 0) : undefined}
-                      onToggle={() => toggleLeaf(e.address!)}
-                      onInvertOthers={() => invertLeafOthers(e.address!)}
+                      onToggle={ev => toggleLeaf(domain, e.address!, ev)}
+                      onSelect={ev => sel?.select(l2Key, domain, e.address!, ev)}
+                      mouseSelected={mouseOn}
+                      mouseLatest={mouseOn && sel?.last === e.address}
                       onLastSeen={onLastSeen ? () => onLastSeen(e.address!) : undefined}
                       isGA={separator === '/'} writeEnabled={writeEnabled} onGotoTelegram={onGotoTelegram}
                       panelMatched={!!sendPanelAddresses?.has(e.address!)}
@@ -500,6 +513,7 @@ export const KnxAddressTree: React.FC<KnxAddressTreeProps> = ({
                     />
                   );
                   })}
+                  </SiblingLeafList>
                 </GroupNode>
               );
             })}

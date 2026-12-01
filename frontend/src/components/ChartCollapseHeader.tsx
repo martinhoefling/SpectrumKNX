@@ -1,6 +1,7 @@
 import type { CSSProperties, KeyboardEvent, MouseEvent, ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { foldOptsFromEvent, type GroupFoldOpts } from './ChartSectionLabel';
+import { FOLD_HINT } from '../utils/branchFold';
 
 const headerStyle: CSSProperties = {
   display: 'flex',
@@ -25,8 +26,8 @@ const titleStyle: CSSProperties = {
 
 /**
  * Chart card title row: click (or Enter/Space) folds the plot body.
- * Ctrl/Cmd-click folds every chart in the same outer group;
- * Alt-click opens this chart exclusively.
+ * Plain opens this chart and closes siblings, or closes only this chart.
+ * Ctrl toggles this chart. Alt folds down to the leaves. Ctrl-Alt does that for siblings.
  * `trailing` (e.g. Lock) stops propagation so it does not toggle collapse.
  */
 export function ChartCollapseHeader({
@@ -42,8 +43,10 @@ export function ChartCollapseHeader({
   onToggle: (opts?: GroupFoldOpts) => void;
   trailing?: ReactNode;
 }) {
-  const fire = (e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean }) => {
-    onToggle(foldOptsFromEvent(e));
+  const fire = (e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey?: boolean }) => {
+    const opts = foldOptsFromEvent(e, !collapsed);
+    if (!opts) return;
+    onToggle(opts);
   };
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -66,8 +69,8 @@ export function ChartCollapseHeader({
       aria-expanded={!collapsed}
       aria-label={collapsed ? `Expand ${title}` : `Collapse ${title}`}
       title={collapsed
-        ? 'Expand chart (Ctrl-click: all in group · Alt-click: this only)'
-        : 'Collapse chart (Ctrl-click: all in group · Alt-click: this only)'}
+        ? `Expand chart (${FOLD_HINT})`
+        : `Collapse chart (${FOLD_HINT})`}
       onClick={onClick}
       onKeyDown={onKeyDown}
       style={headerStyle}

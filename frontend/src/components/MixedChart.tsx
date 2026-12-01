@@ -14,6 +14,7 @@ import { ChartBusValue } from './ChartBusValue';
 import { useChartSections } from '../hooks/useChartSections';
 import type { ChartGroupBy, ChartGroupIndex } from '../utils/chartGrouping';
 import type { GroupFoldOpts } from './ChartSectionLabel';
+import { applyShellFold } from '../utils/branchFold';
 import { MetricYFacetLabel } from './MetricYFacetLabel';
 import {
   ChartHoverPill,
@@ -91,7 +92,7 @@ interface MixedChartProps {
   locked?: boolean;
   onToggleLock?: () => void;
   /** Ctrl+fold: apply the new folded state to peer charts in the same outer group. */
-  onFoldPeers?: (collapsed: boolean) => void;
+  onFoldPeers?: (collapsed: boolean, deep?: boolean) => void;
   /** Bumped when a peer Ctrl-folds; re-read fold prefs. */
   foldSync?: number;
   /** Series grouping into labeled sections. */
@@ -218,16 +219,13 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
     if (foldSync != null && foldKey) setCollapsed(readChartCollapsed(foldKey));
   }
   const toggleCollapsed = (opts?: GroupFoldOpts) => {
-    if (opts?.exclusive) {
-      setCollapsed(false);
-      if (foldKey) writeChartCollapsed(foldKey, false);
-      onFoldPeers?.(true);
-      return;
-    }
-    const next = !collapsed;
-    setCollapsed(next);
-    if (foldKey) writeChartCollapsed(foldKey, next);
-    if (opts?.all) onFoldPeers?.(next);
+    applyShellFold(opts, {
+      setSelf: next => {
+        setCollapsed(next);
+        if (foldKey) writeChartCollapsed(foldKey, next);
+      },
+      foldPeers: onFoldPeers,
+    });
   };
   const containerRef = useRef<HTMLDivElement>(null);
   const plotRef = useRef<uPlot | null>(null);

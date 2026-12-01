@@ -94,6 +94,23 @@ export function soloExclusiveTurnOn(
   return !onlyTargets;
 }
 
+/**
+ * Exclusive among `domain` only. Addresses outside the domain stay.
+ * Exclusive on makes the domain exactly `targets`; exclusive off drops them.
+ */
+export function applyToggleInDomain(
+  current: readonly string[],
+  domain: readonly string[],
+  targets: readonly string[],
+  turnOn: boolean,
+  exclusive: boolean,
+): string[] {
+  const domainSet = new Set(domain);
+  const outside = current.filter(id => !domainSet.has(id));
+  const inside = current.filter(id => domainSet.has(id));
+  return [...outside, ...applyToggleMany(inside, targets, turnOn, exclusive)];
+}
+
 export function applyToggleMany(
   current: readonly string[],
   targets: readonly string[],

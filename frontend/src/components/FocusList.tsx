@@ -481,10 +481,7 @@ export const FocusList: React.FC<FocusListProps> = ({
   const applyRowSelection = (address: string, e: React.MouseEvent) => {
     const additive = e.ctrlKey || e.metaKey;
     const range = e.shiftKey;
-    if (additive || range) {
-      e.preventDefault();
-      window.getSelection()?.removeAllRanges();
-    }
+    if (additive || range) e.preventDefault();
     const shown = shownAddressesRef.current;
     const index = shown.indexOf(address);
     const nextKeys = nextListSelection(
@@ -636,6 +633,7 @@ export const FocusList: React.FC<FocusListProps> = ({
   return (
     <div
       ref={listRootRef}
+      className="list-focus"
       tabIndex={-1}
       onMouseDownCapture={e => {
         if (e.button !== 0) return;
@@ -644,11 +642,11 @@ export const FocusList: React.FC<FocusListProps> = ({
         // Search / other editables keep caret focus; row clicks claim list focus
         // so Ctrl+A selects addresses rather than the page.
         if (t.closest('input, textarea, select, [contenteditable="true"]')) return;
-        window.getSelection()?.removeAllRanges();
+        if (e.shiftKey) e.preventDefault();
         listRootRef.current?.focus({ preventScroll: true });
       }}
       style={{
-        flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', outline: 'none',
+        flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column',
         userSelect: 'none',
       }}
     >

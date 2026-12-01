@@ -1,6 +1,7 @@
 import {
   DEFAULT_FILTERS,
   createFilterSet,
+  pinDefaultFilterSet,
   sanitizeDisabledCategories,
   type ActiveFilters,
   type FilterSet,
@@ -104,7 +105,7 @@ export function parseIndexedFilterSets(p: URLSearchParams): FilterSet[] {
       filters: readFilterParams(p, prefix),
     }));
   }
-  return sets;
+  return pinDefaultFilterSet(sets);
 }
 
 export function writeFiltersEnabled(p: URLSearchParams, enabled: boolean): void {

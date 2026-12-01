@@ -41,6 +41,7 @@ import {
 import { ChartOuterGroup } from './ChartOuterGroup';
 import { TABLE_BAR_H } from './ResizablePane';
 import type { GroupFoldOpts } from './ChartSectionLabel';
+import { notePeerDeep } from '../utils/branchFold';
 import {
   readChartCollapsed,
   writeChartCollapsed,
@@ -901,21 +902,27 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   }
 
   const toggleOuterGroup = useCallback((secKey: string, opts?: GroupFoldOpts) => {
-    const cur = outerCollapsed[secKey] === true;
-    const nextVal = !cur;
-    const keys = opts?.all ? outerKeysRef.current : [secKey];
+    if (!opts || opts.open === undefined) return;
+    const nextCollapsed = !opts.open;
     const m: Record<string, boolean> = { ...outerCollapsed };
-    for (const key of keys) {
-      m[key] = nextVal;
-      writeChartCollapsed(outerCollapsePref(key), nextVal);
-    }
-    if (opts?.deep) {
-      for (const key of keys) {
-        const sec = outerSections.find(s => s.key === key);
-        for (const item of sec?.items ?? []) writeChartCollapsed(item.key, nextVal);
+    const writeKey = (key: string, collapsed: boolean, deep: boolean) => {
+      m[key] = collapsed;
+      writeChartCollapsed(outerCollapsePref(key), collapsed);
+      if (!deep) return;
+      const sec = outerSections.find(s => s.key === key);
+      for (const item of sec?.items ?? []) writeChartCollapsed(item.key, collapsed);
+    };
+    writeKey(secKey, nextCollapsed, !!opts.deep);
+    if (opts.siblings === 'close') {
+      for (const key of outerKeysRef.current) {
+        if (key !== secKey) writeKey(key, true, false);
       }
-      setFoldSync(n => n + 1);
+    } else if (opts.siblings === 'same') {
+      for (const key of outerKeysRef.current) {
+        if (key !== secKey) writeKey(key, nextCollapsed, !!opts.deep);
+      }
     }
+    if (opts.deep) setFoldSync(n => n + 1);
     setOuterCollapsed(m);
   }, [outerCollapsePref, outerCollapsed, outerSections]);
 
@@ -941,8 +948,9 @@ export const Visualizer: React.FC<VisualizerProps> = ({
       onGroupByChange: (next: ChartGroupBy, opts?: GroupFoldOpts) => {
         setGroupBy(g.key, next, opts?.all ? peerKeysInOuterGroup(g.key) : undefined);
       },
-      onFoldPeers: (nextCollapsed: boolean) => {
+      onFoldPeers: (nextCollapsed: boolean, deep?: boolean) => {
         foldPeerCharts(g.key, nextCollapsed, peerKeysInOuterGroup(g.key));
+        if (deep) notePeerDeep(nextCollapsed);
       },
       foldSync,
       groupIndex,

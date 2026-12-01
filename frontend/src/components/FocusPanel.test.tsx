@@ -54,6 +54,10 @@ test('ctrl-click on Sources or Targets clears that side only', () => {
   const onVisualizedDevicesChange = vi.fn();
   const onLastSeenGasChange = vi.fn();
   const onLastSeenDevicesChange = vi.fn();
+  const onFocusGaCompactChange = vi.fn();
+  const onFocusDeviceCompactChange = vi.fn();
+  const onFocusGaVerdichtenChange = vi.fn();
+  const onFocusDeviceVerdichtenChange = vi.fn();
   render(
     <FocusPanel
       {...base}
@@ -71,6 +75,10 @@ test('ctrl-click on Sources or Targets clears that side only', () => {
       lastSeenGas={['1/1/1']}
       onLastSeenGasChange={onLastSeenGasChange}
       onLastSeenDevicesChange={onLastSeenDevicesChange}
+      onFocusGaCompactChange={onFocusGaCompactChange}
+      onFocusDeviceCompactChange={onFocusDeviceCompactChange}
+      onFocusGaVerdichtenChange={onFocusGaVerdichtenChange}
+      onFocusDeviceVerdichtenChange={onFocusDeviceVerdichtenChange}
     />,
   );
 
@@ -80,6 +88,10 @@ test('ctrl-click on Sources or Targets clears that side only', () => {
   expect(onFocusFilterDevicesChange).toHaveBeenCalledWith([]);
   expect(onVisualizedDevicesChange).toHaveBeenCalledWith([]);
   expect(onLastSeenDevicesChange).not.toHaveBeenCalled();
+  expect(onFocusDeviceCompactChange).toHaveBeenCalledWith(false);
+  expect(onFocusDeviceVerdichtenChange).toHaveBeenCalledWith(false);
+  expect(onFocusGaCompactChange).not.toHaveBeenCalled();
+  expect(onFocusGaVerdichtenChange).not.toHaveBeenCalled();
   expect(onFocusGasChange).not.toHaveBeenCalled();
   expect(onFocusFilterGasChange).not.toHaveBeenCalled();
   expect(onVisualizedGasChange).not.toHaveBeenCalled();
@@ -91,6 +103,10 @@ test('ctrl-click on Sources or Targets clears that side only', () => {
   expect(onFocusFilterGasChange).toHaveBeenCalledWith([]);
   expect(onVisualizedGasChange).toHaveBeenCalledWith([]);
   expect(onLastSeenGasChange).toHaveBeenCalledWith([]);
+  expect(onFocusGaCompactChange).toHaveBeenCalledWith(false);
+  expect(onFocusGaVerdichtenChange).toHaveBeenCalledWith(false);
+  expect(onFocusDeviceCompactChange).toHaveBeenCalledTimes(1);
+  expect(onFocusDeviceVerdichtenChange).toHaveBeenCalledTimes(1);
   expect(onFocusDevicesChange).toHaveBeenCalledTimes(1);
 });
 
@@ -102,6 +118,10 @@ test('ctrl-click on Focus clears source and target together', () => {
   const onFocusFilterDevicesChange = vi.fn();
   const onLastSeenGasChange = vi.fn();
   const onLastSeenDevicesChange = vi.fn();
+  const onFocusGaCompactChange = vi.fn();
+  const onFocusDeviceCompactChange = vi.fn();
+  const onFocusGaVerdichtenChange = vi.fn();
+  const onFocusDeviceVerdichtenChange = vi.fn();
   resetTargetColors();
   setTargetColor('1.1.1', TARGET_COLORS[1]);
   setTargetColor('1/1/1', TARGET_COLORS[2]);
@@ -120,6 +140,10 @@ test('ctrl-click on Focus clears source and target together', () => {
         lastSeenDevices={['1.1.1']}
         onLastSeenGasChange={onLastSeenGasChange}
         onLastSeenDevicesChange={onLastSeenDevicesChange}
+        onFocusGaCompactChange={onFocusGaCompactChange}
+        onFocusDeviceCompactChange={onFocusDeviceCompactChange}
+        onFocusGaVerdichtenChange={onFocusGaVerdichtenChange}
+        onFocusDeviceVerdichtenChange={onFocusDeviceVerdichtenChange}
       />
       <ColorProbe />
     </>,
@@ -137,6 +161,10 @@ test('ctrl-click on Focus clears source and target together', () => {
   expect(onFocusFilterGasChange).toHaveBeenCalledWith([]);
   expect(onLastSeenDevicesChange).toHaveBeenCalledWith([]);
   expect(onLastSeenGasChange).not.toHaveBeenCalled();
+  expect(onFocusDeviceCompactChange).toHaveBeenCalledWith(false);
+  expect(onFocusDeviceVerdichtenChange).toHaveBeenCalledWith(false);
+  expect(onFocusGaCompactChange).toHaveBeenCalledWith(false);
+  expect(onFocusGaVerdichtenChange).toHaveBeenCalledWith(false);
   expect(JSON.parse(screen.getByTestId('colors').textContent!)).toEqual({
     '9/9/9': TARGET_COLORS[0],
   });

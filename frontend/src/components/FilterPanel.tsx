@@ -52,7 +52,7 @@ import { FieldClearReserve } from './FieldClearButton';
 import { dptWidthLabel } from '../utils/dpt';
 import { SendToGaPopover } from './SendToGaPopover';
 import { PANE_HEADER_H } from './ResizablePane';
-import { assignTargetColors, clearTargetColors, nextTargetColor, setTargetColor, useTargetColors } from '../utils/targetColors';
+import { assignTargetColors, clearTargetColors, nextTargetColor, useTargetColors } from '../utils/targetColors';
 import {
   COLLAPSIBLE_FILTER_SECTION_IDS,
   FILTER_SECTION_IDS,
@@ -97,7 +97,10 @@ import { TtDirectionLabel } from './TtCellLabels';
 import { ttAddrClass, ttAddrSubtitleClass, ttDptKeyClass, ttDptSubtitleClass, ttTypeClass } from '../utils/telegramCellStyles';
 import { toggleButtonColors } from './filterControls';
 import { useStickyChecked } from '../hooks/useStickyChecked';
-import { applyToggle, applyToggleMany, checkboxGesture, checkboxTitle, flashLoss, lossGesture, soloExclusiveTurnOn, type ToggleGesture } from '../utils/toggleClick';
+import { applyToggleInDomain, applyToggleMany, checkboxGesture, checkboxTitle, flashLoss, lossGesture, soloExclusiveTurnOn, type ToggleGesture } from '../utils/toggleClick';
+import { SiblingSelectionProvider, useSiblingSelection, type SiblingSelectionApi } from '../utils/siblingSelection';
+import { SiblingLeafList } from './SiblingLeafList';
+import { isPinnedFilterSet } from '../types/filters';
 import { LeafQuickActions } from './telegramCell';
 import { useCollapse } from '../hooks/useCollapse';
 import {
@@ -1041,6 +1044,11 @@ interface OptionRowProps {
   filteredCount?: number;
   /** Plain / modifier toggle. Alt alone inverts every other leaf in the domain. */
   onToggle: (e?: React.MouseEvent) => void;
+  /** Row click selects the leaf. Checkbox, send, and toggles do not. */
+  onRowSelect?: (e: React.MouseEvent) => void;
+  /** When set, wash comes from the sibling-selection context for this list. */
+  selectionGroup?: string;
+  selectionKey?: string;
   onRemove?: () => void;
   /** Content immediately after the address key (send-to-GA). */
   afterAddress?: React.ReactNode;
@@ -1062,12 +1070,24 @@ interface OptionRowProps {
 
 export const OptionRow: React.FC<OptionRowProps> = ({
   label, sublabel, leafRole, labelContent, checked, checkState, indentPx = 0,
-  count, onToggle, onRemove, afterAddress, actions, muted, swatch, pinActions = false,
+  count, onToggle, onRowSelect, selectionGroup, selectionKey,
+  onRemove, afterAddress, actions, muted, swatch, pinActions = false,
   reserveNameLine = false,
 }) => {
   const [hovered, setHovered] = useState(false);
-  // Selected (or coloured / toggled) leaves keep icons visible without hover — Focus parity.
-  const showActions = checked || hovered || pinActions || Boolean(swatch?.color);
+  const sel = useSiblingSelection();
+  const rowSelected = !!(
+    selectionGroup && selectionKey && sel?.group === selectionGroup && sel.keys.includes(selectionKey)
+  );
+  const rowLatest = rowSelected && sel?.last === selectionKey;
+  const showActions = checked || hovered || pinActions || Boolean(swatch?.color) || rowSelected;
+  const rowBackground = rowLatest
+    ? 'color-mix(in srgb, var(--accent-primary) 34%, transparent)'
+    : rowSelected
+      ? 'color-mix(in srgb, var(--accent-primary) 16%, transparent)'
+      : hovered
+        ? 'var(--bg-hover)'
+        : 'transparent';
   const runToggle = (e?: React.MouseEvent) => {
     if (e && (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey)) e.preventDefault();
     onToggle(e);
@@ -1119,15 +1139,17 @@ export const OptionRow: React.FC<OptionRowProps> = ({
   return (
     <div
       data-filter-leaf=""
+      data-leaf-selected={rowSelected ? '' : undefined}
       style={{
         display: 'flex', alignItems: 'flex-start', gap: '0.35rem',
         borderRadius: '6px', transition: 'background 0.15s',
         // Flat lists / Type have no tree chevron — keep flush; nest via indentPx.
         padding: `0.28rem 0.25rem 0.28rem ${0.25 + indentPx / 16}rem`,
         opacity: muted ? 0.5 : 1,
+        background: rowBackground,
       }}
-      onMouseEnter={e => { e.currentTarget.style.background = 'var(--bg-hover)'; setHovered(true); }}
-      onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; setHovered(false); }}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
     >
       <div
         onClick={e => runToggle(e)}
@@ -1150,7 +1172,7 @@ export const OptionRow: React.FC<OptionRowProps> = ({
           minHeight: FILTER_LEAF_ICON_SLOT,
         }}>
           <div
-            onClick={e => runToggle(e)}
+            onClick={e => (onRowSelect ? onRowSelect(e) : runToggle(e))}
             style={{
               display: 'inline-flex', alignItems: 'center', gap: '0.2rem',
               minWidth: 0, maxWidth: '100%', cursor: 'pointer', userSelect: 'none',
@@ -1221,7 +1243,7 @@ export const OptionRow: React.FC<OptionRowProps> = ({
           <div
             className={subClass}
             title={subTitle || undefined}
-            onClick={e => runToggle(e)}
+            onClick={e => (onRowSelect ? onRowSelect(e) : runToggle(e))}
             style={{
               cursor: 'pointer', userSelect: 'none',
               ...(subClass ? undefined : {
@@ -1434,6 +1456,8 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
     });
   };
   const [fetchedBuilding, setBuilding] = useState<BuildingData | null>(null);
+  const sourceSelRef = useRef<SiblingSelectionApi | null>(null);
+  const targetSelRef = useRef<SiblingSelectionApi | null>(null);
   const buildingFromParent = buildingProp !== undefined;
   // Without a loaded project there is no structure to show, whatever was fetched before.
   const building = projectLoaded === true
@@ -1581,7 +1605,11 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
   }, [telegrams, editingFilters, counts]);
   const patchFilterSet = (id: string, patch: Partial<Pick<FilterSet, 'name' | 'enabled'>>) => {
     if (!filterSets || !onFilterSetsChange) return;
-    onFilterSetsChange(filterSets.map(s => (s.id === id ? { ...s, ...patch } : s)));
+    const nextPatch = patch.name !== undefined && isPinnedFilterSet(filterSets, id)
+      ? { enabled: patch.enabled }
+      : patch;
+    if (nextPatch.name === undefined && nextPatch.enabled === undefined) return;
+    onFilterSetsChange(filterSets.map(s => (s.id === id ? { ...s, ...nextPatch } : s)));
   };
   const renameFilterSet = (id: string, name: string) => {
     // Empty → placeholder so every set keeps the minimum name width.
@@ -1862,15 +1890,24 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
   const toggle = <T extends string | number>(list: T[], value: T): T[] =>
     list.includes(value) ? list.filter(v => v !== value) : [...list, value];
 
-  /** Leaf checkbox. Plain toggles this leaf. Ctrl keeps the others (same toggle). Alt does nothing. */
+  /** Leaf checkbox. Plain is exclusive among siblings. Ctrl adds. Alt and Shift do nothing. */
   const toggleLeaf = (
     list: string[],
-    _domain: readonly string[],
+    domain: readonly string[],
     value: string,
-    e?: React.MouseEvent,
+    e: React.MouseEvent | undefined,
+    targets: readonly string[],
   ): string[] => {
-    if (e && checkboxGesture(e).kind === 'none') return list;
-    return toggle(list, value);
+    const gesture = e ? checkboxGesture(e) : { kind: 'toggle' as const, exclusive: true, navigate: false };
+    if (gesture.kind !== 'toggle') return list;
+    const domainSet = new Set(domain);
+    const picked = targets.filter(id => domainSet.has(id));
+    const ids = picked.length > 0 ? picked : [value];
+    const inside = list.filter(id => domainSet.has(id));
+    const turnOn = gesture.exclusive
+      ? soloExclusiveTurnOn(inside, ids)
+      : !list.includes(value);
+    return applyToggleInDomain(list, domain, ids, turnOn, gesture.exclusive);
   };
 
   // Live count for a DPT filter key. Bare mains ("1") are already aggregated
@@ -1952,19 +1989,6 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
     }
     return true;
   };
-  // Visible leaf domains for Alt-click invert-others (Focus parity).
-  const sourceInvertDomain = useMemo(
-    () => filteredSources.filter(s => s.address != null && keepSourceLeaf(s.address)).map(s => s.address!),
-    // keepSourceLeaf closes over chrome/sticky/counts — recompute with those deps.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [filteredSources, sourceChrome.checkedOnly, sourceChrome.verdichten, sourceKept, facetCounts, editingFilters.sources],
-  );
-  const targetInvertDomain = useMemo(
-    () => filteredTargets.filter(t => t.address != null && keepTargetLeaf(t.address)).map(t => t.address!),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [filteredTargets, targetChrome.checkedOnly, targetChrome.verdichten, targetKept, facetCounts, editingFilters.targets],
-  );
-
   const keepDptLeaf = (key: string) => {
     if (dptChrome.checkedOnly && !inSticky(dptKept, key, true)) return false;
     if (!dptChrome.verdichten || facetCounts == null) return true;
@@ -2209,11 +2233,11 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
 
   const runLeafToggle = (
     kind: 'focus' | 'visualize' | 'lastSeen',
-    address: string,
+    addresses: readonly string[],
     mode: 'ga' | 'pa',
     gesture: ToggleGesture,
   ) => {
-    if (gesture.kind === 'none' || gesture.kind === 'invert') return;
+    if (gesture.kind === 'none' || gesture.kind === 'invert' || addresses.length === 0) return;
     const navigate = kind === 'focus'
       ? () => onNavigateFocus?.(mode)
       : kind === 'visualize'
@@ -2234,9 +2258,9 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
         ? onVisualizedChange
         : onLastSeenChange;
     const turnOn = gesture.exclusive
-      ? soloExclusiveTurnOn(current, [address])
-      : !current.includes(address);
-    apply?.(applyToggle(current, address, turnOn, gesture.exclusive), mode);
+      ? soloExclusiveTurnOn(current, addresses)
+      : !current.includes(addresses[0]!);
+    apply?.(applyToggleMany(current, addresses, turnOn, gesture.exclusive), mode);
     if (gesture.navigate) navigate();
   };
 
@@ -2248,6 +2272,8 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
     const color = targetColors[address];
     const domain = (mode === 'ga' ? options.targets : options.sources)
       .flatMap(entry => entry.address ? [entry.address] : []);
+    const selRef = mode === 'pa' ? sourceSelRef : targetSelRef;
+    const targets = () => selRef.current?.targetsFor(address) ?? [address];
     return {
       pin: focused || visualized || lastSeenOn || !!color,
       actions: (
@@ -2258,11 +2284,14 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
           visualizeOn={visualized}
           lastSeenOn={lastSeenOn}
           color={color}
-          onFocus={onFocusChange ? (a, m, g) => runLeafToggle('focus', a, m, g) : undefined}
-          onVisualize={onVisualizedChange ? (a, m, g) => runLeafToggle('visualize', a, m, g) : undefined}
-          onLastSeen={onLastSeenChange ? (a, m, g) => runLeafToggle('lastSeen', a, m, g) : undefined}
-          onColor={() => setTargetColor(address, nextTargetColor(targetColors, address, domain))}
-          onClearColor={() => setTargetColor(address, null)}
+          onFocus={onFocusChange ? (_a, m, g) => runLeafToggle('focus', targets(), m, g) : undefined}
+          onVisualize={onVisualizedChange ? (_a, m, g) => runLeafToggle('visualize', targets(), m, g) : undefined}
+          onLastSeen={onLastSeenChange ? (_a, m, g) => runLeafToggle('lastSeen', targets(), m, g) : undefined}
+          onColor={() => {
+            const ids = targets();
+            assignTargetColors(ids, nextTargetColor(targetColors, address, domain));
+          }}
+          onClearColor={() => clearTargetColors(targets())}
         />
       ),
     };
@@ -2443,6 +2472,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
     (() => {
       // Address order stays put when a checkbox changes — no pin-to-top.
       const shown = filteredSources.filter(s => keepSourceLeaf(s.address!));
+      const order = shown.flatMap(s => s.address ? [s.address] : []);
       const renderSourceLeaf = (s: (typeof filteredSources)[number]) => {
         const extra = sourceLeafExtras(s.address!);
         return (
@@ -2454,8 +2484,17 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
           reserveNameLine={sourceReserveNameLine}
           checked={editingFilters.sources.includes(s.address!)}
           count={facetCounts ? (facetCounts?.sources[s.address!] ?? 0) : undefined}
+          selectionGroup="source-flat"
+          selectionKey={s.address!}
+          onRowSelect={e => sourceSelRef.current?.select('source-flat', order, s.address!, e)}
           onToggle={e => update({
-            sources: toggleLeaf(editingFilters.sources, sourceInvertDomain, s.address!, e),
+            sources: toggleLeaf(
+              editingFilters.sources,
+              order,
+              s.address!,
+              e,
+              sourceSelRef.current?.targetsFor(s.address!) ?? [s.address!],
+            ),
           })}
           pinActions={extra.pin}
           actions={(
@@ -2467,7 +2506,11 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
         />
         );
       };
-      return <>{shown.map(renderSourceLeaf)}</>;
+      return (
+        <SiblingLeafList groupId="source-flat" order={order}>
+          {shown.map(renderSourceLeaf)}
+        </SiblingLeafList>
+      );
     })()
   ) : sourceViewShown === 'location' && projectLoaded ? (
     <FilterNestedTree
@@ -2643,6 +2686,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
     (() => {
       // Address order stays put when a checkbox changes — no pin-to-top.
       const shown = filteredTargets.filter(t => keepTargetLeaf(t.address!));
+      const order = shown.flatMap(t => t.address ? [t.address] : []);
       const renderTargetLeaf = (t: (typeof filteredTargets)[number]) => {
         const extra = targetLeafExtras(t.address!);
         return (
@@ -2654,8 +2698,17 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
           reserveNameLine={targetReserveNameLine}
           checked={editingFilters.targets.includes(t.address!)}
           count={facetCounts ? (facetCounts?.targets[t.address!] ?? 0) : undefined}
+          selectionGroup="target-flat"
+          selectionKey={t.address!}
+          onRowSelect={e => targetSelRef.current?.select('target-flat', order, t.address!, e)}
           onToggle={e => update({
-            targets: toggleLeaf(editingFilters.targets, targetInvertDomain, t.address!, e),
+            targets: toggleLeaf(
+              editingFilters.targets,
+              order,
+              t.address!,
+              e,
+              targetSelRef.current?.targetsFor(t.address!) ?? [t.address!],
+            ),
           })}
           pinActions={extra.pin}
           afterAddress={writeEnabled ? (
@@ -2678,7 +2731,11 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
         />
         );
       };
-      return <>{shown.map(renderTargetLeaf)}</>;
+      return (
+        <SiblingLeafList groupId="target-flat" order={order}>
+          {shown.map(renderTargetLeaf)}
+        </SiblingLeafList>
+      );
     })()
   ) : targetViewShown === 'functions' && projectLoaded ? (
     <FilterNestedTree
@@ -2848,35 +2905,17 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
             aria-label="Reset all"
             style={{
               color: 'var(--text-dim)',
-              border: '1px solid var(--border-color)',
-              borderRadius: 6,
-              padding: '0.2rem',
               display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: 22,
+              height: 22,
+              padding: 0,
+              boxSizing: 'border-box',
             }}
           >
             <RotateCcw size={15} />
           </button>
-          {onAddFilterSet && (
-            <button
-              type="button"
-              className="icon-button"
-              title="Add an empty filter set at the top"
-              aria-label="Add filter set"
-              onClick={() => onAddFilterSet({ atStart: true })}
-              style={{
-                color: 'var(--text-dim)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                width: 22,
-                height: 22,
-                padding: 0,
-                boxSizing: 'border-box',
-              }}
-            >
-              <Plus size={15} strokeWidth={2.5} />
-            </button>
-          )}
         </div>
       </div>
 
@@ -2902,9 +2941,11 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
               const setFills = open && openSectionId != null;
               // Checked / unchecked only — no coupling to leaf selections.
               const setOn = set.enabled !== false;
+              const pinned = !!filterSets && isPinnedFilterSet(filterSets, set.id);
               const label = set.name.trim() || FILTER_SET_NAME_PLACEHOLDER;
+              const removable = canRemoveSets && !pinned;
               // Sizer text: full name (or placeholder) so the field fits the value.
-              const nameSizer = set.name.length > 0 ? set.name : FILTER_SET_NAME_PLACEHOLDER;
+              const nameSizer = label;
               const setCheckTitle = setOn
                 ? `Disable filter set ${label}`
                 : `Enable filter set ${label}`;
@@ -3039,6 +3080,36 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
                       >
                         {nameSizer}
                       </span>
+                      {pinned ? (
+                        <span
+                          aria-label={`Filter set name ${label}`}
+                          title={label}
+                          onClick={e => {
+                            e.stopPropagation();
+                            selectFilterSet(set.id);
+                          }}
+                          style={{
+                            gridArea: '1 / 1',
+                            width: '100%',
+                            minWidth: 0,
+                            boxSizing: 'border-box',
+                            height: '1.7rem',
+                            display: 'flex',
+                            alignItems: 'center',
+                            background: 'var(--bg-tag)',
+                            border: '1px solid var(--border-color)',
+                            borderRadius: '6px',
+                            color: 'var(--text-main)',
+                            fontSize: '0.8125rem',
+                            fontWeight: 600,
+                            fontFamily: 'inherit',
+                            padding: `0 ${FILTER_SET_NAME_PAD_X}`,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {label}
+                        </span>
+                      ) : (
                       <input
                         type="text"
                         size={1}
@@ -3080,6 +3151,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
                           outline: 'none',
                         }}
                       />
+                      )}
                     </span>
                     {(onRemoveFilterSet || onAddFilterSet) && (
                       <div
@@ -3097,24 +3169,22 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
                           <button
                             type="button"
                             className="icon-button"
-                            title={canRemoveSets
+                            title={removable
                               ? `Ctrl resets filter set ${label} · Alt removes it`
-                              : `Ctrl resets filter set ${label} · at least one set is required`}
-                            aria-label={canRemoveSets
+                              : `Ctrl resets filter set ${label}`}
+                            aria-label={removable
                               ? `Remove filter set ${label}`
                               : `Reset filter set ${label}`}
-                            aria-disabled={!canRemoveSets ? true : undefined}
+                            aria-disabled={!removable ? true : undefined}
                             onClick={e => {
                               e.stopPropagation();
-                              const gesture = lossGesture(e, canRemoveSets ? 'reset-or-delete' : 'reset-or-delete');
+                              const gesture = lossGesture(e);
                               if (gesture === 'flash') { flashLoss(e.currentTarget); return; }
                               if (gesture === 'reset') { initializeFilterSet(set.id); return; }
-                              if (gesture === 'delete' && canRemoveSets) onRemoveFilterSet(set.id);
+                              if (gesture === 'delete' && removable) onRemoveFilterSet(set.id);
                             }}
                             style={{
-                              color: canRemoveSets
-                                ? 'var(--text-dim)'
-                                : 'color-mix(in srgb, var(--text-dim) 40%, transparent)',
+                              color: 'var(--text-dim)',
                               display: 'flex',
                               alignItems: 'center',
                               justifyContent: 'center',
@@ -3208,7 +3278,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
             {...categoryEnableProps('sources', set.filters)}
             {...categoryTelegramProps('sources', set.filters)}
           >
-            {sourceBody}
+            <SiblingSelectionProvider apiRef={sourceSelRef}>{sourceBody}</SiblingSelectionProvider>
           </Section>
         )}
 
@@ -3228,7 +3298,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
             {...categoryEnableProps('targets', set.filters)}
             {...categoryTelegramProps('targets', set.filters)}
           >
-            {targetBody}
+            <SiblingSelectionProvider apiRef={targetSelRef}>{targetBody}</SiblingSelectionProvider>
           </Section>
         )}
 
@@ -3455,7 +3525,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
             {...categoryEnableProps('sources', activeFilters)}
             {...categoryTelegramProps('sources', activeFilters)}
           >
-            {sourceBody}
+            <SiblingSelectionProvider apiRef={sourceSelRef}>{sourceBody}</SiblingSelectionProvider>
           </Section>
         )}
 
@@ -3475,7 +3545,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
             {...categoryEnableProps('targets', activeFilters)}
             {...categoryTelegramProps('targets', activeFilters)}
           >
-            {targetBody}
+            <SiblingSelectionProvider apiRef={targetSelRef}>{targetBody}</SiblingSelectionProvider>
           </Section>
         )}
 

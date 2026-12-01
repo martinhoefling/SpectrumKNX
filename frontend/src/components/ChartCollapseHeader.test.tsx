@@ -4,22 +4,22 @@ import { ChartCollapseHeader } from './ChartCollapseHeader';
 import { ChartOuterGroup } from './ChartOuterGroup';
 import { ChartSectionLabel } from './ChartSectionLabel';
 
-describe('Alt-click deep fold', () => {
-  test('chart header Alt-click passes deep', () => {
+describe('chart fold modifiers', () => {
+  test('chart header Alt-click folds this open branch down to the leaves', () => {
     const onToggle = vi.fn();
     render(<ChartCollapseHeader title="Metrics" collapsed={false} onToggle={onToggle} />);
     fireEvent.click(screen.getByRole('button', { name: 'Collapse Metrics' }), { altKey: true });
-    expect(onToggle).toHaveBeenCalledWith({ deep: true });
+    expect(onToggle).toHaveBeenCalledWith({ open: false, siblings: 'none', deep: true });
   });
 
-  test('chart header Ctrl-click passes all', () => {
+  test('chart header Ctrl-click toggles only this branch', () => {
     const onToggle = vi.fn();
     render(<ChartCollapseHeader title="Metrics" collapsed={false} onToggle={onToggle} />);
     fireEvent.click(screen.getByRole('button', { name: 'Collapse Metrics' }), { ctrlKey: true });
-    expect(onToggle).toHaveBeenCalledWith({ all: true });
+    expect(onToggle).toHaveBeenCalledWith({ open: false, siblings: 'none', deep: false });
   });
 
-  test('outer group Alt-click passes exclusive', () => {
+  test('outer group Alt-click folds down to the leaves', () => {
     const onToggle = vi.fn();
     render(
       <ChartOuterGroup label="Living" groupBy="location" collapsed={false} onToggle={onToggle}>
@@ -27,13 +27,13 @@ describe('Alt-click deep fold', () => {
       </ChartOuterGroup>,
     );
     fireEvent.click(screen.getByRole('button', { name: 'Collapse Location: Living' }), { altKey: true });
-    expect(onToggle).toHaveBeenCalledWith({ deep: true });
+    expect(onToggle).toHaveBeenCalledWith({ open: false, siblings: 'none', deep: true });
   });
 
-  test('section label Alt-click passes deep', () => {
+  test('section label Alt-click folds down to the leaves', () => {
     const onToggle = vi.fn();
     render(<ChartSectionLabel label="Floor 1" collapsed={false} onToggle={onToggle} />);
     fireEvent.click(screen.getByRole('button', { name: 'Collapse Floor 1' }), { altKey: true });
-    expect(onToggle).toHaveBeenCalledWith({ deep: true });
+    expect(onToggle).toHaveBeenCalledWith({ open: false, siblings: 'none', deep: true });
   });
 });

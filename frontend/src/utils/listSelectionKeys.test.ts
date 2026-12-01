@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   bindListSelectionKeys,
   isEditableKeyboardTarget,
@@ -34,6 +34,8 @@ describe('listSelectionKeys', () => {
   });
 
   it('selects all and clears on Escape only while focus is in the list', () => {
+    const removeAllRanges = vi.fn();
+    vi.spyOn(window, 'getSelection').mockReturnValue({ removeAllRanges } as unknown as Selection);
     const root = document.createElement('div');
     root.tabIndex = -1;
     document.body.appendChild(root);
@@ -68,8 +70,10 @@ describe('listSelectionKeys', () => {
     selected = ['a'];
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true }));
     expect(selected).toEqual(['a']);
+    expect(removeAllRanges).not.toHaveBeenCalled();
     stop();
     root.remove();
+    vi.restoreAllMocks();
   });
 
   it('ignores Ctrl+A while an editable inside the list is focused', () => {

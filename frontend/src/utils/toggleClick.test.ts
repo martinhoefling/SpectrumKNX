@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import {
+  applyToggleInDomain,
   applyToggleMany,
   checkboxGesture,
   focusIconGesture,
@@ -70,6 +71,18 @@ describe('soloExclusiveTurnOn', () => {
     expect(soloExclusiveTurnOn(['a', 'b'], ['b'])).toBe(true);
     expect(soloExclusiveTurnOn(['b'], ['b'])).toBe(false);
     expect(soloExclusiveTurnOn([], ['b'])).toBe(true);
+  });
+});
+
+describe('applyToggleInDomain', () => {
+  test('exclusive rewrite stays inside the sibling domain', () => {
+    expect(applyToggleInDomain(['z', 'a'], ['a', 'b'], ['b'], true, true)).toEqual(['z', 'b']);
+    expect(applyToggleInDomain(['z', 'a', 'b'], ['a', 'b'], ['a', 'b'], false, true)).toEqual(['z']);
+  });
+
+  test('additive toggle changes only the targets', () => {
+    expect(applyToggleInDomain(['z', 'a'], ['a', 'b'], ['b'], true, false)).toEqual(['z', 'a', 'b']);
+    expect(applyToggleInDomain(['z', 'a', 'b'], ['a', 'b'], ['a'], false, false)).toEqual(['z', 'b']);
   });
 });
 

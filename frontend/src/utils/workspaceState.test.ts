@@ -113,6 +113,44 @@ describe('monitor URL encoding', () => {
     expect([...p.keys()].sort()).toEqual(['tgt', 'view']);
   });
 
+  it('loads a flat filter URL into the Default set', () => {
+    const ws = parseMonitorSearch('?view=monitor&src=1.1.1')!;
+    expect(ws.filterSets).toHaveLength(1);
+    expect(ws.filterSets[0]!.name).toBe('Default');
+    expect(ws.filterSets[0]!.filters.sources).toEqual(['1.1.1']);
+    const p = new URLSearchParams(buildMonitorSearch(ws));
+    expect(p.get('src')).toBe('1.1.1');
+    expect(p.has('f0_src')).toBe(false);
+    expect(p.has('f0_name')).toBe(false);
+  });
+
+  it('writes Default as f0_name when it is one of several sets', () => {
+    const a = filterSetsFromFilters({ ...DEFAULT_FILTERS, sources: ['1.1.1'] })[0]!;
+    const b = createFilterSet({
+      id: 'fs-b',
+      name: 'Set 1',
+      filters: { ...DEFAULT_FILTERS, targets: ['0/1/2'] },
+    });
+    const ws: WorkspaceState = {
+      ...DEFAULT_WORKSPACE,
+      filters: a.filters,
+      filterSets: [a, b],
+      activeFilterSetId: a.id,
+    };
+    const search = buildMonitorSearch(ws);
+    const p = new URLSearchParams(search);
+    expect(p.get('f0_src')).toBe('1.1.1');
+    expect(p.get('f0_name')).toBe('Default');
+    expect(p.get('f1_tgt')).toBe('0/1/2');
+    expect(p.get('f1_name')).toBe('Set 1');
+    expect(p.has('src')).toBe(false);
+    const parsed = parseMonitorSearch('?' + search)!;
+    expect(parsed.filterSets[0]!.name).toBe('Default');
+    expect(parsed.filterSets[1]!.name).toBe('Set 1');
+    expect(parsed.filterSets[0]!.filters.sources).toEqual(['1.1.1']);
+    expect(parsed.filterSets[1]!.filters.targets).toEqual(['0/1/2']);
+  });
+
   it('returns null for non-monitor queries', () => {
     expect(parseMonitorSearch('')).toBeNull();
     expect(parseMonitorSearch('?view=viz&rel=1h')).toBeNull();

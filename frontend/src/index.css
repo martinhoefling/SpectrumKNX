@@ -252,6 +252,15 @@ textarea::placeholder {
   border-color: var(--accent-primary);
 }
 
+/* Focused list shell. Same stroke as other focused controls (`--focus-ring`). */
+.list-focus {
+  outline: none;
+}
+.list-focus:focus {
+  outline: 1px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+
 /* Grouping control beside the quiet header actions, plus its value list. */
 .chart-group-select {
   position: relative;

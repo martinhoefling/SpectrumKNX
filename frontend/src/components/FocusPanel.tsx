@@ -207,11 +207,15 @@ export const FocusPanel = memo(function FocusPanel({
       onFocusFilterGasChange?.([]);
       onVisualizedGasChange?.([]);
       if (lastSeenGas != null) onLastSeenGasChange?.([]);
+      onFocusGaCompactChange(false);
+      onFocusGaVerdichtenChange(false);
     } else {
       onFocusDevicesChange([]);
       onFocusFilterDevicesChange?.([]);
       onVisualizedDevicesChange?.([]);
       if (lastSeenDevices != null) onLastSeenDevicesChange?.([]);
+      onFocusDeviceCompactChange(false);
+      onFocusDeviceVerdichtenChange(false);
     }
     clearTargetColors(entries.flatMap(entry => entry.address ? [entry.address] : []));
   };
@@ -240,8 +244,8 @@ export const FocusPanel = memo(function FocusPanel({
               onFocusTabChange(tab);
             }}
             title={tab === 'ga'
-              ? 'Group addresses · Ctrl-click clears target checkboxes, toggles and colours'
-              : 'Devices · Ctrl-click clears source checkboxes, toggles and colours'}
+              ? 'Group addresses · Ctrl-click clears target checkboxes, toggles, colours, Compact and Verdichten'
+              : 'Devices · Ctrl-click clears source checkboxes, toggles, colours, Compact and Verdichten'}
             aria-pressed={selected}
             style={{
               flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -281,7 +285,7 @@ export const FocusPanel = memo(function FocusPanel({
           </button>
         )}
         <span
-          title="Ctrl-click clears source and target checkboxes, toggles and colours"
+          title="Ctrl-click clears source and target checkboxes, toggles, colours, Compact and Verdichten"
           onClick={e => {
             if (!isClearClick(e)) return;
             e.preventDefault();

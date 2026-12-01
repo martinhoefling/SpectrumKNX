@@ -15,6 +15,7 @@ import { ChartBusValue } from './ChartBusValue';
 import { useChartSections } from '../hooks/useChartSections';
 import type { ChartGroupBy, ChartGroupIndex } from '../utils/chartGrouping';
 import type { GroupFoldOpts } from './ChartSectionLabel';
+import { applyShellFold } from '../utils/branchFold';
 import {
   ChartHoverTimeStrip,
   hoverTimeFromCursor,
@@ -86,7 +87,7 @@ interface TimelineChartProps {
   locked?: boolean;
   onToggleLock?: () => void;
   /** Ctrl+fold: apply the new folded state to peer charts in the same outer group. */
-  onFoldPeers?: (collapsed: boolean) => void;
+  onFoldPeers?: (collapsed: boolean, deep?: boolean) => void;
   /** Bumped when a peer Ctrl-folds; re-read fold prefs. */
   foldSync?: number;
   groupBy?: ChartGroupBy;
@@ -160,16 +161,13 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
   }
   const toggleCollapsed = (opts?: GroupFoldOpts) => {
     if (embedded) return;
-    if (opts?.exclusive) {
-      setCollapsed(false);
-      if (collapseKey) writeChartCollapsed(collapseKey, false);
-      onFoldPeers?.(true);
-      return;
-    }
-    const next = !collapsed;
-    setCollapsed(next);
-    if (collapseKey) writeChartCollapsed(collapseKey, next);
-    if (opts?.all) onFoldPeers?.(next);
+    applyShellFold(opts, {
+      setSelf: next => {
+        setCollapsed(next);
+        if (collapseKey) writeChartCollapsed(collapseKey, next);
+      },
+      foldPeers: onFoldPeers,
+    });
   };
   const containerRef = useRef<HTMLDivElement>(null);
   const plotRef = useRef<uPlot | null>(null);

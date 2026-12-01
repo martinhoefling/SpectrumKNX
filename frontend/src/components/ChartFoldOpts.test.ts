@@ -1,18 +1,37 @@
 import { describe, expect, test } from 'vitest';
 import { foldOptsFromEvent } from './ChartSectionLabel';
 
+const plain = { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false };
+
 describe('foldOptsFromEvent', () => {
-  test('plain click has no modifiers', () => {
-    expect(foldOptsFromEvent({ altKey: false, ctrlKey: false, metaKey: false })).toBeUndefined();
+  test('plain opens this branch and closes siblings, or closes only this branch', () => {
+    expect(foldOptsFromEvent(plain, false)).toEqual({ open: true, siblings: 'close', deep: false });
+    expect(foldOptsFromEvent(plain, true)).toEqual({ open: false, siblings: 'none', deep: false });
   });
 
-  test('Ctrl/Cmd sets all', () => {
-    expect(foldOptsFromEvent({ altKey: false, ctrlKey: true, metaKey: false })).toEqual({ all: true });
-    expect(foldOptsFromEvent({ altKey: false, ctrlKey: false, metaKey: true })).toEqual({ all: true });
+  test('Ctrl toggles only this branch', () => {
+    expect(foldOptsFromEvent({ ...plain, ctrlKey: true }, true)).toEqual({
+      open: false, siblings: 'none', deep: false,
+    });
+    expect(foldOptsFromEvent({ ...plain, metaKey: true }, false)).toEqual({
+      open: true, siblings: 'none', deep: false,
+    });
   });
 
-  test('Alt sets deep and combines with Ctrl', () => {
-    expect(foldOptsFromEvent({ altKey: true, ctrlKey: false, metaKey: false })).toEqual({ deep: true });
-    expect(foldOptsFromEvent({ altKey: true, ctrlKey: true, metaKey: false })).toEqual({ all: true, deep: true });
+  test('Alt folds down to the leaves; Ctrl-Alt does that for the siblings', () => {
+    expect(foldOptsFromEvent({ ...plain, altKey: true }, false)).toEqual({
+      open: true, siblings: 'none', deep: true,
+    });
+    expect(foldOptsFromEvent({ ...plain, altKey: true }, true)).toEqual({
+      open: false, siblings: 'none', deep: true,
+    });
+    expect(foldOptsFromEvent({ ...plain, altKey: true, ctrlKey: true }, true)).toEqual({
+      open: false, siblings: 'same', deep: true,
+    });
+  });
+
+  test('Shift does not fold', () => {
+    expect(foldOptsFromEvent({ ...plain, shiftKey: true }, false)).toBeUndefined();
+    expect(foldOptsFromEvent({ ...plain, altKey: true, shiftKey: true }, true)).toBeUndefined();
   });
 });

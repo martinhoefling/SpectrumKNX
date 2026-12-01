@@ -575,7 +575,14 @@ export function newFilterSetId(): string {
   return `fs-${Date.now().toString(36)}-${filterSetSeq}`;
 }
 
-/** Default name / input placeholder for a filter set (`Set 1`, then `Set 2`, …). */
+/** Name of the initial / URL-materialized filter set. */
+export const DEFAULT_FILTER_SET_NAME = 'Default';
+
+/**
+ * Empty-name fallback and input placeholder (`Set 1`).
+ * Not the initial set — that is {@link DEFAULT_FILTER_SET_NAME}. New sets from
+ * "+" use the next free `Set N` via `nextFilterSetName`.
+ */
 export const FILTER_SET_NAME_PLACEHOLDER = 'Set 1';
 
 /**
@@ -675,13 +682,45 @@ export function createFilterSet(
 
 /** Single empty set — default workspace / first paint. */
 export function defaultFilterSets(): FilterSet[] {
-  return [createFilterSet({ id: 'fs-default', name: FILTER_SET_NAME_PLACEHOLDER })];
+  return [createFilterSet({ id: 'fs-default', name: DEFAULT_FILTER_SET_NAME })];
 }
 
-/** Wrap a legacy single `ActiveFilters` as one set. */
+export const DEFAULT_FILTER_SET_ID = 'fs-default';
+
+/** The set that stays first and keeps the name Default. */
+export function pinnedFilterSetId(sets: readonly FilterSet[]): string | null {
+  if (sets.length === 0) return null;
+  const byId = sets.find(s => s.id === DEFAULT_FILTER_SET_ID);
+  if (byId) return byId.id;
+  const byName = sets.find(s => s.name === DEFAULT_FILTER_SET_NAME);
+  if (byName) return byName.id;
+  return sets[0]!.id;
+}
+
+export function isPinnedFilterSet(sets: readonly FilterSet[], id: string): boolean {
+  return pinnedFilterSetId(sets) === id;
+}
+
+/**
+ * The pinned set is index 0 and named Default. Same array when that already holds.
+ */
+export function pinDefaultFilterSet(sets: FilterSet[]): FilterSet[] {
+  if (sets.length === 0) return sets;
+  const id = pinnedFilterSetId(sets);
+  const index = sets.findIndex(s => s.id === id);
+  if (index < 0) return sets;
+  const current = sets[index]!;
+  const named = current.name === DEFAULT_FILTER_SET_NAME
+    ? current
+    : { ...current, name: DEFAULT_FILTER_SET_NAME };
+  if (index === 0 && named === current) return sets;
+  return [named, ...sets.slice(0, index), ...sets.slice(index + 1)];
+}
+
+/** Wrap a legacy single `ActiveFilters` as one set (flat URL target). */
 export function filterSetsFromFilters(
   filters: ActiveFilters,
-  name = FILTER_SET_NAME_PLACEHOLDER,
+  name = DEFAULT_FILTER_SET_NAME,
 ): FilterSet[] {
   return [createFilterSet({ id: 'fs-default', name, filters })];
 }
@@ -723,14 +762,14 @@ export type AddFilterSetOpts = {
   afterId?: string;
   /** Clone this set (kept for API callers; UI + always inserts empty). */
   duplicateId?: string;
-  /** Header +: insert at the top of the stack. */
+  /** Insert on the line after the pinned first set. */
   atStart?: boolean;
 };
 
 /**
  * Insert a new filter set (empty, or a clone when `duplicateId` is set) and
- * select it. `atStart` → first row; `afterId` / duplicate → following line;
- * otherwise append.
+ * select it. `atStart` inserts after the pinned first set; `afterId` /
+ * duplicate → following line; otherwise append.
  */
 export function addFilterSet(
   sets: FilterSet[],
@@ -745,12 +784,14 @@ export function addFilterSet(
   const created = src
     ? cloneFilterSet(src, { name: nextFilterSetName(sets) })
     : createFilterSet({ name: nextFilterSetName(sets) });
+  const base = pinDefaultFilterSet(sets);
   if (opts?.atStart) {
-    return { sets: [created, ...sets], activeId: created.id };
+    if (base.length === 0) return { sets: [created], activeId: created.id };
+    return { sets: [base[0]!, created, ...base.slice(1)], activeId: created.id };
   }
   const afterId = opts?.afterId ?? opts?.duplicateId;
   return {
-    sets: insertAfterFilterSet(sets, afterId, created),
+    sets: pinDefaultFilterSet(insertAfterFilterSet(base, afterId, created)),
     activeId: created.id,
   };
 }
@@ -763,13 +804,18 @@ export function removeFilterSet(
   sets: FilterSet[];
   activeId: string;
 } {
-  if (sets.length <= 1) {
-    const only = sets[0] ?? createFilterSet({ id: 'fs-default', name: FILTER_SET_NAME_PLACEHOLDER });
-    return { sets: [only], activeId: only.id };
+  const pinned = pinDefaultFilterSet(sets);
+  if (pinnedFilterSetId(pinned) === removeId || pinned.length <= 1) {
+    const only = pinned[0] ?? createFilterSet({ id: DEFAULT_FILTER_SET_ID, name: DEFAULT_FILTER_SET_NAME });
+    const list = pinned.length > 0 ? pinned : [only];
+    const activeId = currentActiveId && list.some(s => s.id === currentActiveId)
+      ? currentActiveId
+      : list[0]!.id;
+    return { sets: list, activeId };
   }
-  const removeIdx = sets.findIndex(s => s.id === removeId);
-  const next = sets.filter(s => s.id !== removeId);
-  const list = next.length > 0 ? next : defaultFilterSets();
+  const removeIdx = pinned.findIndex(s => s.id === removeId);
+  const next = pinned.filter(s => s.id !== removeId);
+  const list = pinDefaultFilterSet(next.length > 0 ? next : defaultFilterSets());
   if (currentActiveId && currentActiveId !== removeId && list.some(s => s.id === currentActiveId)) {
     return { sets: list, activeId: currentActiveId };
   }

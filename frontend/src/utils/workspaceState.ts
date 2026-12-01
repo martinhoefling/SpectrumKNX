@@ -9,6 +9,7 @@ import {
   createFilterSet,
   defaultFilterSets,
   filterSetsFromFilters,
+  pinDefaultFilterSet,
   timeDeltaFromFilters,
   withTimeDelta,
   type ActiveFilters,
@@ -176,7 +177,7 @@ function sanitizeFilterSets(
       })
       .filter((s): s is FilterSet => s != null)
     : [];
-  const filterSets = list.length > 0 ? list : filterSetsFromFilters(legacyFilters);
+  const filterSets = pinDefaultFilterSet(list.length > 0 ? list : filterSetsFromFilters(legacyFilters));
   const hint = typeof activeIdHint === 'string' ? activeIdHint : '';
   const activeFilterSetId = filterSets.some(s => s.id === hint)
     ? hint
