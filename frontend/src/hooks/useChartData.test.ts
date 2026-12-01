@@ -440,4 +440,86 @@ describe('useChartData — column cap for large buffers', () => {
   test('default cap is MAX_CHART_COLUMNS', () => {
     expect(MAX_CHART_COLUMNS).toBeGreaterThan(1000);
   });
+
+  test('a value between grid columns is kept, and a spike stays beside the window end', () => {
+    const start = 1_700_000_000_000;
+    const telegrams: Telegram[] = Array.from({ length: 100 }, (_, i) => ({
+      ...base,
+      timestamp: new Date(start + i * 1000).toISOString(),
+      target_address: '1/1/1',
+      dpt_main: 9,
+      dpt_sub: 1,
+      unit: '°C',
+      value_numeric: i === 40 ? 80 : 1,
+    }));
+    telegrams.push({
+      ...base,
+      timestamp: new Date(start + 50 * 1000 + 400).toISOString(),
+      target_address: '1/1/2',
+      dpt_main: 9,
+      dpt_sub: 1,
+      unit: '°C',
+      value_numeric: 42,
+    });
+    const { result } = renderHook(() =>
+      useChartData(telegrams, ['1/1/1', '1/1/2'], {}, { maxColumns: 21 }),
+    );
+    const bucket = result.current.buckets[0];
+    expect(bucket.timestamps.length).toBeLessThanOrEqual(21);
+    expect(bucket.timestamps[0]).toBe(start);
+    expect(bucket.timestamps[bucket.timestamps.length - 1]).toBe(start + 99 * 1000);
+    const steady = bucket.series.find(s => s.address === '1/1/1')!;
+    const spikeAt = steady.data.indexOf(80);
+    expect(spikeAt).toBeGreaterThanOrEqual(0);
+    expect(steady.real[spikeAt]).toBe(true);
+    expect(steady.data[steady.data.length - 1]).toBe(1);
+    const between = bucket.series.find(s => s.address === '1/1/2')!;
+    expect(between.data.some(v => v === 42)).toBe(true);
+  });
+
+  test('one binary pulse in a window stays; a shorter following pulse drops first', () => {
+    const start = 1_700_000_000_000;
+    const atMs = (ms: number, value: number, addr: string): Telegram => ({
+      ...base,
+      timestamp: new Date(start + ms).toISOString(),
+      target_address: addr,
+      dpt_main: 1,
+      value_numeric: value,
+    });
+    // Two edges in one window: start, one extreme, end. Not both rises.
+    const oneWindow = [
+      atMs(0, 0, '1/1/1'),
+      atMs(10_000, 1, '1/1/1'),
+      atMs(11_000, 0, '1/1/1'),
+      atMs(12_000, 1, '1/1/1'),
+      atMs(13_000, 0, '1/1/1'),
+      atMs(100_000, 0, '1/1/1'),
+    ];
+    const pulsed = renderHook(() =>
+      useChartData(oneWindow, ['1/1/1'], {}, { maxColumns: 3 }),
+    ).result.current.buckets[0];
+    expect(pulsed.timestamps).toEqual([start, start + 10_000, start + 100_000]);
+    expect(pulsed.series[0].data).toEqual([0, 1, 0]);
+    expect(pulsed.timestamps.length).toBeLessThanOrEqual(3);
+
+    // Same deviation: the longer hold keeps the only spare column.
+    const competed = [
+      atMs(0, 0, '1/1/1'),
+      atMs(0, 0, '1/1/2'),
+      atMs(10_000, 1, '1/1/1'),
+      atMs(11_000, 1, '1/1/2'),
+      atMs(12_000, 0, '1/1/2'),
+      atMs(90_000, 0, '1/1/1'),
+    ];
+    const bucket = renderHook(() =>
+      useChartData(competed, ['1/1/1', '1/1/2'], {}, { maxColumns: 3 }),
+    ).result.current.buckets[0];
+    expect(bucket.timestamps.length).toBeLessThanOrEqual(3);
+    expect(bucket.timestamps).toContain(start + 10_000);
+    expect(bucket.timestamps).not.toContain(start + 11_000);
+    const longer = bucket.series.find(s => s.address === '1/1/1')!;
+    const shorter = bucket.series.find(s => s.address === '1/1/2')!;
+    expect(longer.data).toContain(1);
+    expect(shorter.data.every(v => v !== 1)).toBe(true);
+  });
 });

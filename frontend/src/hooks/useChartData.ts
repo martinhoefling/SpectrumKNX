@@ -5,7 +5,8 @@ import { formatBusValueForDpt, type BusValueView } from '../utils/dptValues';
 import { formatDpt, parseDptKey } from '../utils/knxSend';
 import { telegramTimeMs } from '../utils/telegramTime';
 import { anchorKey } from '../utils/anchorKey';
-import { MAX_CHART_COLUMNS, thinSortedTimestamps } from '../utils/chartPlotWindow';
+import { MAX_CHART_COLUMNS } from '../utils/chartPlotWindow';
+import { envelopeColumnTimes, lastHitColumnTimes, type ColumnSample } from '../utils/chartColumnSample';
 import { isBinaryLikeDpt, parseBinaryPlotValue } from '../utils/binaryPlot';
 import { isSceneDpt, parseSceneControl } from '../utils/sceneControl';
 
@@ -106,12 +107,8 @@ function rowsByAddress(rows: readonly ChartRow[]): Map<string, ChartRow[]> {
   return byAddress;
 }
 
-/** The distinct times of `rows` (in time order), ending on `maxTime`. */
-function columnTimes(
-  rows: readonly ChartRow[],
-  maxTime: number,
-  maxColumns: number = MAX_CHART_COLUMNS,
-): number[] {
+/** Distinct times of `rows` in order, without the cap. */
+function distinctTimes(rows: readonly ChartRow[]): number[] {
   const times: number[] = [];
   let last = NaN;
   for (const row of rows) {
@@ -119,8 +116,63 @@ function columnTimes(
     last = row.ts;
     times.push(last);
   }
-  if (Number.isFinite(last) && last !== maxTime) times.push(maxTime);
-  return thinSortedTimestamps(times, maxColumns);
+  return times;
+}
+
+/**
+ * Value at each column is the newest telegram at or before that time.
+ * `real` is set only on an exact receipt, so a held column is not a dot.
+ * Equal timestamps keep the first row (newer one after the stable time sort).
+ */
+function heldAtColumns(
+  own: readonly ChartRow[],
+  times: readonly number[],
+  read: (t: Telegram) => number | null,
+): { data: (number | null)[]; real: boolean[]; keys: (string | null)[]; views: (ChartValueView | null)[] } {
+  const data: (number | null)[] = [];
+  const real: boolean[] = [];
+  const keys: (string | null)[] = [];
+  const views: (ChartValueView | null)[] = [];
+  let lastVal: number | null = null;
+  let lastView: ChartValueView | null = null;
+  let rowIdx = 0;
+  const apply = (row: ChartRow) => {
+    const val = read(row.t);
+    if (val !== null) lastVal = val;
+    lastView = telegramView(row.t);
+  };
+  for (const time of times) {
+    while (rowIdx < own.length && own[rowIdx].ts < time) {
+      apply(own[rowIdx]);
+      const ts = own[rowIdx].ts;
+      rowIdx++;
+      while (rowIdx < own.length && own[rowIdx].ts === ts) rowIdx++;
+    }
+    let exact: ChartRow | undefined;
+    if (rowIdx < own.length && own[rowIdx].ts === time) {
+      exact = own[rowIdx];
+      apply(exact);
+      rowIdx++;
+      while (rowIdx < own.length && own[rowIdx].ts === time) rowIdx++;
+    }
+    real.push(!!exact);
+    keys.push(exact ? anchorKey(exact.t) : null);
+    views.push(lastView);
+    data.push(lastVal);
+  }
+  return { data, real, keys, views };
+}
+
+/** Newest numeric sample at each distinct time. The first row at a time wins. */
+function samplePoints(own: readonly ChartRow[], read: (t: Telegram) => number | null): ColumnSample[] {
+  const points: ColumnSample[] = [];
+  for (const row of own) {
+    const value = read(row.t);
+    if (value === null) continue;
+    if (points.length > 0 && points[points.length - 1].ts === row.ts) continue;
+    points.push({ ts: row.ts, value });
+  }
+  return points;
 }
 
 /**
@@ -304,10 +356,29 @@ export function useChartData(
       // wall-clock "now" keeps it correct for loaded history and needs no
       // ticking redraw. (The single newest series still ends at its own
       // telegram — advancing past it is left to the time-axis brush, #193.)
-      const timestamps = columnTimes(rows, maxTime, maxColumns);
-
-      // All unique targets within this bucket, each with its telegrams by time
+      // All unique targets within this bucket, each with its telegrams by time.
+      // Columns are the window edges plus the largest min/max deviations, so a
+      // value that falls between grid times still reaches the forward-fill and
+      // a spike inside the window stays a point.
       const targetsInBucket = rowsByAddress(rows);
+      const readByAddr = new Map<string, (t: Telegram) => number | null>();
+      const samples: ColumnSample[][] = [];
+      for (const [addr, own] of targetsInBucket) {
+        const overrideKey = dptOverrides[addr];
+        const read = (t: Telegram): number | null => {
+          if (isBinary) {
+            const parsed = parseBinaryPlotValue(t, t.dpt_main == null ? overrideKey : undefined);
+            return parsed ? parsed.packed : null;
+          }
+          let val = t.value_numeric;
+          if (val === null && typeof t.value_json === 'number') val = t.value_json;
+          else if (val === null) val = overrideValue(t);
+          return val === null ? null : Number(val);
+        };
+        readByAddr.set(addr, read);
+        samples.push(samplePoints(own, read));
+      }
+      const timestamps = envelopeColumnTimes(samples, distinctTimes(rows), maxColumns, maxTime);
 
       const series: ChartSeries[] = Array.from(targetsInBucket, ([addr, own]) => {
         // The friendly name
@@ -318,41 +389,8 @@ export function useChartData(
           ? (own.map(r => parseBinaryPlotValue(r.t, r.t.dpt_main == null ? overrideKey : undefined))
             .find(v => v != null)?.bitWidth ?? 1)
           : undefined;
-
-        // Map timestamps to values
-        let lastVal: number | null = null;
-        let lastView: ChartValueView | null = null;
-        const real: boolean[] = [];
-        const keys: (string | null)[] = [];
-        const views: (ChartValueView | null)[] = [];
-        // The telegram for this exact target at each exact timestamp, if any
-        const data = telegramsAt(timestamps, own).map(match => {
-          real.push(!!match);
-          keys.push(match ? anchorKey(match) : null);
-          if (match) {
-            if (isBinary) {
-              const parsed = parseBinaryPlotValue(
-                match,
-                match.dpt_main == null ? overrideKey : undefined,
-              );
-              if (parsed) lastVal = parsed.packed;
-            } else {
-              let val = match.value_numeric;
-              if (val === null && typeof match.value_json === 'number') {
-                val = match.value_json;
-              } else if (val === null) {
-                // Untyped GA: decode the raw payload with the user-chosen DPT (#315).
-                val = overrideValue(match);
-              }
-              if (val !== null) lastVal = Number(val);
-            }
-            lastView = telegramView(match);
-          }
-          views.push(lastView);
-          return lastVal;
-        });
-
-        return { address: addr, name, data, real, keys, dpt, views, bitWidth };
+        const held = heldAtColumns(own, timestamps, readByAddr.get(addr)!);
+        return { address: addr, name, dpt, bitWidth, ...held };
       });
 
       buckets.push({
@@ -368,8 +406,12 @@ export function useChartData(
     // 3a. Scenes bucket: DPT 17/18 — discrete scene number + recall/store.
     if (sceneAddrs.size > 0) {
       const sceneRows = relevant.filter(r => sceneAddrs.has(r.t.target_address));
-      const timestamps = columnTimes(sceneRows, maxTime, maxColumns);
       const scenesByAddress = rowsByAddress(sceneRows);
+      const timestamps = lastHitColumnTimes(
+        [...scenesByAddress.values()].map(own => distinctTimes(own)),
+        maxColumns,
+        maxTime,
+      );
 
       const series: ChartSeries[] = Array.from(sceneAddrs).map(addr => {
         const own = scenesByAddress.get(addr) ?? [];
@@ -417,8 +459,12 @@ export function useChartData(
     // rather than a held state.
     if (eventAddrs.size > 0) {
       const eventRows = relevant.filter(r => eventAddrs.has(r.t.target_address));
-      const timestamps = columnTimes(eventRows, maxTime, maxColumns);
       const eventsByAddress = rowsByAddress(eventRows);
+      const timestamps = lastHitColumnTimes(
+        [...eventsByAddress.values()].map(own => distinctTimes(own)),
+        maxColumns,
+        maxTime,
+      );
 
       const series: ChartSeries[] = Array.from(eventAddrs).map(addr => {
         const own = eventsByAddress.get(addr) ?? [];
