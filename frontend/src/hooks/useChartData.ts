@@ -3,6 +3,7 @@ import type { Telegram } from '../hooks/useWebSocket';
 import { decodeRawDpt, rawDptUnit } from '../utils/rawDpt';
 import { formatBusValueForDpt, type BusValueView } from '../utils/dptValues';
 import { formatDpt, parseDptKey } from '../utils/knxSend';
+import { compareKnxAddress } from '../utils/knxAddress';
 import { telegramTimeMs } from '../utils/telegramTime';
 import { anchorKey } from '../utils/anchorKey';
 import { MAX_CHART_COLUMNS } from '../utils/chartPlotWindow';
@@ -95,6 +96,11 @@ interface ChartRow {
 // telegram in the buffer. The helpers below rely on the rows being in time
 // order, so that each is one walk along them: no search per column, no set
 // of times to sort.
+
+function sortSeriesByGa<T extends { address: string }>(series: T[]): T[] {
+  series.sort((a, b) => compareKnxAddress(a.address, b.address));
+  return series;
+}
 
 /** `rows` (in time order) per group address, in order of first appearance. */
 function rowsByAddress(rows: readonly ChartRow[]): Map<string, ChartRow[]> {
@@ -305,7 +311,7 @@ export function useChartData(
       else if (val === null && overrideKey) val = overrideValue(t);
       if (val !== null) decodableAddrs.add(t.target_address);
     }
-    // In order of first appearance, which is the order of their lanes.
+    // Membership only; the event lanes are sorted by GA below.
     const eventAddrs = new Set<string>();
     for (const { t } of relevant) {
       const a = t.target_address;
@@ -392,6 +398,7 @@ export function useChartData(
         const held = heldAtColumns(own, timestamps, readByAddr.get(addr)!);
         return { address: addr, name, dpt, bitWidth, ...held };
       });
+      sortSeriesByGa(series);
 
       buckets.push({
         unit,
@@ -442,6 +449,7 @@ export function useChartData(
         }
         return { address: addr, name, data, real, keys, dpt, views, labels, sceneLearn };
       });
+      sortSeriesByGa(series);
 
       buckets.push({
         unit: 'scenes',
@@ -484,6 +492,7 @@ export function useChartData(
         }
         return { address: addr, name, data, real, keys, dpt, views, labels };
       });
+      sortSeriesByGa(series);
 
       buckets.push({
         unit: 'events',

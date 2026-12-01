@@ -341,15 +341,15 @@ describe('useChartData — rows per group address', () => {
     expect(result.current.buckets[0].series.map(s => s.name)).toEqual(['Living room', '1/1/2']);
   });
 
-  test('event lanes follow the order in which their GAs first appear', () => {
+  test('event lanes are sorted by group address', () => {
     const text = (s: number, ga: string) => (
       at(s, { target_address: ga, dpt_main: 16, dpt_sub: 1, value_json: 'A' as unknown as Record<string, unknown>, value_formatted: 'A' })
     );
     const telegrams = [text(4, '1/1/1'), text(3, '1/1/3'), text(2, '1/1/2'), text(1, '1/1/3')];
     const { result } = renderHook(() => useChartData(telegrams, ['1/1/1', '1/1/2', '1/1/3']));
     const events = result.current.buckets.find(b => b.isEvents)!;
-    expect(events.series.map(s => s.address)).toEqual(['1/1/3', '1/1/2', '1/1/1']);
-    expect(events.series[0].data).toEqual([1, null, 1, null]);
+    expect(events.series.map(s => s.address)).toEqual(['1/1/1', '1/1/2', '1/1/3']);
+    expect(events.series[2].data).toEqual([1, null, 1, null]);
   });
 
   test('telegrams of GAs that are not selected are left out', () => {

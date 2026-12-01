@@ -4,6 +4,7 @@ import {
   WORKSPACE_STORAGE_KEY,
   saveWorkspace,
   loadWorkspace,
+  MONITOR_URL_BUDGET,
   buildMonitorSearch,
   parseMonitorSearch,
   applyWorkspaceUrl,
@@ -262,6 +263,47 @@ describe('monitor URL encoding', () => {
     expect(parsed!.filters.qfDeltaContextEnabled).toBe(true);
   });
 
+  const ga3 = (n: number) => `${(n >> 11) & 31}/${(n >> 8) & 7}/${n & 255}`;
+
+  it('keeps a short plot list in the literal form', () => {
+    const search = buildMonitorSearch({ ...DEFAULT_WORKSPACE, plot: ['1/2/3', '4/5/6'] });
+    expect(new URLSearchParams(search).get('plot')).toBe('1/2/3,4/5/6');
+    expect(parseMonitorSearch('?' + search)!.plot).toEqual(['1/2/3', '4/5/6']);
+  });
+
+  it('reads an existing literal plot link', () => {
+    expect(parseMonitorSearch('?view=monitor&plot=1/2/3,4/5/6')!.plot).toEqual(['1/2/3', '4/5/6']);
+  });
+
+  it('packs a plot list that would exceed the header budget and reads it back', () => {
+    const plot = Array.from({ length: 900 }, (_, n) => ga3(n));
+    const search = buildMonitorSearch({ ...DEFAULT_WORKSPACE, plot });
+    expect(search.length).toBeLessThanOrEqual(MONITOR_URL_BUDGET);
+    expect(new URLSearchParams(search).get('plot')!.startsWith('.')).toBe(true);
+    expect(parseMonitorSearch('?' + search)!.plot).toEqual(plot);
+  });
+
+  it('packs long source and target lists in the same query', () => {
+    const sources = Array.from({ length: 800 }, (_, n) => `${(n >> 12) & 15}.${(n >> 8) & 15}.${n & 255}`);
+    const targets = Array.from({ length: 800 }, (_, n) => ga3(n + 1000));
+    const search = buildMonitorSearch({
+      ...DEFAULT_WORKSPACE,
+      filters: { ...DEFAULT_FILTERS, sources, targets },
+    });
+    const p = new URLSearchParams(search);
+    expect(p.get('src')!.startsWith('.')).toBe(true);
+    expect(p.get('tgt')!.startsWith('.')).toBe(true);
+    const parsed = parseMonitorSearch('?' + search)!;
+    expect(parsed.filters.sources).toEqual(sources);
+    expect(parsed.filters.targets).toEqual(targets);
+  });
+
+  it('leaves a list of non-addresses literal when it cannot be packed', () => {
+    const plot = Array.from({ length: 900 }, (_, n) => `room-${n}`);
+    const search = buildMonitorSearch({ ...DEFAULT_WORKSPACE, plot });
+    expect(new URLSearchParams(search).get('plot')!.startsWith('room-0')).toBe(true);
+  });
+
   it('keeps the default workspace URL empty when Power is off without a window', () => {
     const ws: WorkspaceState = {
       ...DEFAULT_WORKSPACE,
@@ -282,6 +324,14 @@ describe('applyWorkspaceUrl', () => {
     applyWorkspaceUrl({ ...DEFAULT_WORKSPACE, tab: 'history' });
     applyWorkspaceUrl(DEFAULT_WORKSPACE);
     expect(window.location.search).toBe('');
+  });
+
+  it('leaves the address bar alone when the packed query is still too long', () => {
+    applyWorkspaceUrl({ ...DEFAULT_WORKSPACE, tab: 'history' });
+    const before = window.location.search;
+    const plot = Array.from({ length: 20000 }, (_, n) => `${(n >> 11) & 31}/${(n >> 8) & 7}/${n & 255}`);
+    expect(applyWorkspaceUrl({ ...DEFAULT_WORKSPACE, plot })).toBe(false);
+    expect(window.location.search).toBe(before);
   });
 });
 

@@ -68,7 +68,7 @@ import {
 } from '../utils/quickFilter';
 import { useTargetColors } from '../utils/targetColors';
 import { anchorKey } from '../utils/anchorKey';
-import { flashLoss, lossGesture, toggleGesture, type ToggleGesture } from '../utils/toggleClick';
+import { applyToggleMany, flashLoss, lossGesture, soloExclusiveTurnOn, toggleGesture, type ToggleGesture } from '../utils/toggleClick';
 import {
   bucketOverview,
   overviewSample,
@@ -276,6 +276,10 @@ interface TelegramTableProps {
    * header toggle is set, the list keeps only these targets.
    */
   focusTargetAddresses?: readonly string[];
+  /** Replace the Focus-panel filter toggles for devices (SOURCE header). */
+  onFocusSourceAddressesChange?: (addresses: string[]) => void;
+  /** Replace the Focus-panel filter toggles for group addresses (TARGET header). */
+  onFocusTargetAddressesChange?: (addresses: string[]) => void;
   /**
    * SOURCE / TARGET column-header Focus-filter power. Lifted so Visu↔list
    * remounts keep on / armed; omit for uncontrolled (tests).
@@ -462,6 +466,8 @@ type TelegramRow = TelegramRowOf<Telegram>;
  * Once rows are on screen their measured height takes over (`rowHeightRef`).
  */
 const ROW_ESTIMATE = 85;
+/** Order argument for a click that does not take a Shift range. */
+const EMPTY_ROW_KEYS: readonly string[] = [];
 /** Fill-axis overscroll rubber; rubber-bands back to the edge telegram. */
 const FILL_RUBBER_PX = Math.round(ROW_ESTIMATE / 2);
 /** Stable empty backlog so a missing prop does not change identity every render. */
@@ -785,6 +791,39 @@ function rowToggle(
     .map(k => actions.rowValue(k, field))
     .filter((v): v is string | number => v != null && v !== '');
   return { gesture, values: raw.length > 0 ? [...new Set(raw)] : [clicked] };
+}
+
+function sameMembers(a: readonly (string | number)[], b: readonly (string | number)[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+/** Icon paint for the Telegram List set. Matches exclusive / collect in `writeNamedFilterSetValues`. */
+function nextFilterCategory(
+  current: readonly (string | number)[],
+  values: readonly (string | number)[],
+  exclusive: boolean,
+): (string | number)[] {
+  if (exclusive) {
+    const same = values.length === current.length && values.every(v => current.includes(v));
+    return same ? [] : [...values];
+  }
+  const allOn = values.length > 0 && values.every(v => current.includes(v));
+  return allOn
+    ? current.filter(v => !values.includes(v))
+    : [...new Set([...current, ...values])];
+}
+
+/** Membership after a toggle. Navigate leaves the list alone. */
+function nextAddressList(
+  prev: readonly string[],
+  addresses: readonly string[],
+  gesture: ToggleGesture,
+): readonly string[] | null {
+  if (gesture.kind !== 'toggle') return null;
+  const turnOn = gesture.exclusive
+    ? soloExclusiveTurnOn(prev, addresses)
+    : !addresses.every(a => prev.includes(a));
+  return applyToggleMany(prev, addresses, turnOn, gesture.exclusive);
 }
 
 // ── Row cells ────────────────────────────────────────────────────────────────
@@ -1534,6 +1573,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   projectLoaded = false,
   onFocusCategorySelect,
   focusSourceAddresses, focusTargetAddresses,
+  onFocusSourceAddressesChange, onFocusTargetAddressesChange,
   sourceFocusOn: sourceFocusOnProp, onSourceFocusOnChange,
   targetFocusOn: targetFocusOnProp, onTargetFocusOnChange,
   focusedSources, focusedTargets,
@@ -1552,6 +1592,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   onFilterStatusSeamTopChange,
 }) => {
   const tableRootRef = useRef<HTMLDivElement>(null);
+  const focusFrameRef = useRef<HTMLDivElement>(null);
   const columnSettingsBtnRef = useRef<HTMLButtonElement>(null);
   const [columnSettingsOpen, setColumnSettingsOpen] = useState(false);
   const [columnSettingsPos, setColumnSettingsPos] = useState({ left: 12, top: 72 });
@@ -2058,6 +2099,34 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     (targetFocusOn && targetFilterCount > 0);
   focusIsFilteringRef.current = focusIsFiltering;
   const colHeaderOwnsStatusRule = !qfOwnsStatusRule && focusIsFiltering;
+  // Top stroke is white while QF is closed or its power is off. An open,
+  // powered QF keeps the gray or orange status rule as that edge.
+  // The left stroke is drawn only while the SP filter is off; the right
+  // stroke stays whenever the list is focused.
+  const focusFrameSeamTop = qfOwnsStatusRule;
+  const focusFrameSeamLeft = filtersEnabled;
+  // Pin the focus frame to the telegram port. A faint QF rule is covered by
+  // the white top stroke; a gray/orange seam keeps that edge.
+  useLayoutEffect(() => {
+    const root = tableRootRef.current;
+    const port = parentRef.current;
+    const frame = focusFrameRef.current;
+    if (!root || !port || !frame) return;
+    const place = () => {
+      const pr = port.getBoundingClientRect();
+      const rr = root.getBoundingClientRect();
+      const lift = frame.dataset.seamTop === undefined ? 1 : 0;
+      frame.style.top = `${pr.top - rr.top - lift}px`;
+      frame.style.left = `${pr.left - rr.left}px`;
+      frame.style.width = `${pr.width}px`;
+      frame.style.height = `${pr.height + lift}px`;
+    };
+    place();
+    const ro = new ResizeObserver(place);
+    ro.observe(root);
+    ro.observe(port);
+    return () => ro.disconnect();
+  }, [focusFrameSeamTop]);
 
   // Filter status seam: meet the orange/gray rule (QF bar, else Focus under
   // the column header). Otherwise the shared pane header.
@@ -2974,6 +3043,10 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     rowCache.keys ??= buildRowKeys(telegramRows);
     return rowCache.keys.keys;
   }, [telegramRows, rowCache]);
+  // Key handlers outlive the render that built the list. Ctrl+A reads this
+  // instead of mapping anchorKey over every row again.
+  const rowKeysRef = useRef(rowKeys);
+  rowKeysRef.current = rowKeys;
   const getItemKey = useCallback((index: number) => rowKeys[index], [rowKeys]);
 
   // Typical measured row height. Rows not measured yet are laid out with it and
@@ -3010,6 +3083,8 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   // Rendered again after a scroll write of ours moved the virtualizer's window.
   const [, forceRender] = useReducer((n: number) => n + 1, 0);
 
+  // TanStack Virtual returns functions the React compiler cannot memoize.
+  // eslint-disable-next-line react-hooks/incompatible-library
   const virtualizer = useVirtualizer({
     count: telegramRows.length,
     getScrollElement: () => parentRef.current,
@@ -3719,10 +3794,12 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   inFillRubberZoneRef.current = inFillRubberBand;
   inOppositeRubberZoneRef.current = inOppositeRubberZone;
 
+  // Unmount-only. cancelRubberBand closes over the live timers.
   useEffect(() => () => {
     cancelRubberBand();
     if (feedRafRef.current != null) cancelAnimationFrame(feedRafRef.current);
     if (owedRafRef.current != null) cancelAnimationFrame(owedRafRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Newest live-edge row fully inside the scrollport. Empty list → false.
@@ -4737,7 +4814,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
         setLastSelected(null);
       },
       selectAll: () => {
-        const keys = telegramRowsRef.current.map(r => anchorKey(r));
+        const keys = rowKeysRef.current.slice();
         setMouseKeysList(keys);
         if (keys.length === 0) {
           setLastSelected(null);
@@ -4754,8 +4831,10 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     index: number,
     { additive, range }: { additive: boolean; range: boolean },
   ) => {
+    // Plain and Ctrl clicks never read the order. Only a Shift range does,
+    // and that order is the cached key list.
     const nextKeys = nextListSelection(
-      telegramRows.map(r => anchorKey(r)),
+      range ? rowKeys : EMPTY_ROW_KEYS,
       mouseKeysList,
       lastSelected,
       key,
@@ -5578,20 +5657,89 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   // button of a row is lit for them). Sets, so a row asks once instead of
   // searching the selection lists. Prefer the dedicated icon filter set
   // (Telegram List) when the parent provides it.
+  // Paint overlays flip the icon in the click frame. The parent setter runs
+  // in a transition, and the overlay drops once those props catch up.
   const iconFilterSource = filterIconFilters ?? activeFilters;
+  const [paintFilters, setPaintFilters] = useState<ActiveFilters | null>(null);
+  const [paintFocusSources, setPaintFocusSources] = useState<readonly string[] | null>(null);
+  const [paintFocusTargets, setPaintFocusTargets] = useState<readonly string[] | null>(null);
+  const [paintFocusFilterSources, setPaintFocusFilterSources] = useState<readonly string[] | null>(null);
+  const [paintFocusFilterTargets, setPaintFocusFilterTargets] = useState<readonly string[] | null>(null);
+  const [paintVisualizedSources, setPaintVisualizedSources] = useState<readonly string[] | null>(null);
+  const [paintVisualizedTargets, setPaintVisualizedTargets] = useState<readonly string[] | null>(null);
+  const [paintLastSeen, setPaintLastSeen] = useState<{ addresses: readonly string[]; mode: 'ga' | 'pa' } | null>(null);
+  const shownFilters = paintFilters ?? iconFilterSource;
+  const shownFocusSources = paintFocusSources ?? focusedSources ?? EMPTY_ROW_KEYS;
+  const shownFocusTargets = paintFocusTargets ?? focusedTargets ?? EMPTY_ROW_KEYS;
+  const shownFocusFilterSources = paintFocusFilterSources ?? focusSourceAddresses ?? EMPTY_ROW_KEYS;
+  const shownFocusFilterTargets = paintFocusFilterTargets ?? focusTargetAddresses ?? EMPTY_ROW_KEYS;
+  const shownVisualizedSources = paintVisualizedSources ?? visualizedSources ?? EMPTY_ROW_KEYS;
+  const shownVisualizedTargets = paintVisualizedTargets ?? visualizedTargets ?? EMPTY_ROW_KEYS;
+  const shownLastSeen = paintLastSeen?.addresses ?? lastSeenAddresses ?? EMPTY_ROW_KEYS;
+  const shownLastSeenMode = paintLastSeen?.mode ?? lastSeenMode;
+  const filterPaintRef = useRef(shownFilters);
+  const focusSourceRef = useRef(shownFocusSources);
+  const focusTargetRef = useRef(shownFocusTargets);
+  const focusFilterSourceRef = useRef(shownFocusFilterSources);
+  const focusFilterTargetRef = useRef(shownFocusFilterTargets);
+  const visualizedSourceRef = useRef(shownVisualizedSources);
+  const visualizedTargetRef = useRef(shownVisualizedTargets);
+  const lastSeenRef = useRef(shownLastSeen);
+  filterPaintRef.current = shownFilters;
+  focusSourceRef.current = shownFocusSources;
+  focusTargetRef.current = shownFocusTargets;
+  focusFilterSourceRef.current = shownFocusFilterSources;
+  focusFilterTargetRef.current = shownFocusFilterTargets;
+  visualizedSourceRef.current = shownVisualizedSources;
+  visualizedTargetRef.current = shownVisualizedTargets;
+  lastSeenRef.current = shownLastSeen;
+  useEffect(() => {
+    if (!paintFilters) return;
+    const src = filterIconFilters ?? activeFilters;
+    if (
+      sameMembers(paintFilters.sources, src.sources)
+      && sameMembers(paintFilters.targets, src.targets)
+      && sameMembers(paintFilters.types, src.types)
+      && sameMembers(paintFilters.dpts, src.dpts)
+    ) setPaintFilters(null);
+  }, [paintFilters, filterIconFilters, activeFilters]);
+  useEffect(() => {
+    if (paintFocusSources && sameMembers(paintFocusSources, focusedSources ?? [])) setPaintFocusSources(null);
+  }, [paintFocusSources, focusedSources]);
+  useEffect(() => {
+    if (paintFocusTargets && sameMembers(paintFocusTargets, focusedTargets ?? [])) setPaintFocusTargets(null);
+  }, [paintFocusTargets, focusedTargets]);
+  useEffect(() => {
+    if (paintFocusFilterSources && sameMembers(paintFocusFilterSources, focusSourceAddresses ?? [])) setPaintFocusFilterSources(null);
+  }, [paintFocusFilterSources, focusSourceAddresses]);
+  useEffect(() => {
+    if (paintFocusFilterTargets && sameMembers(paintFocusFilterTargets, focusTargetAddresses ?? [])) setPaintFocusFilterTargets(null);
+  }, [paintFocusFilterTargets, focusTargetAddresses]);
+  useEffect(() => {
+    if (paintVisualizedSources && sameMembers(paintVisualizedSources, visualizedSources ?? [])) setPaintVisualizedSources(null);
+  }, [paintVisualizedSources, visualizedSources]);
+  useEffect(() => {
+    if (paintVisualizedTargets && sameMembers(paintVisualizedTargets, visualizedTargets ?? [])) setPaintVisualizedTargets(null);
+  }, [paintVisualizedTargets, visualizedTargets]);
+  useEffect(() => {
+    if (!paintLastSeen) return;
+    if (paintLastSeen.mode === lastSeenMode && sameMembers(paintLastSeen.addresses, lastSeenAddresses ?? [])) {
+      setPaintLastSeen(null);
+    }
+  }, [paintLastSeen, lastSeenAddresses, lastSeenMode]);
   const filterSets = useMemo(() => ({
-    sources: new Set(iconFilterSource.sources),
-    targets: new Set(iconFilterSource.targets),
-    types: new Set(iconFilterSource.types),
-    dpts: new Set(iconFilterSource.dpts),
-  }), [iconFilterSource.sources, iconFilterSource.targets, iconFilterSource.types, iconFilterSource.dpts]);
-  const focusedSourceSet = useMemo(() => new Set(focusedSources ?? []), [focusedSources]);
-  const focusedTargetSet = useMemo(() => new Set(focusedTargets ?? []), [focusedTargets]);
-  const focusFilterSourceSet = useMemo(() => new Set(focusSourceAddresses ?? []), [focusSourceAddresses]);
-  const focusFilterTargetSet = useMemo(() => new Set(focusTargetAddresses ?? []), [focusTargetAddresses]);
-  const visualizedSourceSet = useMemo(() => new Set(visualizedSources ?? []), [visualizedSources]);
-  const visualizedTargetSet = useMemo(() => new Set(visualizedTargets ?? []), [visualizedTargets]);
-  const lastSeenSet = useMemo(() => new Set(lastSeenAddresses ?? []), [lastSeenAddresses]);
+    sources: new Set(shownFilters.sources),
+    targets: new Set(shownFilters.targets),
+    types: new Set(shownFilters.types),
+    dpts: new Set(shownFilters.dpts),
+  }), [shownFilters]);
+  const focusedSourceSet = useMemo(() => new Set(shownFocusSources), [shownFocusSources]);
+  const focusedTargetSet = useMemo(() => new Set(shownFocusTargets), [shownFocusTargets]);
+  const focusFilterSourceSet = useMemo(() => new Set(shownFocusFilterSources), [shownFocusFilterSources]);
+  const focusFilterTargetSet = useMemo(() => new Set(shownFocusFilterTargets), [shownFocusFilterTargets]);
+  const visualizedSourceSet = useMemo(() => new Set(shownVisualizedSources), [shownVisualizedSources]);
+  const visualizedTargetSet = useMemo(() => new Set(shownVisualizedTargets), [shownVisualizedTargets]);
+  const lastSeenSet = useMemo(() => new Set(shownLastSeen), [shownLastSeen]);
 
   // Row cells are memoized, so what they call must keep its identity while the
   // handlers behind it change with every render. `rowActions` is one object
@@ -5615,11 +5763,61 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
         if (main == null) return null;
         return dptKey(main, row.dpt_sub);
       },
-      quickFilter: (key, value, gesture) => onQuickFilter(key, value, gesture),
-      quickLastSeen: (address, mode, gesture) => onQuickLastSeen?.(address, mode, gesture),
-      quickVisualize: (address, mode, gesture) => onQuickVisualize(address, mode, gesture),
-      rowFocus: (address, mode, gesture) => onRowFocus?.(address, mode, gesture),
-      rowFocusFilter: (address, mode, gesture) => onRowFocusFilter?.(address, mode, gesture),
+      quickFilter: (key, value, gesture) => {
+        if (gesture.kind === 'toggle') {
+          const current = filterPaintRef.current;
+          setPaintFilters({
+            ...current,
+            [key]: nextFilterCategory(current[key], value, gesture.exclusive),
+          } as ActiveFilters);
+        }
+        startTransition(() => onQuickFilter(key, value, gesture));
+      },
+      quickLastSeen: (address, mode, gesture) => {
+        if (onQuickLastSeen) {
+          const next = gesture.kind === 'navigate'
+            ? lastSeenRef.current
+            : nextAddressList(lastSeenRef.current, address, gesture);
+          if (next) setPaintLastSeen({ addresses: next, mode });
+        }
+        startTransition(() => onQuickLastSeen?.(address, mode, gesture));
+      },
+      quickVisualize: (address, mode, gesture) => {
+        const next = nextAddressList(
+          mode === 'pa' ? visualizedSourceRef.current : visualizedTargetRef.current,
+          address,
+          gesture,
+        );
+        if (next) {
+          if (mode === 'pa') setPaintVisualizedSources(next);
+          else setPaintVisualizedTargets(next);
+        }
+        startTransition(() => onQuickVisualize(address, mode, gesture));
+      },
+      rowFocus: (address, mode, gesture) => {
+        const next = nextAddressList(
+          mode === 'pa' ? focusSourceRef.current : focusTargetRef.current,
+          address,
+          gesture,
+        );
+        if (next) {
+          if (mode === 'pa') setPaintFocusSources(next);
+          else setPaintFocusTargets(next);
+        }
+        startTransition(() => onRowFocus?.(address, mode, gesture));
+      },
+      rowFocusFilter: (address, mode, gesture) => {
+        const next = nextAddressList(
+          mode === 'pa' ? focusFilterSourceRef.current : focusFilterTargetRef.current,
+          address,
+          gesture,
+        );
+        if (next) {
+          if (mode === 'pa') setPaintFocusFilterSources(next);
+          else setPaintFocusFilterTargets(next);
+        }
+        startTransition(() => onRowFocusFilter?.(address, mode, gesture));
+      },
       // A Read's Response is looked up in the full buffer (incl. the pause
       // backlog) on click, so a Response off screen stays reachable.
       jumpToResponse: read => {
@@ -5830,15 +6028,18 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
             if (e.deltaX === 0 || !parentRef.current) return;
             parentRef.current.scrollLeft += e.deltaX;
           }}
-          style={{ overflowX: 'hidden', minWidth: 0 }}
+          style={{ overflow: 'hidden', minWidth: 0 }}
         >
         <div
           data-tt-h-wide=""
           style={{
             // Same surface as the column header below.
+            // No fixed height: overflow-x: hidden computes overflow-y to auto,
+            // and the two framed lines (body line-height 1.5) are taller than
+            // TABLE_BAR_H, which showed a vertical scrollbar. Size to content.
             display: 'flex', borderBottom: '1px solid var(--border-color)', background: 'var(--bg-tag)',
             backdropFilter: 'var(--glass-blur)',
-            flexShrink: 0, height: TABLE_BAR_H, boxSizing: 'border-box',
+            flexShrink: 0, boxSizing: 'border-box',
             width: '100%', minWidth: sheetMinWidth,
           }}
         >
@@ -6048,7 +6249,8 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
       {headerActionsEl && createPortal(
         <button
           type="button"
-          className="tt-header-action"
+          className="tt-header-action tt-header-action-quiet"
+          aria-label="Export"
           title="Export the telegrams in the current view (all filters applied, in list order) as CSV"
           onClick={() => downloadTelegramsCsv(telegramRows)}
         >
@@ -6225,6 +6427,17 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                       data-power={focusEnabled ? (focusOn ? 'on' : 'armed') : 'off'}
                       onClick={e => {
                         e.stopPropagation();
+                        if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+                          if (isSource) {
+                            onFocusSourceAddressesChange?.([]);
+                            setSourceFocusOn(false);
+                          } else {
+                            onFocusTargetAddressesChange?.([]);
+                            setTargetFocusOn(false);
+                          }
+                          requestDisplayPinRef.current();
+                          return;
+                        }
                         if (!focusEnabled) return;
                         if (isSource) setSourceFocusOn(on => !on);
                         else setTargetFocusOn(on => !on);
@@ -6234,11 +6447,11 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                         ? `Turn on a ${side} filter toggle in the Focus panel to filter the list`
                         : isSource
                           ? (focusOn
-                            ? `Filtering the list to ${focusCount} source filter toggle${focusCount === 1 ? '' : 's'} — click to show every source`
-                            : 'Show only sources whose filter toggle is on in the Focus panel')
+                            ? `Filtering the list to ${focusCount} source filter toggle${focusCount === 1 ? '' : 's'} — click to show every source · Ctrl-click clears them and turns this filter off`
+                            : 'Show only sources whose filter toggle is on in the Focus panel · Ctrl-click clears them and turns this filter off')
                           : (focusOn
-                            ? `Filtering the list to ${focusCount} target filter toggle${focusCount === 1 ? '' : 's'} — click to show every target`
-                            : 'Show only targets whose filter toggle is on in the Focus panel')}
+                            ? `Filtering the list to ${focusCount} target filter toggle${focusCount === 1 ? '' : 's'} — click to show every target · Ctrl-click clears them and turns this filter off`
+                            : 'Show only targets whose filter toggle is on in the Focus panel · Ctrl-click clears them and turns this filter off')}
                       style={{
                         ...categoryPowerStyle(focusOn, focusEnabled),
                         width: 16,
@@ -6990,8 +7203,8 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                         targetFocusFiltered={!!target && focusFilterTargetSet.has(target)}
                         sourceVisualized={visualizedSourceSet.has(t.source_address)}
                         targetVisualized={!!target && visualizedTargetSet.has(target)}
-                        sourceLastSeen={lastSeenMode === 'pa' && lastSeenSet.has(t.source_address)}
-                        targetLastSeen={lastSeenMode === 'ga' && !!target && lastSeenSet.has(target)}
+                        sourceLastSeen={shownLastSeenMode === 'pa' && lastSeenSet.has(t.source_address)}
+                        targetLastSeen={shownLastSeenMode === 'ga' && !!target && lastSeenSet.has(target)}
                         answered={isGroupRead(t) && readHasLaterResponse(gaReadIndex, t)}
                         readOutcome={isGroupRead(t)
                           ? (readOutcomes.get(readFollowKey(t)) ?? 'unanswered')
@@ -7073,6 +7286,13 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
       )}
       </div>
       </SendToGaHost>
+      <div
+        ref={focusFrameRef}
+        data-telegram-focus-frame=""
+        data-seam-top={focusFrameSeamTop ? '' : undefined}
+        data-seam-left={focusFrameSeamLeft ? '' : undefined}
+        aria-hidden
+      />
       {columnSettingsOpen && (
         <ColumnSettingsDialog
           visibleColumns={visibleColumns}

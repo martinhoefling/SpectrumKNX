@@ -35,10 +35,6 @@ export function markedDotColor(
   return markColorFromIndex(markColorIndices?.[key]) ?? MARKED_DOT_FALLBACK;
 }
 
-export function isMarkedKey(key: string, markedKeys: ReadonlySet<string> | undefined): boolean {
-  return !!markedKeys?.has(key);
-}
-
 /**
  * Compact list of rail-marked telegrams for chart overlays. One entry per
  * marked key that resolves to a telegram in `telegrams`.

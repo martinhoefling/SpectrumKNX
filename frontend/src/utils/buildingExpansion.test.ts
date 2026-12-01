@@ -23,7 +23,7 @@ describe('building carets', () => {
     expect(child.result.current[0]).toBe(true);
   });
 
-  test('Ctrl toggles one caret; Alt and Ctrl-Alt fold down to the leaves', () => {
+  test('Ctrl toggles one caret; Alt opens exclusively down to the leaves', () => {
     registerDescendants('space:a', ['func:1']);
     registerDescendants('space:b', ['func:2']);
     const a = renderHook(() => useExpanded('space:a', false));
@@ -33,33 +33,71 @@ describe('building carets', () => {
 
     act(() => {
       a.result.current[1]({ ...plain, ctrlKey: true }, ['space:a', 'space:b']);
+      f1.result.current[1]({ ...plain, ctrlKey: true });
     });
     expect(a.result.current[0]).toBe(true);
+    expect(f1.result.current[0]).toBe(true);
     expect(b.result.current[0]).toBe(false);
-    expect(f1.result.current[0]).toBe(false);
 
     act(() => {
       b.result.current[1]({ ...plain, altKey: true }, ['space:a', 'space:b']);
     });
     expect(b.result.current[0]).toBe(true);
     expect(f2.result.current[0]).toBe(true);
-    expect(a.result.current[0]).toBe(true);
-    expect(f1.result.current[0]).toBe(false);
+    expect(a.result.current[0]).toBe(false);
+    expect(f1.result.current[0]).toBe(true);
 
     act(() => {
       a.result.current[1]({ ...plain, altKey: true, ctrlKey: true }, ['space:a', 'space:b']);
+    });
+    expect(a.result.current[0]).toBe(true);
+    expect(f1.result.current[0]).toBe(true);
+    expect(b.result.current[0]).toBe(true);
+    expect(f2.result.current[0]).toBe(true);
+
+    act(() => {
+      b.result.current[1]({ ...plain, altKey: true }, ['space:a', 'space:b']);
+    });
+    expect(b.result.current[0]).toBe(false);
+    expect(f2.result.current[0]).toBe(false);
+    expect(a.result.current[0]).toBe(true);
+    expect(f1.result.current[0]).toBe(true);
+  });
+
+  test('Shift folds siblings and leaves their descendants', () => {
+    registerDescendants('space:a', ['func:1']);
+    registerDescendants('space:b', ['func:2']);
+    const a = renderHook(() => useExpanded('space:a', false));
+    const b = renderHook(() => useExpanded('space:b', true));
+    const f1 = renderHook(() => useExpanded('func:1', true));
+    const f2 = renderHook(() => useExpanded('func:2', true));
+    act(() => {
+      a.result.current[1]({ ...plain, shiftKey: true }, ['space:a', 'space:b']);
+    });
+    expect(a.result.current[0]).toBe(true);
+    expect(b.result.current[0]).toBe(true);
+    expect(f1.result.current[0]).toBe(true);
+    expect(f2.result.current[0]).toBe(true);
+    act(() => {
+      a.result.current[1]({ ...plain, shiftKey: true }, ['space:a', 'space:b']);
+    });
+    expect(a.result.current[0]).toBe(false);
+    expect(b.result.current[0]).toBe(false);
+    expect(f1.result.current[0]).toBe(true);
+    expect(f2.result.current[0]).toBe(true);
+    act(() => {
+      a.result.current[1]({ ...plain, altKey: true, ctrlKey: true, shiftKey: true }, ['space:a', 'space:b']);
+    });
+    expect(a.result.current[0]).toBe(true);
+    expect(b.result.current[0]).toBe(true);
+    expect(f1.result.current[0]).toBe(true);
+    expect(f2.result.current[0]).toBe(true);
+    act(() => {
+      a.result.current[1]({ ...plain, altKey: true, shiftKey: true }, ['space:a', 'space:b']);
     });
     expect(a.result.current[0]).toBe(false);
     expect(b.result.current[0]).toBe(false);
     expect(f1.result.current[0]).toBe(false);
     expect(f2.result.current[0]).toBe(false);
-  });
-
-  test('Shift does not fold', () => {
-    const a = renderHook(() => useExpanded('space:a', false));
-    act(() => {
-      a.result.current[1]({ ...plain, shiftKey: true }, ['space:a']);
-    });
-    expect(a.result.current[0]).toBe(false);
   });
 });

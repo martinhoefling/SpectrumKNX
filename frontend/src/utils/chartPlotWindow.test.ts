@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'vitest';
 import {
   chartPaceMs,
+  stableChartMatrix,
   telegramsForChartMatrix,
   thinSortedTimestamps,
+  type ChartMatrixHold,
 } from './chartPlotWindow';
 import { makeTelegram } from '../test/telegramFactory';
 
@@ -20,6 +22,27 @@ describe('telegramsForChartMatrix', () => {
 
   test('returns empty when nothing is selected', () => {
     expect(telegramsForChartMatrix([makeTelegram()], [], null)).toEqual([]);
+  });
+});
+
+describe('stableChartMatrix', () => {
+  test('reuses the rows when only unplotted telegrams arrive', () => {
+    const plotted = makeTelegram({ timestamp: new Date(1000).toISOString(), target_address: '1/1/1' });
+    const other = makeTelegram({ timestamp: new Date(2000).toISOString(), target_address: '1/1/2' });
+    const first = stableChartMatrix([plotted], ['1/1/1'], null, null);
+    const hold: ChartMatrixHold = { source: [plotted], targets: ['1/1/1'], window: null, rows: first };
+    const again = stableChartMatrix([other, plotted], ['1/1/1'], null, hold);
+    expect(again).toBe(first);
+  });
+
+  test('builds a new matrix when a plotted telegram arrives', () => {
+    const plotted = makeTelegram({ timestamp: new Date(1000).toISOString(), target_address: '1/1/1' });
+    const newer = makeTelegram({ timestamp: new Date(3000).toISOString(), target_address: '1/1/1' });
+    const first = stableChartMatrix([plotted], ['1/1/1'], null, null);
+    const hold: ChartMatrixHold = { source: [plotted], targets: ['1/1/1'], window: null, rows: first };
+    const again = stableChartMatrix([newer, plotted], ['1/1/1'], null, hold);
+    expect(again).not.toBe(first);
+    expect(again).toEqual([newer, plotted]);
   });
 });
 

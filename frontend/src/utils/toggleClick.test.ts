@@ -6,7 +6,6 @@ import {
   focusIconGesture,
   focusIconTitle,
   invertOthers,
-  isAltInvertClick,
   soloExclusiveTurnOn,
   toggleGesture,
 } from './toggleClick';
@@ -109,9 +108,4 @@ describe('focusIconGesture', () => {
     expect(focusIconTitle('Focus filter', 'the telegram list')).toContain('applies to the selection');
     expect(focusIconTitle('Focus filter', 'the telegram list')).toContain('Alt-click only opens the telegram list');
   });
-});
-
-test('isAltInvertClick', () => {
-  expect(isAltInvertClick({ altKey: true, ctrlKey: false, metaKey: false, shiftKey: false })).toBe(true);
-  expect(isAltInvertClick({ altKey: true, ctrlKey: true, metaKey: false, shiftKey: false })).toBe(false);
 });

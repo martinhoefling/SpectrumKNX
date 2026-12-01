@@ -319,7 +319,7 @@ test('clearing the buffer locks Paused automatically while empty', async () => {
   render(<App />);
   expect(await screen.findByRole('button', { name: 'Playing' })).toBeInTheDocument();
   await act(async () => {
-    fireEvent.click(screen.getByTitle('Clear (also wipes the local telegram cache)'));
+    fireEvent.click(screen.getByTitle('Alt clears the list and the local telegram cache'), { altKey: true });
   });
   const pauseBtn = await screen.findByRole('button', { name: 'Paused automatically' });
   expect(pauseBtn).toBeDisabled();
@@ -407,4 +407,51 @@ test('focus pane opens and closes from the always-visible header chevron', async
     expect(screen.queryByRole('button', { name: 'Targets' })).not.toBeInTheDocument();
   });
   expect(screen.getByRole('button', { name: 'Toggle focus panel' })).toBeInTheDocument();
+});
+
+test('send dock opens above the monitor header and is not another panel tab', async () => {
+  const fetchMock = vi.mocked(fetch);
+  const original = fetchMock.getMockImplementation();
+  fetchMock.mockImplementation(((url: string) =>
+    Promise.resolve({
+      json: () => Promise.resolve(
+        String(url).includes('/api/server/config')
+          ? { mode: 'server', status: { connected: true, write_enabled: true } }
+          : String(url).includes('/api/database/info')
+            ? {
+              backend: 'sqlite',
+              telegram_count: 0,
+              oldest_timestamp: null,
+              newest_timestamp: null,
+              size_bytes: 0,
+              retention_days: null,
+              supports_size_stats: false,
+              supports_optimize: false,
+              read_only: false,
+            }
+            : {},
+      ),
+    })) as unknown as typeof fetch);
+  onTestFinished(() => {
+    if (original) fetchMock.mockImplementation(original);
+  });
+
+  render(<App />);
+  const dockBtn = await screen.findByRole('button', { name: 'Send / read telegrams' });
+  expect(dockBtn.className).toContain('tt-send-dock');
+  expect(dockBtn).toHaveAttribute('aria-expanded', 'false');
+  const listTab = screen.getByRole('tab', { name: 'Telegram List' });
+  expect(dockBtn.compareDocumentPosition(listTab) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByRole('tab', { name: 'Send / read telegrams' })).toBeInTheDocument();
+  const dock = document.querySelector('[data-send-dock]');
+  const header = document.querySelector('[data-tt-header]');
+  expect(dock).toHaveAttribute('aria-hidden', 'true');
+  expect(dock!.compareDocumentPosition(header!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(dock!.contains(screen.getByText('Write to bus', { hidden: true }))).toBe(true);
+
+  fireEvent.click(dockBtn);
+  expect(dockBtn).toHaveAttribute('aria-expanded', 'true');
+  expect(dock).toHaveAttribute('aria-hidden', 'false');
+  expect(await screen.findByText('Write to bus')).toBeInTheDocument();
+  expect(dock!.contains(screen.getByText('Write to bus'))).toBe(true);
 });

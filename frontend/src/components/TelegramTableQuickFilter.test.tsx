@@ -48,6 +48,28 @@ const renderTable = (props: Partial<React.ComponentProps<typeof TelegramTable>> 
 
 const rowCount = (container: HTMLElement) => container.querySelectorAll('.log-row').length;
 
+test('the focus frame draws its top while QF is closed or off, and its left while the SP filter is off', () => {
+  const { container } = renderTable();
+  const frame = container.querySelector('[data-telegram-focus-frame]') as HTMLElement;
+  expect(frame).not.toHaveAttribute('data-seam-top');
+  expect(frame).toHaveAttribute('data-seam-left');
+  expect(frame).not.toHaveAttribute('data-seam-right');
+  expect(container.querySelector('[data-telegram-table]')).toHaveClass('list-focus');
+
+  const off = renderTable({ filtersEnabled: false });
+  const offFrame = off.container.querySelector('[data-telegram-focus-frame]') as HTMLElement;
+  expect(offFrame).not.toHaveAttribute('data-seam-top');
+  expect(offFrame).not.toHaveAttribute('data-seam-left');
+  expect(offFrame).not.toHaveAttribute('data-seam-right');
+
+  const poweredOff = renderTable({ quickFilterOpen: true, quickFilterEnabled: false });
+  expect(poweredOff.container.querySelector('[data-telegram-focus-frame]')).not.toHaveAttribute('data-seam-top');
+
+  const filtering = renderTable({ quickFilterOpen: true, quickFilterEnabled: true });
+  expect(filtering.container.querySelector('[data-telegram-focus-frame]')).toHaveAttribute('data-seam-top');
+  expect(filtering.container.querySelector('[data-telegram-focus-frame]')).toHaveAttribute('data-seam-left');
+});
+
 test('expanding the quick filter bar and typing in the name row filters the rows (#271, #309)', () => {
   const { container } = renderTable();
   expect(rowCount(container)).toBe(3);
@@ -667,6 +689,38 @@ test('with QF off, an active Focus filter paints the orange status rule under th
   );
   expect(container.querySelector('[data-tt-col-header]')).not.toHaveAttribute('data-col-header-status');
   expect(container.querySelector('[data-qf-bar-status]')).toHaveAttribute('data-qf-bar-status', 'idle');
+});
+
+test('ctrl-click on a column focus filter clears that side’s toggles and turns the filter off', () => {
+  const onFocusSourceAddressesChange = vi.fn();
+  const onFocusTargetAddressesChange = vi.fn();
+  const onSourceFocusOnChange = vi.fn();
+  const onTargetFocusOnChange = vi.fn();
+  renderTable({
+    telegrams: [
+      makeTelegram({ source_address: '1.1.1', target_address: '1/1/1', raw_hex: '0x01' }),
+      makeTelegram({ source_address: '1.1.2', target_address: '1/1/2', raw_hex: '0x02' }),
+    ],
+    focusSourceAddresses: ['1.1.1', '1.1.2'],
+    focusTargetAddresses: ['1/1/1'],
+    sourceFocusOn: true,
+    targetFocusOn: true,
+    onSourceFocusOnChange,
+    onTargetFocusOnChange,
+    onFocusSourceAddressesChange,
+    onFocusTargetAddressesChange,
+  });
+
+  fireEvent.click(screen.getByLabelText('Filter list by focused sources'), { ctrlKey: true });
+  expect(onFocusSourceAddressesChange).toHaveBeenCalledWith([]);
+  expect(onSourceFocusOnChange).toHaveBeenCalledWith(false);
+  expect(onFocusTargetAddressesChange).not.toHaveBeenCalled();
+  expect(onTargetFocusOnChange).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByLabelText('Filter list by focused targets'), { metaKey: true });
+  expect(onFocusTargetAddressesChange).toHaveBeenCalledWith([]);
+  expect(onTargetFocusOnChange).toHaveBeenCalledWith(false);
+  expect(onFocusSourceAddressesChange).toHaveBeenCalledTimes(1);
 });
 
 test('an open Quick Filter with no pattern is orange while Focus is filtering', () => {

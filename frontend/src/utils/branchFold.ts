@@ -1,7 +1,8 @@
 /**
  * Fold map shared by filter trees, chart folds, and building carets.
  * Direction follows the clicked branch (`open` is its state before the click).
- * Shift does not fold.
+ * Alt on a closed branch opens it down to the leaves and closes siblings.
+ * Shift folds this branch and its siblings. With Alt the branches under them follow too.
  */
 export type GroupFoldOpts = {
   /** Group-by dropdown: apply the choice to peer charts. Not a fold. */
@@ -18,11 +19,11 @@ export function foldOptsFromEvent(
   e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey?: boolean },
   open: boolean,
 ): GroupFoldOpts | undefined {
-  if (e.shiftKey) return undefined;
   const ctrl = e.ctrlKey || e.metaKey;
   const alt = e.altKey;
   const next = !open;
-  if (alt && ctrl) return { open: next, siblings: 'same', deep: true };
+  if (e.shiftKey) return { open: next, siblings: 'same', deep: alt };
+  if (alt && !ctrl && !open) return { open: true, siblings: 'close', deep: true };
   if (alt) return { open: next, siblings: 'none', deep: true };
   if (ctrl) return { open: next, siblings: 'none', deep: false };
   if (!open) return { open: true, siblings: 'close', deep: false };
@@ -58,7 +59,7 @@ export function nextOpenMap(
   return updated;
 }
 
-export const FOLD_HINT = 'Ctrl: this branch · Alt: down to the leaves · Ctrl-Alt: siblings too';
+export const FOLD_HINT = 'Ctrl: this branch · Shift: siblings · Alt: exclusive open, down to the leaves · Shift-Alt: siblings down to the leaves';
 
 /** Apply one fold to a chart shell. `collapsed` is the inverse of `opts.open`. */
 export function applyShellFold(

@@ -85,7 +85,7 @@ test('resolves and shows the ETS function-type name next to the function (#307)'
 
   render(
     <BuildingOverlay
-      onClose={noop} onFilterDevice={noop} onFilterGAs={noop} onLastSeen={noop}
+      onFilterDevice={noop} onFilterGAs={noop} onLastSeen={noop}
       onVisualizeGAs={noop} onDeviceStatus={noop}
     />
   );
@@ -100,7 +100,7 @@ test('visualizing a function adds all its group addresses and opens the visualiz
 
   render(
     <BuildingOverlay
-      onClose={noop} onFilterDevice={noop} onFilterGAs={noop} onLastSeen={noop}
+      onFilterDevice={noop} onFilterGAs={noop} onLastSeen={noop}
       onVisualizeGAs={onVisualizeGAs} onDeviceStatus={noop}
     />
   );
@@ -116,7 +116,7 @@ test('visualizing a device adds all its group addresses (#307)', async () => {
 
   render(
     <BuildingOverlay
-      onClose={noop} onFilterDevice={noop} onFilterGAs={noop} onLastSeen={noop}
+      onFilterDevice={noop} onFilterGAs={noop} onLastSeen={noop}
       onVisualizeGAs={onVisualizeGAs} onDeviceStatus={noop}
     />
   );
@@ -132,7 +132,7 @@ test('comm object filter action uses the multi-GA icon, not the single-GA one (#
 
   render(
     <BuildingOverlay
-      onClose={noop} onFilterDevice={noop} onFilterGAs={noop} onLastSeen={noop}
+      onFilterDevice={noop} onFilterGAs={noop} onLastSeen={noop}
       onVisualizeGAs={noop} onDeviceStatus={noop}
     />
   );
@@ -160,7 +160,7 @@ test('comm object header shows the DPT-family mismatch and the newest value, fra
 
   render(
     <BuildingOverlay
-      onClose={noop} onFilterDevice={noop} onFilterGAs={noop} onLastSeen={noop}
+      onFilterDevice={noop} onFilterGAs={noop} onLastSeen={noop}
       onVisualizeGAs={noop} onDeviceStatus={noop}
     />
   );
@@ -185,7 +185,7 @@ test('visualizing a single GA row inside the expanded comm-object table propagat
 
   render(
     <BuildingOverlay
-      onClose={noop} onFilterDevice={noop} onFilterGAs={noop} onLastSeen={noop}
+      onFilterDevice={noop} onFilterGAs={noop} onLastSeen={noop}
       onVisualizeGAs={onVisualizeGAs} onDeviceStatus={noop}
     />
   );

@@ -380,6 +380,10 @@ export const FocusList: React.FC<FocusListProps> = ({
   // Ctrl-click Compact bumps this to drop sticky rows that are no longer selected.
   const [compactRefresh, setCompactRefresh] = useState(0);
   const compactKept = useStickyChecked(checkedOnly, compactSources, true, compactRefresh);
+  // An empty compact set would hide every row. Turn Compact off so the full list returns.
+  useEffect(() => {
+    if (checkedOnly && compactKept.size === 0) onCheckedOnlyChange?.(false);
+  }, [checkedOnly, compactKept, onCheckedOnlyChange]);
   // Compact also keeps rows that left the live set (no matching telegram /
   // association) until Ctrl-click refresh or Compact is toggled off.
   const rows = useMemo(() => {

@@ -25,9 +25,6 @@ export const OBSERVED_GA_LINK_FRAME: CSSProperties = {
   borderRadius: 2,
 };
 
-/** @deprecated Use {@link OBSERVED_PA_FRAME}; kept for older call sites. */
-export const OBSERVED_GA_FRAME = OBSERVED_PA_FRAME;
-
 export type AssociationFrameRole = 'source' | 'target';
 
 /**

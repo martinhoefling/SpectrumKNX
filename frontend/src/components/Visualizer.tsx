@@ -1,6 +1,7 @@
 /* eslint-disable react-hooks/refs -- the brush reads the latest buffer edge during render */
 import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, useMemo } from 'react';
 import { createPortal } from 'react-dom';
+import { Check, Link2 } from 'lucide-react';
 import type { Telegram } from '../hooks/useWebSocket';
 import { useChartData } from '../hooks/useChartData';
 import { useThrottledValue } from '../hooks/useThrottledValue';
@@ -8,15 +9,16 @@ import { ChartGroupSelect } from './ChartGroupSelect';
 import { MixedChart } from './MixedChart';
 import { TimelineChart } from './TimelineChart';
 import { EventDotsChart } from './EventDotsChart';
+import type { LegendListActions } from './legendListActions';
 import { TimeBrush } from './TimeBrush';
-import { Link2, Check } from 'lucide-react';
 import { getPref, setPref } from '../utils/prefs';
 import { expandDegenerateRange, telegramTimeSpan } from '../utils/timeRange';
 import { telegramTimeMs } from '../utils/telegramTime';
 import {
   MAX_CHART_COLUMNS,
   chartPaceMs,
-  telegramsForChartMatrix,
+  stableChartMatrix,
+  type ChartMatrixHold,
 } from '../utils/chartPlotWindow';
 import {
   clearLiveScales,
@@ -46,7 +48,7 @@ import {
   readChartCollapsed,
   writeChartCollapsed,
 } from '../utils/chartCollapsed';
-import { sharedLeftGutter } from '../utils/chartGutter';
+import { fitShareInsets, sharedLeftGutter } from '../utils/chartGutter';
 import { CLICK_SLOP, RIGHT_VALUE_BAND } from '../utils/chartPointer';
 import { useHeaderActionsSlot } from './HeaderActionsSlot';
 import { ExportIcon } from './ExportIcon';
@@ -56,6 +58,12 @@ import { anchorKey } from '../utils/anchorKey';
 import type { MarkColorIndexMap } from '../utils/markColors';
 import type { FilterOptions } from '../types/filters';
 import type { BuildingData } from './BuildingOverlay';
+import { textToneVars, type TextTone } from '../utils/chartChrome';
+import { buildChartShareUrl, type ChartShareFrame, type LegendPlace } from '../utils/viewUrl';
+import { allocateChartSeriesColors } from '../utils/seriesColors';
+import { MARK_COLOR_PALETTE } from '../utils/markColors';
+import { useTargetColors } from '../utils/targetColors';
+import { hiddenAddressesInChart } from '../utils/legendVisibility';
 
 /** From a chart card's outer edge to its plot: border only (cards have no padding). */
 const CHART_CARD_INSET = 1;
@@ -70,7 +78,6 @@ const LEFT_EDGE_ICON_SLOT = 44;
 /** A click in a chart waits this long before it pauses, so a double-click can cancel it. */
 const PAUSE_CLICK_DELAY_MS = 220;
 /** Floor for the plot area when SP/Focus squeeze the mid column — scroll instead of crush. */
-const PLOT_MIN_WIDTH = 400;
 
 /** Telegram dots (small) and rail-mark dots (large). */
 type ChartDotMode = 'all' | 'marks' | 'none';
@@ -93,6 +100,286 @@ function readChartDotMode(): ChartDotMode {
   // Older boolean pref: off hid telegram dots and left mark dots visible.
   if (raw === 'false') return 'marks';
   return 'all';
+}
+
+function paletteIndex(color: string | undefined): number {
+  const idx = (MARK_COLOR_PALETTE as readonly string[]).indexOf(color ?? '');
+  return idx < 0 ? 0 : idx;
+}
+
+/** Line and bar colours from a share link. Undefined keeps each series' own colour. */
+function shareStrokeColors(
+  plot: string[],
+  frame?: ChartShareFrame,
+): Record<string, string> | undefined {
+  if (!frame) return undefined;
+  if (frame.tint != null) {
+    const color = MARK_COLOR_PALETTE[frame.tint];
+    if (!color) return undefined;
+    return Object.fromEntries(plot.map(address => [address, color]));
+  }
+  if (!frame.colors || frame.colors.length !== plot.length) return undefined;
+  const out: Record<string, string> = {};
+  for (let i = 0; i < plot.length; i++) {
+    const color = MARK_COLOR_PALETTE[frame.colors[i]!];
+    if (!color) return undefined;
+    out[plot[i]!] = color;
+  }
+  return out;
+}
+
+const LEGEND_PLACES: { id: LegendPlace; label: string }[] = [
+  { id: 'left', label: 'Legend left of the chart' },
+  { id: 'right', label: 'Legend right of the chart' },
+  { id: 'in-left', label: 'Legend left inside the chart' },
+  { id: 'in-right', label: 'Legend right inside the chart' },
+  { id: 'over-left', label: 'Legend over the left' },
+  { id: 'over-right', label: 'Legend over the right' },
+];
+
+/**
+ * Bottom edge of the lowest time axis, in viewport px.
+ * The y-axis is the tall gutter; the time axis is the short full-width band.
+ * Null when the plot is folded away and that band is not in the DOM.
+ */
+function timeAxisBottom(host: HTMLElement): number | null {
+  let best: number | null = null;
+  for (const node of host.querySelectorAll<HTMLElement>('.u-axis')) {
+    const r = node.getBoundingClientRect();
+    if (r.width < 80 || r.height < 8 || r.height > 48) continue;
+    if (best == null || r.bottom > best) best = r.bottom;
+  }
+  return best;
+}
+
+/**
+ * Pin the share control to the time axis's bottom edge, or hide it when the
+ * plot is collapsed. `pending` means the plot is open but uPlot is rebuilding
+ * (a GA was added or removed) and the axis is not measurable yet.
+ */
+function placeShareButton(el: HTMLElement): 'placed' | 'pending' | 'hidden' {
+  const host = el.parentElement;
+  if (!host) return 'hidden';
+  const axisBottom = timeAxisBottom(host);
+  if (axisBottom == null) {
+    if (host.querySelector('[data-chart-root]') == null) {
+      el.style.display = 'none';
+      return 'hidden';
+    }
+    if (host.querySelector('.u-axis') == null) return 'pending';
+    if (!el.style.bottom) el.style.bottom = '4px';
+    el.style.display = '';
+    return 'placed';
+  }
+  const hostBottom = host.getBoundingClientRect().bottom;
+  el.style.bottom = `${Math.round(hostBottom - axisBottom)}px`;
+  el.style.display = '';
+  return 'placed';
+}
+
+/** Keep measuring until the rebuilt time axis is in the layout. Never hide a plot that is still open. */
+function bindShareButton(el: HTMLElement): () => void {
+  let raf = 0;
+  let attempt = 0;
+  const stopRaf = () => {
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+  };
+  const place = () => {
+    stopRaf();
+    attempt = 0;
+    const step = () => {
+      raf = 0;
+      const result = placeShareButton(el);
+      if (result !== 'pending') return;
+      attempt += 1;
+      if (attempt >= 8) {
+        if (!el.style.bottom) el.style.bottom = '4px';
+        el.style.display = '';
+        return;
+      }
+      raf = requestAnimationFrame(step);
+    };
+    step();
+  };
+  place();
+  const host = el.parentElement;
+  const ro = new ResizeObserver(() => place());
+  if (host) ro.observe(host);
+  const mo = new MutationObserver(records => {
+    for (const rec of records) {
+      const nodes = [...rec.addedNodes, ...rec.removedNodes];
+      const axisChanged = nodes.some(n =>
+        n instanceof Element && (
+          n.matches('.u-axis, .uplot, [data-chart-root]')
+          || n.querySelector('.u-axis, .uplot') != null
+        ),
+      );
+      if (axisChanged) {
+        place();
+        return;
+      }
+    }
+  });
+  if (host) mo.observe(host, { childList: true, subtree: true });
+  return () => {
+    stopRaf();
+    ro.disconnect();
+    mo.disconnect();
+  };
+}
+
+function ChartShareButton({
+  hrefFor,
+  watchKey,
+}: {
+  hrefFor: (place: LegendPlace, tint: number | null) => string;
+  /** Chart GA list. A change rebuilds the plot; the control has to be placed again. */
+  watchKey: string;
+}) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [place, setPlace] = useState<LegendPlace>('left');
+  const [tint, setTint] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    return bindShareButton(el);
+  }, [watchKey]);
+  const copy = (nextPlace: LegendPlace, nextTint: number | null) => {
+    const href = hrefFor(nextPlace, nextTint);
+    navigator.clipboard.writeText(href).then(() => {
+      setCopied(true);
+      setOpen(false);
+      window.setTimeout(() => setCopied(false), 2000);
+    }).catch(() => {
+      window.prompt('Copy this link:', href);
+    });
+  };
+  return (
+    <div
+      ref={rootRef}
+      className="chart-share"
+      style={{ position: 'absolute', right: 8, zIndex: 12 }}
+      onMouseDown={e => e.stopPropagation()}
+    >
+      <button
+        type="button"
+        aria-label={copied ? 'Link copied' : 'Share this chart'}
+        aria-expanded={open}
+        title={copied ? 'Link copied' : 'Share this chart'}
+        onClick={e => {
+          e.stopPropagation();
+          e.preventDefault();
+          setOpen(v => !v);
+        }}
+        style={{
+          width: 22,
+          height: 22,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: 0,
+          border: '1px solid var(--border-color)',
+          borderRadius: 4,
+          background: 'var(--bg-inset)',
+          color: copied ? 'var(--success)' : 'var(--text-dim)',
+          cursor: 'pointer',
+        }}
+      >
+        {copied ? <Check size={14} /> : <Link2 size={14} />}
+      </button>
+      {open && (
+        <div
+          role="menu"
+          style={{
+            position: 'absolute',
+            right: 0,
+            bottom: 26,
+            minWidth: 220,
+            display: 'flex',
+            flexDirection: 'column',
+            padding: 4,
+            background: 'var(--bg-inset)',
+            border: '1px solid var(--border-color)',
+            borderRadius: 6,
+            boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
+          }}
+        >
+          {LEGEND_PLACES.map(item => (
+            <button
+              key={item.id}
+              type="button"
+              role="menuitem"
+              onClick={e => {
+                e.stopPropagation();
+                setPlace(item.id);
+                copy(item.id, tint);
+              }}
+              style={{
+                textAlign: 'left',
+                padding: '0.35rem 0.5rem',
+                border: 'none',
+                borderRadius: 4,
+                background: place === item.id ? 'var(--bg-hover, rgba(127,127,127,0.16))' : 'transparent',
+                color: 'var(--text)',
+                fontSize: '0.75rem',
+                cursor: 'pointer',
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '0.35rem 0.4rem 0.15rem' }}>
+            <button
+              type="button"
+              title="Each series keeps its colour. Legend dots stay plain."
+              aria-pressed={tint == null}
+              onClick={e => {
+                e.stopPropagation();
+                setTint(null);
+                copy(place, null);
+              }}
+              style={{
+                border: tint == null ? '1px solid var(--text)' : '1px solid var(--border-color)',
+                borderRadius: 4,
+                background: 'transparent',
+                color: 'var(--text-dim)',
+                fontSize: '0.68rem',
+                padding: '0.15rem 0.35rem',
+                cursor: 'pointer',
+              }}
+            >
+              Series
+            </button>
+            {MARK_COLOR_PALETTE.map((color, index) => (
+              <button
+                key={color}
+                type="button"
+                title="This colour for the chart. Legend dots stay plain."
+                aria-pressed={tint === index}
+                onClick={e => {
+                  e.stopPropagation();
+                  setTint(index);
+                  copy(place, index);
+                }}
+                style={{
+                  width: 14,
+                  height: 14,
+                  padding: 0,
+                  borderRadius: '50%',
+                  border: tint === index ? '2px solid var(--text)' : '1px solid var(--border-color)',
+                  background: color,
+                  cursor: 'pointer',
+                }}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }
 
 const vizIconBtnStyle: React.CSSProperties = {
@@ -154,10 +441,16 @@ interface VisualizerProps {
   telegrams: Telegram[];
   /** GAs to plot — picked in the Focus pane, not here. */
   selectedTargets: string[];
-  /** Returns a shareable URL for the current view (#150); shows a Copy-link button when set. */
-  getShareLink?: () => string;
   /** Chart-area-only rendering for iframe/dashboard embedding (#150). */
   embed?: boolean;
+  /** One shared chart card: no header, no time ruler, no legend icons. */
+  bare?: boolean;
+  /** Regions and drawing of a shared chart card. */
+  frame?: ChartShareFrame;
+  /** Chart link: recolour text only. Does not restyle the page. */
+  textTone?: TextTone;
+  /** Series that stay hidden on a shared chart. */
+  pinnedHidden?: readonly string[];
   zoomRange?: [number, number] | null;
   onZoomRangeChange?: (range: [number, number] | null) => void;
   /** Click on a chart's time ruler or a telegram dot: navigate to the telegram
@@ -166,13 +459,18 @@ interface VisualizerProps {
   onTimeClick?: (ms: number, chartTargets?: string[]) => void;
   /** Click on a mark dot: open the telegram list on that telegram. */
   onGotoTelegram?: (telegram: Telegram) => void;
+  /**
+   * Left edge keeps this width (ms) and runs with the right edge.
+   * Set on a shared chart whose `follow` includes the left side.
+   */
+  followSpanMs?: number;
   /** Whether the view follows live data: the charts' right edge moves on with
    * the clock and each series' current value shows right of the plot. */
   following?: boolean;
   /** A click in a chart while following: stop following. */
   onPauseFollow?: () => void;
-  /** Show a GA's telegrams in the telegram list (legend click, #521). */
-  onShowGaTelegrams?: (address: string, jump?: boolean) => void;
+  /** Legend row actions (send, filter, focus, visualize, last seen). */
+  legendActions?: LegendListActions;
   /** List overview inputs mirrored into the TimeBrush backdrop. */
   markedKeys?: readonly string[];
   markColorIndices?: MarkColorIndexMap;
@@ -208,8 +506,9 @@ function hasTelegramAfter(list: readonly { timestamp: string }[], ms: number): b
 }
 
 export const Visualizer: React.FC<VisualizerProps> = ({
-  telegrams, selectedTargets, getShareLink, embed = false,
-  zoomRange, onZoomRangeChange, onTimeClick, onGotoTelegram, onShowGaTelegrams,
+  telegrams, selectedTargets, embed = false, bare = false, frame, textTone, pinnedHidden,
+  zoomRange, onZoomRangeChange, onTimeClick, onGotoTelegram, legendActions,
+  followSpanMs,
   following = false, onPauseFollow,
   markedKeys, markColorIndices, selectedKeys, lastSelectedKey, contextKeys, contextDimmed,
   isManualPause = false, onCatchUp, pausedTelegrams = [],
@@ -219,6 +518,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
 
   const chartWrapperRef = useRef<HTMLDivElement>(null);
   const headerActionsEl = useHeaderActionsSlot();
+  const targetColors = useTargetColors();
 
   /** Header dropdown: parent sections in the chart area (metrics nested inside). */
   const [headerGroupBy, setHeaderGroupBy] = useState<ChartGroupBy>('none');
@@ -282,14 +582,19 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     [building, filterOptions, chartTelegrams, headerGroupBy, chartGroupBy],
   );
 
-  const matrixTelegrams = useMemo(
-    () => telegramsForChartMatrix(chartTelegrams, selectedTargets, null),
-    [chartTelegrams, selectedTargets],
-  );
+  // The series toggle already shows the new targets. The matrix and the plot
+  // follow a frame later so the click is not waiting on uPlot.
+  const plotTargets = useDeferredValue(selectedTargets);
+  const matrixHold = useRef<ChartMatrixHold | null>(null);
+  const matrixTelegrams = useMemo(() => {
+    const rows = stableChartMatrix(chartTelegrams, plotTargets, null, matrixHold.current);
+    matrixHold.current = { source: chartTelegrams, targets: plotTargets, window: null, rows };
+    return rows;
+  }, [chartTelegrams, plotTargets]);
 
   const { buckets, minTime, maxTime, addressToUnit } = useChartData(
     matrixTelegrams,
-    selectedTargets,
+    plotTargets,
     dptOverrides,
     { maxColumns: MAX_CHART_COLUMNS },
   );
@@ -300,22 +605,16 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     () => markedDotsFromTelegrams(matrixTelegrams, markedKeys),
     [matrixTelegrams, markedKeys],
   );
-  const telegramByKey = useMemo(() => {
-    const m = new Map<string, Telegram>();
-    for (const t of chartTelegrams) m.set(anchorKey(t), t);
-    return m;
-  }, [chartTelegrams]);
   const handleMarkedDotClick = useCallback((dot: MarkedDotSpec) => {
-    const telegram = telegramByKey.get(dot.key)
-      ?? telegrams.find(t => anchorKey(t) === dot.key);
+    const telegram = matrixTelegrams.find(t => anchorKey(t) === dot.key)
+      ?? chartTelegrams.find(t => anchorKey(t) === dot.key);
     if (telegram) onGotoTelegram?.(telegram);
-  }, [telegramByKey, telegrams, onGotoTelegram]);
+  }, [matrixTelegrams, chartTelegrams, onGotoTelegram]);
 
   const [stepped, setStepped] = useState(() => getPref('chartStepped') !== 'false');
   const [dotMode, setDotMode] = useState<ChartDotMode>(readChartDotMode);
-  /** Full-height event guides across binary/timeline charts (off → bar-local only). */
+  /** Full-height event guides in addition to the bar-local ticks (off → bar-local only). */
   const [showVlines, setShowVlines] = useState(() => getPref('chartVlines') !== 'false');
-  const [linkCopied, setLinkCopied] = useState(false);
 
   // Per-metric chart lock (#349), scoped to Obergruppe when header grouping is
   // on: unlock merges only with neighboring unlocked segments *inside the same
@@ -330,14 +629,14 @@ export const Visualizer: React.FC<VisualizerProps> = ({
       const outerScope = headerGroupBy === 'none' ? null : sec.key;
       const items = splitLockedBuckets(
         sec.items.map(i => i.bucket),
-        selectedTargets,
+        plotTargets,
         addressToUnit,
         chartLocks,
         outerScope,
       );
       return { key: sec.key, label: sec.label, items };
     });
-  }, [buckets, selectedTargets, addressToUnit, chartLocks, headerGroupBy, groupIndex]);
+  }, [buckets, plotTargets, addressToUnit, chartLocks, headerGroupBy, groupIndex]);
   const displayBuckets = useMemo(
     () => outerSections.flatMap(s => s.items),
     [outerSections],
@@ -364,7 +663,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
         .filter(d => d.lockKey === g.lockKey)
         .flatMap(d => d.bucket.series.map(s => s.address)),
     );
-    const orderedLen = selectedTargets.filter(
+    const orderedLen = plotTargets.filter(
       a => addressToUnit[a] === unit && scopeAddrs.has(a),
     ).length;
     setChartLocks(prev => ({
@@ -602,9 +901,11 @@ export const Visualizer: React.FC<VisualizerProps> = ({
       : shownDataMax !== null && atLiveEdge
         ? Math.max(shownDataMax, liveNowMs)
         : activeRange[1];
-  const chartMinTime = ffAnimating && ffStickRight && currentZoomRange
-    ? currentZoomRange[0]
-    : activeRange[0];
+  const chartMinTime = followSpanMs != null
+    ? chartMaxTime - followSpanMs
+    : ffAnimating && ffStickRight && currentZoomRange
+      ? currentZoomRange[0]
+      : activeRange[0];
 
   /**
    * Ease the zoom window from the current view to `to`. Bypass `setZoomRange`
@@ -739,8 +1040,17 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     edgePinned.left, currentZoomRange, animateZoomTo,
   ]);
 
+  // Double-click on a TimeBrush handle, a right-handle drag released on FF, and
+  // a double-click in a chart resume live. Manual pause stays latched unless
+  // the caller passes `goLive` (Ctrl on the blue FF).
+  const resumeLive = useCallback((opts?: { goLive?: boolean }) => {
+    if (isManualPause && !opts?.goLive) return;
+    onCatchUp?.(opts?.goLive ? { goLive: true } : undefined);
+  }, [isManualPause, onCatchUp]);
+
   // A click in a chart pauses following, like a click on a row of the telegram
-  // list does. Delayed, so a double-click (which resets the zoom) cancels it.
+  // list does. Delayed, so a double-click (which resets the zoom and, when
+  // auto-paused, resumes live) cancels it.
   const pauseTimerRef = useRef<number | null>(null);
   const pressRef = useRef<{ x: number; y: number } | null>(null);
   const cancelPendingPause = () => {
@@ -778,20 +1088,28 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   // shared left gutter ends and stops where the current-value band begins. A
   // scrollbar on the chart list narrows the charts, so it counts on the right.
   const [scrollbarWidth, setScrollbarWidth] = useState(0);
+  const [chartAreaWidth, setChartAreaWidth] = useState(0);
   useLayoutEffect(() => {
     const el = chartWrapperRef.current;
     if (!el) return;
-    const obs = new ResizeObserver(() => setScrollbarWidth(el.offsetWidth - el.clientWidth));
+    const apply = () => {
+      setScrollbarWidth(el.offsetWidth - el.clientWidth);
+      setChartAreaWidth(el.clientWidth);
+    };
+    apply();
+    const obs = new ResizeObserver(apply);
     obs.observe(el);
     return () => obs.disconnect();
   }, []);
   // Cards fill the sheet edge-to-edge (and flush under the TimeBrush row).
+  // A narrow window or iframe shrinks the gutter and the value band with it.
   const chartsPad = 0;
-  const rulerLeftInset = chartsPad + CHART_CARD_INSET + leftGutter;
-  const rulerRightInset = chartsPad + CHART_CARD_INSET + RIGHT_VALUE_BAND + scrollbarWidth;
-  // Like the telegram list's sheetMinWidth: keep a usable chart width when the
-  // mid column is squeezed by the filter SP or Focus pane; the outer scrolls.
-  const sheetMinWidth = leftGutter + PLOT_MIN_WIDTH + RIGHT_VALUE_BAND + 2 * chartsPad + 2 * CHART_CARD_INSET;
+  const sheetInner = Math.max(0, chartAreaWidth - 2 * CHART_CARD_INSET);
+  const rulerFit = sheetInner > 0
+    ? fitShareInsets(sheetInner, leftGutter, 0, RIGHT_VALUE_BAND)
+    : { left: 0, rightLegend: 0, band: 0 };
+  const rulerLeftInset = chartsPad + CHART_CARD_INSET + rulerFit.left;
+  const rulerRightInset = chartsPad + CHART_CARD_INSET + rulerFit.band + scrollbarWidth;
 
   // Right-handle clock time (clear freeze uses the pre-clear newest, not the pad).
   const rightHandleMs = clearAnchorMs ?? activeRange[1];
@@ -816,6 +1134,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
       following={following}
       rightPinned={edgePinned.right}
       onJumpToNow={jumpToNow}
+      onGoLive={resumeLive}
       showFf={showFf}
       isManualPause={isManualPause}
       compact
@@ -860,18 +1179,6 @@ export const Visualizer: React.FC<VisualizerProps> = ({
         console.error('Visualization PDF export failed', err);
       })
       .finally(() => setExporting(false));
-  };
-
-  const copyShareLink = async () => {
-    if (!getShareLink) return;
-    const absolute = new URL(getShareLink(), window.location.href).toString();
-    try {
-      await navigator.clipboard.writeText(absolute);
-      setLinkCopied(true);
-      setTimeout(() => setLinkCopied(false), 2000);
-    } catch {
-      window.prompt('Copy this link:', absolute);
-    }
   };
 
   // With no active zoom the charts should track the data as the buffer grows, so
@@ -955,63 +1262,138 @@ export const Visualizer: React.FC<VisualizerProps> = ({
       foldSync,
       groupIndex,
     };
+    const steppedOn = bare && frame ? frame.stepped : stepped;
+    const seriesDots = bare && frame ? frame.dots : showDots;
+    const vlinesOn = bare && frame ? frame.vlines : showVlines;
+    const region = bare ? {
+      embedded: true as const,
+      showLegend: frame?.legend !== false,
+      showTimeAxis: frame?.timeAxis !== false,
+      bandMode: frame?.band ?? 'both' as const,
+      legendPlace: frame?.legendPlace ?? 'left' as const,
+      bandMin: frame?.bandMin,
+      hGrid: frame?.hGrid !== false,
+      vGrid: frame?.vGrid !== false,
+      legendBg: frame?.legendBg !== false,
+      legendValue: frame?.legendValue !== false,
+      legendAlign: frame?.legendAlign,
+      textTone,
+    } : {};
+    // A live share keeps the scale owned here, so a drag cannot leave the live edge.
+    const onZoom = bare && following ? undefined : setZoomRange;
+    const marks = bare ? NO_MARKED_DOTS : visibleMarkedDots;
+    const addresses = g.bucket.series.map(s => s.address);
+    const bareStrokes = bare ? shareStrokeColors(addresses, frame) : undefined;
+    const paint = bare
+      ? { ...(bareStrokes ? { strokeColors: bareStrokes } : {}), plainLegendDots: true as const }
+      : {};
     const chart = g.bucket.isBinary ? (
       <TimelineChart
         bucket={g.bucket} minTime={chartMinTime} maxTime={chartMaxTime}
-        showDots={showDots} showVlines={showVlines} autoFollow={autoFollow}
-        onZoomRangeChange={setZoomRange} onTimeClick={handleTimeClick}
-        onMarkedDotClick={handleMarkedDotClick} leftGutter={leftGutter}
-        onGaClick={onShowGaTelegrams} showCurrentValueBand
-        markedKeys={markedKeys} markedDots={visibleMarkedDots}
-        markColorIndices={markColorIndices} collapseKey={g.key}
-        {...lockProps}
-        {...groupProps}
+        showDots={seriesDots} showVlines={vlinesOn} autoFollow={autoFollow}
+        onZoomRangeChange={onZoom} onResumeLive={resumeLive} onTimeClick={handleTimeClick}
+        onMarkedDotClick={bare ? undefined : handleMarkedDotClick}
+        leftGutter={bare ? undefined : leftGutter}
+        legendActions={bare ? undefined : legendActions}
+        showCurrentValueBand={bare ? frame?.band !== 'chart' : true}
+        markedKeys={bare ? undefined : markedKeys}
+        markedDots={marks}
+        markColorIndices={bare ? undefined : markColorIndices}
+        collapseKey={g.key}
+        {...(bare ? {} : lockProps)}
+        {...(bare ? {} : groupProps)}
+        {...region}
+        {...paint}
       />
     ) : g.bucket.isScenes || g.bucket.isEvents ? (
       <EventDotsChart
         bucket={g.bucket}
         minTime={chartMinTime}
         maxTime={chartMaxTime}
-        showVlines={showVlines}
+        showVlines={vlinesOn}
         autoFollow={autoFollow}
-        onZoomRangeChange={setZoomRange}
+        onZoomRangeChange={onZoom}
+        onResumeLive={resumeLive}
         onTimeClick={handleTimeClick}
-        onMarkedDotClick={handleMarkedDotClick}
-        leftGutter={leftGutter}
-        onGaClick={onShowGaTelegrams}
-        showCurrentValueBand
-        markedKeys={markedKeys}
-        // Event/scene markers always on; marked receipts stay large even when
-        // the global dots toggle is "none".
-        markedDots={markedDots}
-        markColorIndices={markColorIndices}
+        onMarkedDotClick={bare ? undefined : handleMarkedDotClick}
+        leftGutter={bare ? undefined : leftGutter}
+        legendActions={bare ? undefined : legendActions}
+        showCurrentValueBand={bare ? frame?.band !== 'chart' : true}
+        markedKeys={bare ? undefined : markedKeys}
+        markedDots={bare ? NO_MARKED_DOTS : markedDots}
+        markColorIndices={bare ? undefined : markColorIndices}
         collapseKey={g.key}
         mode={g.bucket.isScenes ? 'scenes' : 'events'}
-        {...lockProps}
-        {...groupProps}
+        {...(bare ? {} : lockProps)}
+        {...(bare ? {} : groupProps)}
+        {...region}
+        {...paint}
       />
     ) : (
       <MixedChart
         bucket={g.bucket} minTime={chartMinTime} maxTime={chartMaxTime}
-        leftGutter={leftGutter} heightKey={g.key} collapseKey={g.key}
-        stepped={stepped} showDots={showDots} showVlines={showVlines} autoFollow={autoFollow} onZoomRangeChange={setZoomRange}
+        leftGutter={bare ? undefined : leftGutter} heightKey={g.key} collapseKey={g.key}
+        stepped={steppedOn} showDots={seriesDots} showVlines={vlinesOn} autoFollow={autoFollow}
+        onZoomRangeChange={onZoom}
+        onResumeLive={resumeLive}
         groupLabel={g.groupCount > 1 ? `${g.groupIndex}/${g.groupCount}` : undefined}
-        {...lockProps}
-        {...groupProps}
+        {...(bare ? {} : lockProps)}
+        {...(bare ? {} : groupProps)}
         onTimeClick={handleTimeClick}
-        onMarkedDotClick={handleMarkedDotClick}
-        showCurrentValueBand
-        markedKeys={markedKeys}
-        markedDots={visibleMarkedDots}
-        markColorIndices={markColorIndices}
+        onMarkedDotClick={bare ? undefined : handleMarkedDotClick}
+        legendActions={bare ? undefined : legendActions}
+        showCurrentValueBand={bare ? frame?.band !== 'chart' : true}
+        markedKeys={bare ? undefined : markedKeys}
+        markedDots={marks}
+        markColorIndices={bare ? undefined : markColorIndices}
+        showYScale={bare ? frame?.yScale !== false : true}
+        pinnedHidden={bare ? pinnedHidden : undefined}
+        {...region}
+        {...paint}
       />
     );
+    const followLive = holdNowEdge || atLiveEdge;
+    const windowMs = leftWindowMs > 0
+      ? leftWindowMs
+      : chartMaxTime != null && chartMinTime != null
+        ? chartMaxTime - chartMinTime
+        : 0;
+    const followLeft = leftFollow && windowMs >= 1000;
+    const spanSeconds = followLeft ? Math.max(1, Math.round(windowMs / 1000)) : undefined;
+    const fromOldest = !followLeft && (currentZoomRange == null || edgePinned.left);
+    const ownColors = allocateChartSeriesColors(addresses, targetColors, g.key);
+    const ownColorIdx = addresses.map(address => paletteIndex(ownColors[address]));
+    const shareFor = embed ? null : (legendPlace: LegendPlace, tint: number | null) => new URL(buildChartShareUrl({
+      plot: addresses,
+      hide: hiddenAddressesInChart(addresses, g.key),
+      fromOldest,
+      follow: followLive,
+      followLeft,
+      spanSeconds,
+      startIso: !fromOldest && !followLeft && chartMinTime != null ? new Date(chartMinTime).toISOString() : undefined,
+      endIso: !followLive && chartMaxTime != null ? new Date(chartMaxTime).toISOString() : undefined,
+      frame: {
+        legend: true,
+        legendPlace,
+        stepped,
+        dots: dotMode === 'all',
+        vlines: showVlines,
+        yScale: true,
+        timeAxis: true,
+        band: 'both',
+        ...(tint != null ? { tint } : { colors: ownColorIdx }),
+      },
+    }), window.location.href).toString();
     // Remount when series-grouping changes so the shell matches the new mode.
     // Fold state is not touched: a grouping choice must not open or close charts.
     const seriesGroup = groupByOf(g.key);
     return (
-      <div key={`${g.key}:${seriesGroup}`} data-viz-chart="">
+      <div key={`${g.key}:${seriesGroup}`} data-viz-chart="" style={{
+        position: 'relative',
+        ...(bare ? { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' as const } : null),
+      }}>
         {chart}
+        {shareFor && <ChartShareButton hrefFor={shareFor} watchKey={addresses.join('|')} />}
       </div>
     );
   };
@@ -1022,7 +1404,14 @@ export const Visualizer: React.FC<VisualizerProps> = ({
       data-testid="visualization-chart-area"
       onMouseDown={handleChartAreaMouseDown}
       onClick={handleChartAreaClick}
-      style={{ flex: 1, overflowY: 'auto', padding: chartsPad }}
+      style={{
+        flex: 1,
+        minHeight: 0,
+        overflowY: bare ? 'hidden' : 'auto',
+        display: bare ? 'flex' : undefined,
+        flexDirection: bare ? 'column' : undefined,
+        padding: chartsPad,
+      }}
     >
       {headerGroupBy === 'none'
         ? (outerSections[0]?.items ?? []).map(g => renderDisplayChart(g))
@@ -1038,7 +1427,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
             </ChartOuterGroup>
           ))}
 
-      {buckets.length === 0 && selectedTargets.length > 0 && (
+      {buckets.length === 0 && plotTargets.length > 0 && (
         <div style={{ color: 'var(--text-dim)', textAlign: 'center', marginTop: '3rem' }}>
           No plottable values (numeric or continuous) found for the selected targets.
         </div>
@@ -1048,19 +1437,25 @@ export const Visualizer: React.FC<VisualizerProps> = ({
 
   if (embed) {
     return (
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', background: 'var(--bg-subtle)' }}>
-        {/* Pan & zoom timeline sits above the charts it controls (#308). */}
-        <div style={{ padding: `${chartsPad}px ${rulerRightInset}px 0 ${rulerLeftInset}px`, flexShrink: 0 }}>
-          {ruler}
-        </div>
+      <div style={{
+        flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden',
+        background: frame?.clearBg ? 'transparent' : 'var(--bg-subtle)',
+        ...(textTone ? textToneVars(textTone) : null),
+      }}>
+        {/* Pan & zoom timeline sits above the charts it controls (#308).
+            A single shared chart has no ruler; its right edge stays live in the plot. */}
+        {!bare && (
+          <div style={{ marginLeft: rulerLeftInset, marginRight: rulerRightInset, flexShrink: 1, minWidth: 0 }}>
+            {ruler}
+          </div>
+        )}
         {charts}
       </div>
     );
   }
 
   return (
-    // Scrollport: when SP/Focus narrow the mid column below sheetMinWidth,
-    // scroll horizontally instead of crushing the charts (same idea as TT).
+    // The sheet follows the window. Side panes may narrow the charts.
     <div
       data-viz-h-scroll=""
       style={{
@@ -1076,7 +1471,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
       <div
         style={{
           flex: 1,
-          minWidth: sheetMinWidth,
+          minWidth: 0,
           minHeight: 0,
           display: 'flex',
           flexDirection: 'column',
@@ -1118,8 +1513,8 @@ export const Visualizer: React.FC<VisualizerProps> = ({
               aria-label="Event lines"
               onClick={toggleVlines}
               title={showVlines
-                ? 'Event lines span the whole chart — click for bar-local only'
-                : 'Event lines stay on the bar that changed — click for full-height guides'}
+                ? 'Event lines span the whole chart, as well as the bar — click for bar-local only'
+                : 'Event lines stay on the bar that changed — click to also span the chart'}
             >
               <VlineIcon />
             </button>
@@ -1143,12 +1538,11 @@ export const Visualizer: React.FC<VisualizerProps> = ({
               on the glass panel, so the tab opens into a continuous sheet. */}
           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', background: 'var(--bg-tag)', minWidth: 0, minHeight: 0 }}>
             {/* One row: left gutter spacer, pan & zoom timeline over the plot
-                area (#308), clock and share link over the current-value band.
+                area (#308), clocks over the gutter and the current-value band.
                 Same height as the telegram-list column header. */}
             <div style={{
               height: TABLE_BAR_H,
               boxSizing: 'border-box',
-              padding: `0 ${chartsPad}px`,
               display: 'flex',
               alignItems: 'center',
               borderBottom: '1px solid var(--border-color)',
@@ -1159,11 +1553,11 @@ export const Visualizer: React.FC<VisualizerProps> = ({
                   // Date/time hugs the TimeBrush left edge (flex-end). Trailing
                   // LEFT_EDGE_ICON_SLOT clears Rewind and Pause, both glued to
                   // the left of the handle.
-                  width: rulerLeftInset - chartsPad, flexShrink: 0, boxSizing: 'border-box',
-                  paddingLeft: '0.75rem', paddingRight: LEFT_EDGE_ICON_SLOT,
+                  flex: `0 1 ${rulerLeftInset - chartsPad}px`,
+                  minWidth: 0,
+                  overflow: 'hidden',
                   display: 'flex', alignItems: 'center', justifyContent: 'flex-end',
                   gap: '0.35rem',
-                  minWidth: 0,
                 }}
               >
                 <span
@@ -1177,6 +1571,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
                     style={{ fontSize: '0.72rem' }}
                   />
                 </span>
+                <div aria-hidden style={{ width: LEFT_EDGE_ICON_SLOT, flex: '0 1 auto', minWidth: 0 }} />
               </div>
 
               <div style={{ flex: 1, minWidth: 0, position: 'relative' }}>
@@ -1184,27 +1579,11 @@ export const Visualizer: React.FC<VisualizerProps> = ({
               </div>
 
               <div style={{
-                width: rulerRightInset - chartsPad, flexShrink: 0, boxSizing: 'border-box',
-                paddingLeft: '0.75rem',
-                paddingRight: '0.75rem',
-                display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '0.35rem',
+                flex: `0 1 ${rulerRightInset - chartsPad}px`,
                 minWidth: 0,
+                overflow: 'hidden',
+                display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '0.35rem',
               }}>
-                {getShareLink && buckets.length > 0 && (
-                  <button
-                    className="icon-button"
-                    onClick={() => void copyShareLink()}
-                    aria-label={linkCopied ? 'Link copied' : 'Copy link'}
-                    title={linkCopied ? 'Link copied' : 'Copy a shareable link to this visualization (filters, targets and time range)'}
-                    style={{
-                      display: 'flex', padding: '0.4rem',
-                      border: '1px solid var(--border-color)', borderRadius: '7px',
-                      color: linkCopied ? 'var(--success)' : undefined,
-                    }}
-                  >
-                    {linkCopied ? <Check size={16} /> : <Link2 size={16} />}
-                  </button>
-                )}
                 <span
                   title={clearAnchorMs != null
                     ? 'Buffer cleared — last newest telegram'

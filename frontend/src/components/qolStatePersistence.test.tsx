@@ -336,14 +336,12 @@ test('Statistics and Building search queries survive remount', () => {
         {showStats && (
           <StatisticsOverlay
             filterOptions={filterOptions}
-            onClose={vi.fn()}
             searchQuery={statsQuery}
             onSearchQueryChange={setStatsQuery}
           />
         )}
         {showBuilding && (
           <BuildingOverlay
-            onClose={vi.fn()}
             onFilterDevice={vi.fn()}
             onFilterGAs={vi.fn()}
             onLastSeen={vi.fn()}

@@ -1,3 +1,4 @@
+/* eslint-disable react-hooks/refs -- list selection keeps the latest order for key bindings */
 import React, { useState, useMemo, useEffect, useImperativeHandle, forwardRef, useCallback, memo, useRef } from 'react';
 import { Filter, ChevronDown, ChevronRight, SlidersHorizontal, X, Clock, FolderInput, AlertTriangle, Power, FoldVertical, ListChecks, Plus, Minus, RotateCcw } from 'lucide-react';
 import {
@@ -249,6 +250,10 @@ interface FilterPanelProps {
   focusGas?: readonly string[];
   focusDevices?: readonly string[];
   onFocusChange?: (addresses: string[], mode: 'ga' | 'pa') => void;
+  /** Focus-filter toggles. These addresses filter the telegram list. */
+  focusFilterGas?: readonly string[];
+  focusFilterDevices?: readonly string[];
+  onFocusFilterChange?: (addresses: string[], mode: 'ga' | 'pa') => void;
   /** Visualization membership. GA toggles plot those targets; device toggles plot their GAs. */
   visualizedGas?: readonly string[];
   visualizedDevices?: readonly string[];
@@ -259,6 +264,11 @@ interface FilterPanelProps {
   onLastSeenChange?: (addresses: string[], mode: 'ga' | 'pa') => void;
   /** Shift/Alt on a toggle opens the matching pane. Focus also names the tab. */
   onNavigateFocus?: (mode: 'ga' | 'pa') => void;
+  /**
+   * Alt on a focus-filter icon opens the telegram list. `armed` is true when
+   * that side still has a focus-filter toggle on after the click.
+   */
+  onFocusFilterNavigate?: (mode: 'ga' | 'pa', armed: boolean) => void;
   onNavigateVisualizer?: () => void;
   onNavigateLastSeen?: (mode: 'ga' | 'pa') => void;
   /**
@@ -1335,6 +1345,9 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
   focusGas,
   focusDevices,
   onFocusChange,
+  focusFilterGas,
+  focusFilterDevices,
+  onFocusFilterChange,
   visualizedGas,
   visualizedDevices,
   onVisualizedChange,
@@ -1342,6 +1355,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
   lastSeenDevices,
   onLastSeenChange,
   onNavigateFocus,
+  onFocusFilterNavigate,
   onNavigateVisualizer,
   onNavigateLastSeen,
   projectLoaded,
@@ -1922,6 +1936,13 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
   const sourceKept = useStickyChecked(sourceChrome.checkedOnly, editingFilters.sources, true, sourceCompactRefresh);
   const targetKept = useStickyChecked(targetChrome.checkedOnly, editingFilters.targets, true, targetCompactRefresh);
   const dptKept = useStickyChecked(dptChrome.checkedOnly, editingFilters.dpts, true);
+  // An empty compact set hides every leaf. Turn that category's Compact off.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- compact with nothing checked turns itself off
+    if (sourceChrome.checkedOnly && sourceKept.size === 0) patchCategory('source', { checkedOnly: false });
+    if (targetChrome.checkedOnly && targetKept.size === 0) patchCategory('target', { checkedOnly: false });
+    if (dptChrome.checkedOnly && dptKept.size === 0) patchCategory('dpt', { checkedOnly: false });
+  }, [sourceChrome.checkedOnly, sourceKept, targetChrome.checkedOnly, targetKept, dptChrome.checkedOnly, dptKept]);
   const filteredSources = useMemo(() => {
     const listed = sourceChrome.checkedOnly
       ? mergeFocusEntries(
@@ -2056,8 +2077,8 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
   const deltaPowerOn = activeFilters.deltaContextEnabled && deltaHas;
 
   /**
-   * Drop focus / visualize / last-seen / colour for these addresses. A filter
-   * reset that clears checkboxes also clears the leaf and branch buttons.
+   * Drop focus / focus-filter / visualize / last-seen / colour for these addresses.
+   * A filter reset that clears checkboxes also clears the leaf and branch buttons.
    */
   const clearLeafButtons = useCallback((addresses: readonly string[], mode: 'ga' | 'pa') => {
     if (addresses.length === 0) return;
@@ -2068,30 +2089,36 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
       return next.length === cur.length ? null : next;
     };
     const focusCur = mode === 'ga' ? focusGas : focusDevices;
+    const filterCur = mode === 'ga' ? focusFilterGas : focusFilterDevices;
     const vizCur = mode === 'ga' ? visualizedGas : visualizedDevices;
     const lastCur = mode === 'ga' ? lastSeenGas : lastSeenDevices;
     const focusNext = strip(focusCur);
     if (focusNext) onFocusChange?.(focusNext, mode);
+    const filterNext = strip(filterCur);
+    if (filterNext) onFocusFilterChange?.(filterNext, mode);
     const vizNext = strip(vizCur);
     if (vizNext) onVisualizedChange?.(vizNext, mode);
     const lastNext = strip(lastCur);
     if (lastNext) onLastSeenChange?.(lastNext, mode);
     clearTargetColors(addresses);
   }, [
-    focusGas, focusDevices, visualizedGas, visualizedDevices, lastSeenGas, lastSeenDevices,
-    onFocusChange, onVisualizedChange, onLastSeenChange,
+    focusGas, focusDevices, focusFilterGas, focusFilterDevices,
+    visualizedGas, visualizedDevices, lastSeenGas, lastSeenDevices,
+    onFocusChange, onFocusFilterChange, onVisualizedChange, onLastSeenChange,
   ]);
 
   /** Wipe every quick-action button (both modes) and every address colour. */
   const clearAllLeafButtons = useCallback(() => {
     onFocusChange?.([], 'ga');
     onFocusChange?.([], 'pa');
+    onFocusFilterChange?.([], 'ga');
+    onFocusFilterChange?.([], 'pa');
     onVisualizedChange?.([], 'ga');
     onVisualizedChange?.([], 'pa');
     onLastSeenChange?.([], 'ga');
     onLastSeenChange?.([], 'pa');
     clearTargetColors(Object.keys(targetColors));
-  }, [onFocusChange, onVisualizedChange, onLastSeenChange, targetColors]);
+  }, [onFocusChange, onFocusFilterChange, onVisualizedChange, onLastSeenChange, targetColors]);
 
   /**
    * Wipe every filter set, recreate the initial sole set, collapse chrome, master off.
@@ -2231,42 +2258,50 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
   const listed = (mode: 'ga' | 'pa', gas: readonly string[] | undefined, devices: readonly string[] | undefined) =>
     (mode === 'ga' ? gas : devices) ?? [];
 
+  type QuickKind = 'focus' | 'focusFilter' | 'visualize' | 'lastSeen';
+  const currentFor = (kind: QuickKind, mode: 'ga' | 'pa') => (
+    kind === 'focus' ? listed(mode, focusGas, focusDevices)
+      : kind === 'focusFilter' ? listed(mode, focusFilterGas, focusFilterDevices)
+        : kind === 'visualize' ? listed(mode, visualizedGas, visualizedDevices)
+          : listed(mode, lastSeenGas, lastSeenDevices)
+  );
+  const applyFor = (kind: QuickKind) => (
+    kind === 'focus' ? onFocusChange
+      : kind === 'focusFilter' ? onFocusFilterChange
+        : kind === 'visualize' ? onVisualizedChange
+          : onLastSeenChange
+  );
+  const openFor = (kind: QuickKind, mode: 'ga' | 'pa', armed: boolean) => {
+    if (kind === 'focus') onNavigateFocus?.(mode);
+    else if (kind === 'focusFilter') onFocusFilterNavigate?.(mode, armed);
+    else if (kind === 'visualize') onNavigateVisualizer?.();
+    else onNavigateLastSeen?.(mode);
+  };
+
   const runLeafToggle = (
-    kind: 'focus' | 'visualize' | 'lastSeen',
+    kind: QuickKind,
     addresses: readonly string[],
     mode: 'ga' | 'pa',
     gesture: ToggleGesture,
   ) => {
     if (gesture.kind === 'none' || gesture.kind === 'invert' || addresses.length === 0) return;
-    const navigate = kind === 'focus'
-      ? () => onNavigateFocus?.(mode)
-      : kind === 'visualize'
-        ? () => onNavigateVisualizer?.()
-        : () => onNavigateLastSeen?.(mode);
+    const current = currentFor(kind, mode);
     if (gesture.kind === 'navigate') {
-      navigate();
+      openFor(kind, mode, current.length > 0);
       return;
     }
-    const current = kind === 'focus'
-      ? listed(mode, focusGas, focusDevices)
-      : kind === 'visualize'
-        ? listed(mode, visualizedGas, visualizedDevices)
-        : listed(mode, lastSeenGas, lastSeenDevices);
-    const apply = kind === 'focus'
-      ? onFocusChange
-      : kind === 'visualize'
-        ? onVisualizedChange
-        : onLastSeenChange;
     const turnOn = gesture.exclusive
       ? soloExclusiveTurnOn(current, addresses)
       : !current.includes(addresses[0]!);
-    apply?.(applyToggleMany(current, addresses, turnOn, gesture.exclusive), mode);
-    if (gesture.navigate) navigate();
+    const next = applyToggleMany(current, addresses, turnOn, gesture.exclusive);
+    applyFor(kind)?.(next, mode);
+    if (gesture.navigate) openFor(kind, mode, next.length > 0);
   };
 
-  /** Colour plus the focus / visualize / last-seen toggles for one device or GA leaf. */
+  /** Colour plus the focus / focus-filter / visualize / last-seen toggles for one leaf. */
   const leafQuick = (address: string, mode: 'ga' | 'pa') => {
     const focused = listed(mode, focusGas, focusDevices).includes(address);
+    const focusFiltered = listed(mode, focusFilterGas, focusFilterDevices).includes(address);
     const visualized = listed(mode, visualizedGas, visualizedDevices).includes(address);
     const lastSeenOn = listed(mode, lastSeenGas, lastSeenDevices).includes(address);
     const color = targetColors[address];
@@ -2275,16 +2310,18 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
     const selRef = mode === 'pa' ? sourceSelRef : targetSelRef;
     const targets = () => selRef.current?.targetsFor(address) ?? [address];
     return {
-      pin: focused || visualized || lastSeenOn || !!color,
+      pin: focused || focusFiltered || visualized || lastSeenOn || !!color,
       actions: (
         <LeafQuickActions
           mode={mode}
           address={address}
           focusOn={focused}
+          focusFilterOn={focusFiltered}
           visualizeOn={visualized}
           lastSeenOn={lastSeenOn}
           color={color}
           onFocus={onFocusChange ? (_a, m, g) => runLeafToggle('focus', targets(), m, g) : undefined}
+          onFocusFilter={onFocusFilterChange ? (_a, m, g) => runLeafToggle('focusFilter', targets(), m, g) : undefined}
           onVisualize={onVisualizedChange ? (_a, m, g) => runLeafToggle('visualize', targets(), m, g) : undefined}
           onLastSeen={onLastSeenChange ? (_a, m, g) => runLeafToggle('lastSeen', targets(), m, g) : undefined}
           onColor={() => {
@@ -2304,42 +2341,35 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
   const branchQuick = (addresses: string[], mode: 'ga' | 'pa') => {
     if (addresses.length === 0) return { pin: false, actions: null as React.ReactNode };
     const focusList = listed(mode, focusGas, focusDevices);
+    const filterList = listed(mode, focusFilterGas, focusFilterDevices);
     const vizList = listed(mode, visualizedGas, visualizedDevices);
     const lastList = listed(mode, lastSeenGas, lastSeenDevices);
     const allFocused = addresses.every(a => focusList.includes(a));
+    const allFiltered = addresses.every(a => filterList.includes(a));
     const allVisualized = addresses.every(a => vizList.includes(a));
     const allLastSeen = addresses.every(a => lastList.includes(a));
     const colors = addresses.map(a => targetColors[a] ?? null);
     const sameColor = colors.every(c => c === colors[0]) ? colors[0] : null;
-    const pin = allFocused || allVisualized || allLastSeen
-      || addresses.some(a => focusList.includes(a) || vizList.includes(a) || lastList.includes(a) || !!targetColors[a]);
+    const pin = allFocused || allFiltered || allVisualized || allLastSeen
+      || addresses.some(a => focusList.includes(a) || filterList.includes(a) || vizList.includes(a) || lastList.includes(a) || !!targetColors[a]);
     const domain = (mode === 'ga' ? options.targets : options.sources)
       .flatMap(entry => entry.address ? [entry.address] : []);
     const runBranchToggle = (
-      kind: 'focus' | 'visualize' | 'lastSeen',
+      kind: QuickKind,
       gesture: ToggleGesture,
     ) => {
       if (gesture.kind === 'none' || gesture.kind === 'invert') return;
-      const navigate = kind === 'focus'
-        ? () => onNavigateFocus?.(mode)
-        : kind === 'visualize'
-          ? () => onNavigateVisualizer?.()
-          : () => onNavigateLastSeen?.(mode);
+      const current = currentFor(kind, mode);
       if (gesture.kind === 'navigate') {
-        navigate();
+        openFor(kind, mode, current.length > 0);
         return;
       }
-      const current = kind === 'focus' ? focusList : kind === 'visualize' ? vizList : lastList;
-      const apply = kind === 'focus'
-        ? onFocusChange
-        : kind === 'visualize'
-          ? onVisualizedChange
-          : onLastSeenChange;
       const turnOn = gesture.exclusive
         ? soloExclusiveTurnOn(current, addresses)
         : !addresses.every(a => current.includes(a));
-      apply?.(applyToggleMany(current, addresses, turnOn, gesture.exclusive), mode);
-      if (gesture.navigate) navigate();
+      const next = applyToggleMany(current, addresses, turnOn, gesture.exclusive);
+      applyFor(kind)?.(next, mode);
+      if (gesture.navigate) openFor(kind, mode, next.length > 0);
     };
     return {
       pin,
@@ -2349,10 +2379,12 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
           address={addresses[0]!}
           group
           focusOn={allFocused}
+          focusFilterOn={allFiltered}
           visualizeOn={allVisualized}
           lastSeenOn={allLastSeen}
           color={sameColor}
           onFocus={onFocusChange ? (_a, _m, g) => runBranchToggle('focus', g) : undefined}
+          onFocusFilter={onFocusFilterChange ? (_a, _m, g) => runBranchToggle('focusFilter', g) : undefined}
           onVisualize={onVisualizedChange ? (_a, _m, g) => runBranchToggle('visualize', g) : undefined}
           onLastSeen={onLastSeenChange ? (_a, _m, g) => runBranchToggle('lastSeen', g) : undefined}
           onColor={() => assignTargetColors(

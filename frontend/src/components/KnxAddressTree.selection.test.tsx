@@ -113,9 +113,14 @@ describe('address tree chevrons', () => {
 
     fireEvent.click(groupLabel('1'), { altKey: true, ctrlKey: true });
     expect(screen.queryByText('1.1')).not.toBeInTheDocument();
-    expect(screen.queryByText('2.1')).not.toBeInTheDocument();
+    expect(screen.getByText('2.1')).toBeInTheDocument();
+
+    fireEvent.click(groupLabel('1'), { shiftKey: true });
+    expect(screen.getByText('1.1')).toBeInTheDocument();
+    expect(screen.getByText('2.1')).toBeInTheDocument();
 
     fireEvent.click(groupLabel('1'), { shiftKey: true });
     expect(screen.queryByText('1.1')).not.toBeInTheDocument();
+    expect(screen.queryByText('2.1')).not.toBeInTheDocument();
   });
 });

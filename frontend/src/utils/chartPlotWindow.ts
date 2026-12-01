@@ -13,23 +13,105 @@ export const MAX_CHART_COLUMNS = 2500;
  * Telegrams on plotted GAs inside `[startMs, endMs]` (inclusive).
  * Order preserved (typically newest-first from the live buffer).
  */
+const EMPTY_MATRIX: Telegram[] = [];
+
+function inChartMatrix(
+  t: Telegram,
+  selected: ReadonlySet<string>,
+  start: number,
+  end: number,
+): boolean {
+  if (!t.target_address || !selected.has(t.target_address)) return false;
+  const ts = telegramTimeMs(t);
+  return !Number.isNaN(ts) && ts >= start && ts <= end;
+}
+
 export function telegramsForChartMatrix(
   telegrams: readonly Telegram[],
   selectedTargets: readonly string[],
   window: [number, number] | null,
 ): Telegram[] {
-  if (selectedTargets.length === 0 || telegrams.length === 0) return [];
+  if (selectedTargets.length === 0 || telegrams.length === 0) return EMPTY_MATRIX;
   const sel = new Set(selectedTargets);
   const start = window?.[0] ?? -Infinity;
   const end = window?.[1] ?? Infinity;
   const out: Telegram[] = [];
   for (const t of telegrams) {
-    if (!t.target_address || !sel.has(t.target_address)) continue;
-    const ts = telegramTimeMs(t);
-    if (Number.isNaN(ts) || ts < start || ts > end) continue;
-    out.push(t);
+    if (inChartMatrix(t, sel, start, end)) out.push(t);
   }
-  return out;
+  return out.length === 0 ? EMPTY_MATRIX : out;
+}
+
+export interface ChartMatrixHold {
+  source: readonly Telegram[];
+  targets: readonly string[];
+  window: [number, number] | null;
+  rows: Telegram[];
+}
+
+function sameTargets(a: readonly string[], b: readonly string[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function sameWindow(a: [number, number] | null, b: [number, number] | null): boolean {
+  if (a === b) return true;
+  if (a == null || b == null) return false;
+  return a[0] === b[0] && a[1] === b[1];
+}
+
+/**
+ * {@link telegramsForChartMatrix}, but the previous rows stay the same array
+ * when the plotted telegrams are still the same objects. A busy bus that only
+ * adds other group addresses then does not rebuild the series.
+ */
+export function stableChartMatrix(
+  telegrams: readonly Telegram[],
+  selectedTargets: readonly string[],
+  window: [number, number] | null,
+  previous: ChartMatrixHold | null,
+): Telegram[] {
+  if (selectedTargets.length === 0 || telegrams.length === 0) return EMPTY_MATRIX;
+  const start = window?.[0] ?? -Infinity;
+  const end = window?.[1] ?? Infinity;
+  if (
+    previous
+    && sameTargets(previous.targets, selectedTargets)
+    && sameWindow(previous.window, window)
+    && samePlotted(previous.source, telegrams, selectedTargets, start, end)
+  ) {
+    return previous.rows;
+  }
+  return telegramsForChartMatrix(telegrams, selectedTargets, window);
+}
+
+function samePlotted(
+  prev: readonly Telegram[],
+  next: readonly Telegram[],
+  selectedTargets: readonly string[],
+  start: number,
+  end: number,
+): boolean {
+  const sel = new Set(selectedTargets);
+  const step = (list: readonly Telegram[], from: number) => {
+    let k = from;
+    while (k < list.length && !inChartMatrix(list[k]!, sel, start, end)) k++;
+    return k;
+  };
+  let i = 0;
+  let j = 0;
+  while (true) {
+    i = step(prev, i);
+    j = step(next, j);
+    const iDone = i >= prev.length;
+    const jDone = j >= next.length;
+    if (iDone && jDone) return true;
+    if (iDone || jDone || prev[i] !== next[j]) return false;
+    i += 1;
+    j += 1;
+  }
 }
 
 /**

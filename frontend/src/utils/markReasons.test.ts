@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'vitest';
 import {
-  actionableMarkedKeysFrom,
   addMarkReason,
   clearAllMarks,
   clearHiddenReasons,
@@ -97,7 +96,6 @@ describe('markReasons', () => {
       e: ['manual', 'hidden'],
     };
     expect(visibleMarkedKeysFrom(map).sort()).toEqual(['a', 'b', 'c']);
-    expect(actionableMarkedKeysFrom(map).sort()).toEqual(['a', 'b', 'c']);
     expect(hiddenKeysFrom(map).sort()).toEqual(['d', 'e']);
     expect(isOnlyContextMark(map, 'a')).toBe(true);
     expect(isOnlyContextMark(map, 'c')).toBe(false);

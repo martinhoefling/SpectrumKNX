@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { useWebSocket, type Telegram, type ConnectionStateEvent } from './hooks/useWebSocket';
 import { parseViewUrl } from './utils/viewUrl';
 import {
@@ -26,12 +27,13 @@ import { findPreviousVisibleVisualizationTelegrams } from './utils/visualization
 import { resolvePlottedTargets } from './utils/plottedTargets';
 import { applyGotoMark, type MarkColorIndexMap } from './utils/markColors';
 import { readSortConfigPref, writeSortConfigPref, toggleSortLevel } from './utils/sortConfig';
-import { deriveLiveTelegramView, type LiveTelegramView } from './utils/liveTelegramView';
+import { createEdgeFilterCache, deriveLiveTelegramView, filterWithEdgeCache, type LiveTelegramView } from './utils/liveTelegramView';
+import { countArrivalsSince, createArrivalWindow, lastArrival, pushArrival } from './utils/arrivalWindow';
 import { filtersVisibleRows } from './utils/selectVisibleTelegrams';
 import { markReasonsForList } from './utils/markReasons';
 import { focusPowerAfterCount } from './utils/focusPower';
 import { applyToggleMany, flashLoss, lossGesture, soloExclusiveTurnOn, type ToggleGesture } from './utils/toggleClick';
-import { Play, Pause, Download, Trash2, LineChart, ChevronLeft, ChevronRight, AlertTriangle, Sun, Moon, Monitor, Sparkles, Clock, List, Search } from 'lucide-react';
+import { Play, Pause, Download, Trash2, LineChart, ChevronLeft, ChevronRight, AlertTriangle, Sun, Moon, Monitor, Sparkles, Clock, List, Search, Send } from 'lucide-react';
 import { getPref, setPref } from './utils/prefs';
 import { getLabel, getFileName } from './utils/labels';
 import { useTheme } from './hooks/useTheme';
@@ -103,6 +105,7 @@ import {
   addressesFromSpMatchingTelegrams,
   buildTelegramMatchContext,
   matchesAnyFilterSet,
+  needsReadOutcomeContext,
   filterSetsFromFilters,
   addFilterSet,
   emptyActiveFilters,
@@ -131,6 +134,7 @@ declare const __APP_VERSION__: string;
 // Remembers the latest version the user already dismissed, so the popup shows
 // once per new release rather than on every load.
 const DISMISSED_UPDATE_PREF = 'dismissed_update_version';
+const NO_FILTER_TARGETS: readonly string[] = [];
 
 /** A list anchor report is taken over once no newer one followed for this long. */
 const LIST_ANCHOR_SETTLE_MS = 300;
@@ -162,6 +166,32 @@ const LIST_PANEL_TABS: { id: MainPanel; label: string; icon: typeof List }[] = [
   { id: 'visualizer', label: 'Visualization', icon: LineChart },
   { id: 'lastseen', label: 'Last Seen Values', icon: Clock },
 ];
+
+/** Send panel above the monitor header. The row collapses to nothing; the panel portals in. */
+const SendDock = ({
+  open,
+  setSlot,
+}: {
+  open: boolean;
+  setSlot: (el: HTMLDivElement | null) => void;
+}) => (
+  <div
+    data-send-dock=""
+    aria-hidden={!open}
+    style={{
+      display: 'grid',
+      gridTemplateRows: open ? '1fr' : '0fr',
+      transition: 'grid-template-rows 0.22s ease',
+      flexShrink: 0,
+      minWidth: 0,
+      width: '100%',
+    }}
+  >
+    <div style={{ minHeight: 0, overflow: 'hidden' }}>
+      <div ref={setSlot} />
+    </div>
+  </div>
+);
 
 const ListPanelTabs = ({ active, onChange }: { active: MainPanel; onChange: (p: MainPanel) => void }) => (
   <div role="tablist" aria-label="Telegram view" className="tt-panel-tabs" data-tt-panel-tabs="">
@@ -304,9 +334,9 @@ function App() {
     sourceFocusFilterCountRef.current = n;
     const power = focusPowerAfterCount(prev, n);
     if (power == null) return;
-    /* eslint-disable react-hooks/set-state-in-effect -- the list length crossing zero toggles the column */
+     
     setSourceFocusOn(power);
-    /* eslint-enable react-hooks/set-state-in-effect */
+     
   }, [focusFilterDevices.length]);
   useEffect(() => {
     const n = focusFilterGas.length;
@@ -314,9 +344,9 @@ function App() {
     targetFocusFilterCountRef.current = n;
     const power = focusPowerAfterCount(prev, n);
     if (power == null) return;
-    /* eslint-disable react-hooks/set-state-in-effect -- the list length crossing zero toggles the column */
+     
     setTargetFocusOn(power);
-    /* eslint-enable react-hooks/set-state-in-effect */
+     
   }, [focusFilterGas.length]);
   const [focusGaSearch, setFocusGaSearch] = useState(initialUiState.focusGaSearch);
   const [focusDeviceSearch, setFocusDeviceSearch] = useState(initialUiState.focusDeviceSearch);
@@ -395,6 +425,13 @@ function App() {
   const writeEnabled = !!serverConfig?.status?.write_enabled;
   const serverConfigLoaded = serverConfig != null;
   const isSendOpen = fixedTab === 'send' && writeEnabled;
+  const [sendDockOpen, setSendDockOpen] = useState(false);
+  const [workspaceSendEl, setWorkspaceSendEl] = useState<HTMLDivElement | null>(null);
+  const [monitorSendEl, setMonitorSendEl] = useState<HTMLDivElement | null>(null);
+  const [hiddenSendEl, setHiddenSendEl] = useState<HTMLDivElement | null>(null);
+  const sendPortalEl = isSendOpen
+    ? workspaceSendEl
+    : ((isMonitorOpen && monitorSendEl) || hiddenSendEl);
   useEffect(() => {
     // write_enabled is unknown until the config arrives. Leaving Send before
     // that would persist the tab as closed.
@@ -475,7 +512,9 @@ function App() {
 
   // ── Rate Estimation ─────────────────────────────────────────────────────────
   const [busRate, setBusRate] = useState(0);
-  const arrivalTimesRef = useRef<number[]>([]);
+  const arrivalWindowRef = useRef(createArrivalWindow());
+  const visuCacheRef = useRef(createEdgeFilterCache());
+  const visuMatchRef = useRef<{ sets: readonly ActiveFilters[]; fn: (t: Telegram) => boolean } | null>(null);
 
   // ── Filter State ────────────────────────────────────────────────────────────
   const [filterOptions, setFilterOptions] = useState<FilterOptions>(EMPTY_FILTER_OPTIONS);
@@ -532,7 +571,7 @@ function App() {
       });
       return ensureSoleFilterSetActive(next);
     });
-  }, [activeFilterSetId, timeDelta]);
+  }, [activeFilterSetId, timeDelta, setTimeDelta, setFilterSets]);
 
   const handleFilterSetsChange = useCallback((next: FilterSet[]) => {
     const base = next.length > 0 ? next : filterSetsFromFilters(DEFAULT_FILTERS);
@@ -542,7 +581,7 @@ function App() {
     if (!base.some(s => s.id === activeFilterSetId)) {
       setActiveFilterSetId(base[0]!.id);
     }
-  }, [timeDelta, activeFilterSetId]);
+  }, [timeDelta, activeFilterSetId, setFilterSets, setActiveFilterSetId]);
 
   const handleAddFilterSet = useCallback((opts?: AddFilterSetOpts) => {
     setFilterSets(prev => {
@@ -554,7 +593,7 @@ function App() {
         sets.map(s => ({ ...s, filters: withTimeDelta(s.filters, timeDelta) })),
       );
     });
-  }, [timeDelta]);
+  }, [timeDelta, setFilterSets]);
 
   const handleRemoveFilterSet = useCallback((id: string) => {
     setFilterSets(prev => {
@@ -562,7 +601,7 @@ function App() {
       pendingActiveFilterSetIdRef.current = activeId;
       return ensureSoleFilterSetActive(sets);
     });
-  }, [activeFilterSetId]);
+  }, [activeFilterSetId, setFilterSets]);
 
   // Apply pending selection after filterSets commit (pairs with add/remove/TT filter updaters).
   useEffect(() => {
@@ -587,17 +626,35 @@ function App() {
   const appliedSets = useMemo(() => appliedFilterSets(filterSets), [filterSets]);
   // Visualization / Last Seen follow the side-panel match set (not QF / Δt).
   const spFilterActive = filtersEnabled && appliedSets.length > 0;
+  // The list already steps its own match. These walks exist for the charts and
+  // Last Seen, so a live list with filters on does not scan the buffer too.
+  const sideConsumesSpMatch = isVisualizerOpen || isLastSeenOpen;
   const spMatchedAddresses = useMemo(
-    () => (spFilterActive
+    () => (sideConsumesSpMatch && spFilterActive
       ? addressesFromSpMatchingTelegrams(liveTelegrams, appliedSets)
       : null),
-    [spFilterActive, liveTelegrams, appliedSets],
+    [sideConsumesSpMatch, spFilterActive, liveTelegrams, appliedSets],
   );
+  // The cache is a ref so a new batch only tests the new rows. The compiler
+  // forbids touching it while rendering; this block is that cache and nothing else.
+  /* eslint-disable react-hooks/refs -- stepped visualization filter */
   const visuTelegrams = useMemo(() => {
-    if (!spFilterActive) return liveTelegrams;
-    const ctx = buildTelegramMatchContext(liveTelegrams, appliedSets);
-    return liveTelegrams.filter(t => matchesAnyFilterSet(t, appliedSets, ctx));
-  }, [spFilterActive, liveTelegrams, appliedSets]);
+    if (!isVisualizerOpen || !spFilterActive) {
+      visuCacheRef.current = createEdgeFilterCache();
+      visuMatchRef.current = null;
+      return liveTelegrams;
+    }
+    const readScoped = needsReadOutcomeContext(appliedSets);
+    let held = visuMatchRef.current;
+    if (readScoped || !held || held.sets !== appliedSets) {
+      const ctx = buildTelegramMatchContext(liveTelegrams, appliedSets);
+      const sets = appliedSets;
+      held = { sets, fn: (t: Telegram) => matchesAnyFilterSet(t, sets, ctx) };
+      visuMatchRef.current = readScoped ? null : held;
+    }
+    return filterWithEdgeCache(visuCacheRef.current, liveTelegrams, held.fn);
+  }, [isVisualizerOpen, spFilterActive, liveTelegrams, appliedSets]);
+  /* eslint-enable react-hooks/refs */
   // Explicit GA toggles + GAs of visualized sources; clipped to SP-matched GAs.
   const plottedTargets = useMemo(
     () => resolvePlottedTargets({
@@ -692,6 +749,7 @@ function App() {
   const [building, setBuilding] = useState<BuildingData | null>(null);
   useEffect(() => {
     if (!projectLoadedFlag) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- drop the building when the project is gone
       setBuilding(null);
       return;
     }
@@ -734,14 +792,8 @@ function App() {
     // the rest of the app render.
     telegramFeed.emit(t);
     const now = Date.now();
-    const arrivals = arrivalTimesRef.current;
-    const prev = arrivals.length > 0 ? arrivals[arrivals.length - 1] : undefined;
-    arrivals.push(now);
+    const prev = pushArrival(arrivalWindowRef.current, now);
     noteLastArrival(now, prev == null ? null : now - prev);
-    const oneHourAgo = now - 3_600_000;
-    while (arrivalTimesRef.current.length > 0 && arrivalTimesRef.current[0] < oneHourAgo) {
-      arrivalTimesRef.current.shift();
-    }
 
     // The cache keeps ingesting while paused; only the snapshot is frozen, so
     // nothing is lost and resume simply reveals what arrived in between.
@@ -879,7 +931,7 @@ function App() {
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [initialView]);
+  }, [initialView, goMonitor, openWorkspaceSettings]);
 
   // ── Persist UI Session State (#341) ──────────────────────────────────────────
   useEffect(() => {
@@ -956,16 +1008,15 @@ function App() {
     visualizedDevices,
     focusLastSeenGas,
     focusLastSeenDevices,
+    initialUiState.sendPanelOpen,
   ]);
 
   // ── Rate Calculation Loop ───────────────────────────────────────────────────
   // The Δt facet starts from the newest arrival already in the rate window.
   useEffect(() => {
-    const times = arrivalTimesRef.current;
-    if (times.length === 0) return;
-    const at = times[times.length - 1];
-    const gap = times.length > 1 ? at - times[times.length - 2] : null;
-    noteLastArrival(at, gap);
+    const last = lastArrival(arrivalWindowRef.current);
+    if (!last) return;
+    noteLastArrival(last.at, last.gap);
   }, []);
   useEffect(() => {
     if (rateMode === 'dt') return;
@@ -974,8 +1025,7 @@ function App() {
       let windowMs = 5000;
       if (rateMode === 'm') windowMs = 60_000;
       if (rateMode === 'h') windowMs = 3_600_000;
-      const cutoff = now - windowMs;
-      const count = arrivalTimesRef.current.filter(t => t > cutoff).length;
+      const count = countArrivalsSince(arrivalWindowRef.current, now - windowMs);
       if (rateMode === 's') setBusRate(count / (windowMs / 1000));
       else setBusRate(count);
     }, 1000);
@@ -1148,7 +1198,7 @@ function App() {
       );
     });
     setIsFilterOpen(true);
-  }, [timeDelta]);
+  }, [timeDelta, setFilterSets]);
 
   // Row filter icons toggle the named "Telegram List" set. Plain is exclusive
   // in that category, Ctrl adds or removes the given values.
@@ -1451,16 +1501,49 @@ function App() {
     });
   }, [goMonitor]);
 
-  // Click a GA name in a chart legend: add it to the Visualization set. Alt jumps.
-  // filtering is on and show the newest telegrams in the list (#521).
-  const handleShowGaTelegrams = useCallback((address: string, jump = false) => {
-    writeNamedFilter(VISUALIZATION_FILTER_SET_NAME, 'targets', [address], 'add');
-    if (!jump) return;
-    setFiltersEnabled(true);
-    handleListFollowChange(true);
-    goMonitor();
-    setActivePanel('list');
-  }, [writeNamedFilter, handleListFollowChange, goMonitor]);
+  // Legend filter icon: same gestures as the telegram-list filter, on the
+  // Visualization set's targets.
+  const handleLegendFilter = useCallback((
+    addresses: readonly string[],
+    gesture?: ToggleGesture,
+  ) => {
+    if (gesture?.kind === 'navigate') {
+      setIsFilterOpen(true);
+      return;
+    }
+    if (gesture != null && gesture.kind !== 'toggle') return;
+    const exclusive = !gesture || gesture.exclusive;
+    writeNamedFilter(VISUALIZATION_FILTER_SET_NAME, 'targets', addresses, exclusive ? 'exclusive' : 'collect');
+    if (gesture?.kind === 'toggle' && gesture.navigate) setIsFilterOpen(true);
+  }, [writeNamedFilter]);
+
+  const legendActions = useMemo(() => ({
+    canSend: !!serverConfig?.status?.write_enabled,
+    filterTargets: findFilterSetByName(filterSets, VISUALIZATION_FILTER_SET_NAME)?.filters.targets ?? NO_FILTER_TARGETS,
+    focusGas,
+    focusFilterGas,
+    visualizedGas: selectedVisualizationTargets,
+    lastSeenGas: lastSeenAddresses,
+    lastSeenGa: lastSeenMode === 'ga',
+    onFilter: handleLegendFilter,
+    onFocus: (addresses: readonly string[], gesture: ToggleGesture) => handleRowFocus(addresses, 'ga', gesture),
+    onFocusFilter: (addresses: readonly string[], gesture: ToggleGesture) => handleRowFocusFilter(addresses, 'ga', gesture),
+    onVisualize: (addresses: readonly string[], gesture: ToggleGesture) => handleQuickVisualize(addresses, 'ga', gesture),
+    onLastSeen: (addresses: readonly string[], gesture: ToggleGesture) => handleQuickLastSeen(addresses, 'ga', gesture),
+  }), [
+    serverConfig?.status?.write_enabled,
+    filterSets,
+    focusGas,
+    focusFilterGas,
+    selectedVisualizationTargets,
+    lastSeenAddresses,
+    lastSeenMode,
+    handleLegendFilter,
+    handleRowFocus,
+    handleRowFocusFilter,
+    handleQuickVisualize,
+    handleQuickLastSeen,
+  ]);
 
   // Time-Delta-Context window, now edited from the telegram list's DELTA TIME
   // quick-filter cell rather than the filter pane (#309, #371).
@@ -1588,9 +1671,23 @@ function App() {
           }} />
         </div>
       )}
+      {writeEnabled && (
+        <button
+          type="button"
+          className="tt-send-dock"
+          aria-expanded={sendDockOpen}
+          aria-label="Send / read telegrams"
+          title={sendDockOpen
+            ? 'Close the send panel'
+            : 'Open the send panel above'}
+          onClick={() => setSendDockOpen(open => !open)}
+        >
+          <Send size={16} strokeWidth={2.25} aria-hidden />
+        </button>
+      )}
       <ListPanelTabs active={activePanel} onChange={selectMainPanel} />
     </>
-  ), [isFilterOpen, hasFilterSelections, activePanel, selectMainPanel]);
+  ), [isFilterOpen, hasFilterSelections, activePanel, selectMainPanel, writeEnabled, sendDockOpen]);
 
   // Button slot for the active view's actions, then the Focus chrome.
   // Pane closed: the hidden search mark + chevron keeps the buttons to its left.
@@ -1636,6 +1733,10 @@ function App() {
     if (mode === 'ga') setFocusGas(addresses);
     else setFocusDevices(addresses);
   }, []);
+  const handleLeafFocusFilterChange = useCallback((addresses: string[], mode: 'ga' | 'pa') => {
+    if (mode === 'ga') setFocusFilterGas(addresses);
+    else setFocusFilterDevices(addresses);
+  }, []);
   const handleLeafVisualizedChange = useCallback((addresses: string[], mode: 'ga' | 'pa') => {
     if (mode === 'ga') setSelectedVisualizationTargets(addresses);
     else setVisualizedDevices(addresses);
@@ -1663,6 +1764,12 @@ function App() {
     goMonitor();
     setActivePanel('list');
   }, [goMonitor]);
+  const navigateFocusFilter = useCallback((mode: 'ga' | 'pa', armed: boolean) => {
+    navigateToList();
+    if (!armed) return;
+    if (mode === 'pa') setSourceFocusOn(true);
+    else setTargetFocusOn(true);
+  }, [navigateToList]);
   const navigateToVisualizer = useCallback(() => {
     goMonitor();
     setActivePanel('visualizer');
@@ -1816,7 +1923,7 @@ function App() {
     <TelegramFeedContext.Provider value={telegramFeed}>
     <DptCatalogProvider value={filterOptions.dpts}>
     <GaReadPhaseProvider index={gaReadResponseIndex}>
-    <div className="container dashboard-grid" style={{ padding: '1.5rem', gap: '1.5rem' }}>
+    <div className="container dashboard-grid" style={{ padding: 0, gap: '1.5rem', minWidth: 0 }}>
 
       {/* ── Main area (Full Width) ─── */}
       <main style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden', flex: 1, borderRadius: '12px' }} className="glass">
@@ -1840,6 +1947,7 @@ function App() {
         >
         {writeEnabled && (
           <div
+            ref={setWorkspaceSendEl}
             style={{
               display: isSendOpen ? 'flex' : 'none',
               flex: isSendOpen ? 1 : undefined,
@@ -1847,21 +1955,25 @@ function App() {
               flexDirection: 'column',
             }}
             aria-hidden={!isSendOpen}
-          >
-            <WriteToBusPanel
-              embedded
-              targets={filterOptions.targets}
-              dptCatalog={filterOptions.dpts}
-              onGotoTelegram={handleGotoTelegram}
-              onPanelAddressesChange={handlePanelAddressesChange}
-              ctrlSendRequest={ctrlSendRequest}
-              onCtrlSendHandled={handleCtrlSendHandled}
-              sendPanelCommand={sendPanelCommand}
-              onSendPanelCommandHandled={handleSendPanelCommandHandled}
-              onLinkedRowStatusesChange={handleLinkedRowStatusesChange}
-              onGaJobStatusesChange={handleGaJobStatusesChange}
-            />
-          </div>
+          />
+        )}
+        {writeEnabled && <div ref={setHiddenSendEl} hidden />}
+        {writeEnabled && sendPortalEl && createPortal(
+          <WriteToBusPanel
+            embedded={isSendOpen}
+            maxRows={isSendOpen ? undefined : 8}
+            targets={filterOptions.targets}
+            dptCatalog={filterOptions.dpts}
+            onGotoTelegram={handleGotoTelegram}
+            onPanelAddressesChange={handlePanelAddressesChange}
+            ctrlSendRequest={ctrlSendRequest}
+            onCtrlSendHandled={handleCtrlSendHandled}
+            sendPanelCommand={sendPanelCommand}
+            onSendPanelCommandHandled={handleSendPanelCommandHandled}
+            onLinkedRowStatusesChange={handleLinkedRowStatusesChange}
+            onGaJobStatusesChange={handleGaJobStatusesChange}
+          />,
+          sendPortalEl,
         )}
         {!isSendOpen && fixedTab === 'history' ? (
           <HistorySearch
@@ -1880,6 +1992,7 @@ function App() {
             onOpenSettings={openWorkspaceSettings}
             projectLoaded={projectStatus?.project_loaded}
             building={building}
+            legendActions={legendActions}
             selectedVisualizationTargets={selectedVisualizationTargets}
             onVisualizationTargetsChange={setSelectedVisualizationTargets}
             initialView={initialView}
@@ -2167,7 +2280,6 @@ function App() {
         ) : !isSendOpen && isBuildingOpen ? (
           <LatestTelegram>{latestTelegram => (
             <BuildingOverlay
-              onClose={() => goMonitor()}
               onFilterDevice={(pa, exclusive = true) => writeNamedFilter(
                 BUILDING_STRUCTURE_FILTER_SET_NAME, 'sources', [pa], exclusive ? 'exclusive' : 'collect',
               )}
@@ -2192,18 +2304,21 @@ function App() {
         ) : !isSendOpen && isStatisticsOpen ? (
           <StatisticsOverlay
             filterOptions={filterOptions}
-            onClose={() => goMonitor()}
             searchQuery={statsSearch}
             onSearchQueryChange={setStatsSearch}
           />
         ) : !isSendOpen ? (
           <SendGaCtrlProvider onCtrlSend={handleCtrlSend}>
           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-            {/* Content row: filter panel + table + focus — send-popover drag bound. */}
+            {/* Send dock, then filter + table + focus. Popover drag bound. */}
             <div
               data-tt-workspace=""
-              style={{ flex: 1, overflow: 'hidden', display: 'flex', position: 'relative' }}
+              data-send-dock-open={sendDockOpen && writeEnabled ? 'true' : 'false'}
+              style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}
             >
+              {/* Full width of the monitor header band (filter + list + focus). */}
+              <SendDock open={sendDockOpen && writeEnabled} setSlot={setMonitorSendEl} />
+              <div data-tt-monitor-row="" style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', position: 'relative' }}>
 
               {/* Chevron / master Power / "Filter": fixed metrics open and closed so
                   Power and title never shift. Matches FilterPanel header (0.75rem / 18px);
@@ -2368,6 +2483,10 @@ function App() {
                     focusGas={focusGas}
                     focusDevices={focusDevices}
                     onFocusChange={handleLeafFocusChange}
+                    focusFilterGas={focusFilterGas}
+                    focusFilterDevices={focusFilterDevices}
+                    onFocusFilterChange={handleLeafFocusFilterChange}
+                    onFocusFilterNavigate={navigateFocusFilter}
                     visualizedGas={selectedVisualizationTargets}
                     visualizedDevices={visualizedDevices}
                     onVisualizedChange={handleLeafVisualizedChange}
@@ -2400,8 +2519,11 @@ function App() {
                     paddingLeft: isFilterOpen ? 0 : '0.85rem',
                     paddingRight: isFocusOpen ? 0 : '0.85rem',
                     boxSizing: 'border-box',
-                    position: 'relative',
                   }}>
+                    <div style={{
+                      flex: 1, minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column',
+                      position: 'relative',
+                    }}>
                     {!isFilterOpen && (
                       <div
                         aria-hidden
@@ -2479,7 +2601,7 @@ function App() {
                     onGotoTelegram={handleGotoTelegram}
                     following={pauseMode === 'playing'}
                     onPauseFollow={pauseFollow}
-                    onShowGaTelegrams={handleShowGaTelegrams}
+                    legendActions={legendActions}
                     markedKeys={markedTelegramKeys}
                     markColorIndices={markColorIndices}
                     selectedKeys={mouseSelectedTelegramKeys}
@@ -2517,6 +2639,7 @@ function App() {
                   />
                   )}</LatestTelegram>
                 )}
+                    </div>
                     </div>
                   </div>
                 ) : (
@@ -2648,6 +2771,8 @@ function App() {
                     onFocusCategorySelect={handleFocusCategorySelect}
                     focusSourceAddresses={focusFilterDevices}
                     focusTargetAddresses={focusFilterGas}
+                    onFocusSourceAddressesChange={setFocusFilterDevices}
+                    onFocusTargetAddressesChange={setFocusFilterGas}
                     sourceFocusOn={sourceFocusOn}
                     onSourceFocusOnChange={setSourceFocusOn}
                     targetFocusOn={targetFocusOn}
@@ -2675,6 +2800,7 @@ function App() {
                   targets={filterOptions.targets}
                   sources={filterOptions.sources}
                   telegrams={focusTelegrams}
+                  projectLoaded={projectLoadedFlag}
                   focusGas={focusGas}
                   onFocusGasChange={setFocusGas}
                   focusDevices={focusDevices}
@@ -2721,6 +2847,7 @@ function App() {
                   onNavigateFocus={openFocusPane}
                 />
               </ResizablePane>
+              </div>
             </div>
           </div>
           </SendGaCtrlProvider>
@@ -2790,6 +2917,59 @@ function App() {
         .chip-spinner { width: 12px; height: 12px; border: 2px solid rgba(99,102,241,0.2); border-top-color: var(--accent-primary); border-radius: 50%; animation: chip-spin 0.8s linear infinite; display: inline-block; }
         @keyframes chip-spin { to { transform: rotate(360deg); } }
         .icon-button:hover { color: var(--text-main); transform: scale(1.1); }
+        /* Flipped ear, same size as the panel tabs. Hangs from the top of the
+           header, set apart from them, so the opening reads as upward. */
+        .tt-send-dock {
+          align-self: flex-start;
+          position: relative;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          box-sizing: border-box;
+          height: 28px;
+          margin: 0 0.35rem 0 0;
+          padding: 0 0.85rem;
+          border: 1px solid var(--border-color);
+          border-top: none;
+          border-radius: 0 0 7px 7px;
+          background:
+            linear-gradient(
+              color-mix(in srgb, var(--bg-dark) 88%, var(--text-main) 12%),
+              color-mix(in srgb, var(--bg-dark) 88%, var(--text-main) 12%)
+            ),
+            var(--bg-dark);
+          color: var(--text-dim);
+          cursor: pointer;
+          flex-shrink: 0;
+          z-index: 2;
+        }
+        .tt-send-dock:hover { color: var(--text-main); }
+        /* Closed ear: workspace tabs cover the first pixel. The next pixel
+           is the header surface, so the top edge matches the dark background. */
+        .tt-send-dock:not([aria-expanded="true"])::before {
+          content: '';
+          position: absolute;
+          left: -1px;
+          right: -1px;
+          top: 0;
+          height: 2px;
+          pointer-events: none;
+          background:
+            linear-gradient(var(--bg-panel), var(--bg-panel)),
+            var(--bg-dark);
+        }
+        .tt-send-dock[aria-expanded="true"] {
+          color: var(--accent-primary);
+          /* Same fill as .wtb-panel-host. The ear paints over the row's top
+             line, so that edge does not cut across the tab. */
+          background:
+            linear-gradient(var(--bg-panel), var(--bg-panel)),
+            var(--bg-dark);
+          border-top-color: transparent;
+        }
+        [data-tt-workspace][data-send-dock-open="true"] [data-tt-monitor-row] {
+          box-shadow: inset 0 1px 0 var(--border-color);
+        }
         .tt-panel-tabs {
           display: flex;
           align-items: flex-end;

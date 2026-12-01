@@ -18,20 +18,36 @@ describe('foldOptsFromEvent', () => {
     });
   });
 
-  test('Alt folds down to the leaves; Ctrl-Alt does that for the siblings', () => {
+  test('Alt opens exclusively down to the leaves; Alt-close and Ctrl-Alt stay on this branch', () => {
     expect(foldOptsFromEvent({ ...plain, altKey: true }, false)).toEqual({
-      open: true, siblings: 'none', deep: true,
+      open: true, siblings: 'close', deep: true,
     });
     expect(foldOptsFromEvent({ ...plain, altKey: true }, true)).toEqual({
       open: false, siblings: 'none', deep: true,
     });
+    expect(foldOptsFromEvent({ ...plain, altKey: true, ctrlKey: true }, false)).toEqual({
+      open: true, siblings: 'none', deep: true,
+    });
     expect(foldOptsFromEvent({ ...plain, altKey: true, ctrlKey: true }, true)).toEqual({
-      open: false, siblings: 'same', deep: true,
+      open: false, siblings: 'none', deep: true,
     });
   });
 
-  test('Shift does not fold', () => {
-    expect(foldOptsFromEvent({ ...plain, shiftKey: true }, false)).toBeUndefined();
-    expect(foldOptsFromEvent({ ...plain, altKey: true, shiftKey: true }, true)).toBeUndefined();
+  test('Shift folds this branch and its siblings, not the branches under them', () => {
+    expect(foldOptsFromEvent({ ...plain, shiftKey: true }, false)).toEqual({
+      open: true, siblings: 'same', deep: false,
+    });
+    expect(foldOptsFromEvent({ ...plain, shiftKey: true }, true)).toEqual({
+      open: false, siblings: 'same', deep: false,
+    });
+    expect(foldOptsFromEvent({ ...plain, ctrlKey: true, shiftKey: true }, false)).toEqual({
+      open: true, siblings: 'same', deep: false,
+    });
+    expect(foldOptsFromEvent({ ...plain, altKey: true, shiftKey: true }, true)).toEqual({
+      open: false, siblings: 'same', deep: true,
+    });
+    expect(foldOptsFromEvent({ ...plain, altKey: true, ctrlKey: true, shiftKey: true }, false)).toEqual({
+      open: true, siblings: 'same', deep: true,
+    });
   });
 });

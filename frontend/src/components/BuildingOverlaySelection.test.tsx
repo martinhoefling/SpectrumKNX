@@ -40,7 +40,7 @@ const BUILDING = {
   ],
 };
 
-const props = { onClose: vi.fn(), onFilterDevice: vi.fn(), onFilterGAs: vi.fn(), onLastSeen: vi.fn(), onVisualizeGAs: vi.fn(), onDeviceStatus: vi.fn() };
+const props = { onFilterDevice: vi.fn(), onFilterGAs: vi.fn(), onLastSeen: vi.fn(), onVisualizeGAs: vi.fn(), onDeviceStatus: vi.fn() };
 
 const renderOverlay = async () => {
   const view = render(<BuildingOverlay {...props} />);

@@ -12,9 +12,10 @@ import { selectVisibleTelegrams } from '../utils/selectVisibleTelegrams';
 import { markReasonsForList } from '../utils/markReasons';
 import type { Telegram } from '../hooks/useWebSocket';
 import type { BuildingData } from './BuildingOverlay';
-import { History, Download, AlertTriangle, Trash2, ChevronLeft, LineChart, RefreshCw } from 'lucide-react';
+import { History, Clock, Download, AlertTriangle, Trash2, ChevronLeft, LineChart, RefreshCw, Link2, Check } from 'lucide-react';
 import { HistoryLoader } from './HistoryLoader';
 import { Visualizer } from './Visualizer';
+import type { LegendListActions } from './legendListActions';
 import { FilterPanel } from './FilterPanel';
 import { GaReadPhaseProvider } from './GaReadPhase';
 import { ResizablePane, PANE_HEADER_H, filterPaneSeamColor } from './ResizablePane';
@@ -73,6 +74,7 @@ interface HistorySearchProps {
   projectLoaded?: boolean;
   /** Project building from the app. The pane and the charts share it. */
   building?: BuildingData | null;
+  legendActions?: LegendListActions;
   selectedVisualizationTargets: string[];
   onVisualizationTargetsChange: (targets: string[] | ((prev: string[]) => string[])) => void;
   /** Shared-view state parsed from the URL — triggers an auto-load on mount (#150). */
@@ -87,7 +89,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
   filterSets: filterSetsProp, activeFilterSetId, onActiveFilterSetIdChange,
   onFilterSetsChange, onAddFilterSet, onRemoveFilterSet,
   onOpenSettings,
-  projectLoaded, building, selectedVisualizationTargets, onVisualizationTargetsChange, initialView,
+  projectLoaded, building, legendActions, selectedVisualizationTargets, onVisualizationTargetsChange, initialView,
   filtersEnabled = true, onFiltersEnabledChange,
 }) => {
   const filterSets = filterSetsProp?.length
@@ -130,6 +132,27 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
 
   // The time window of the last load — basis for shareable links (#150)
   const [loadedRange, setLoadedRange] = useState<LoadedRange | null>(null);
+  const [linkCopied, setLinkCopied] = useState(false);
+
+  const copyShareLink = async () => {
+    if (!loadedRange) return;
+    const absolute = new URL(buildViewUrl({
+      plot: selectedVisualizationTargets,
+      filters: enabledFilters(activeFilters),
+      filterSets,
+      activeFilterSetId: activeFilterSetId ?? filterSets[0]?.id,
+      filtersEnabled,
+      range: loadedRange,
+      limit: loadLimit,
+    }), window.location.href).toString();
+    try {
+      await navigator.clipboard.writeText(absolute);
+      setLinkCopied(true);
+      window.setTimeout(() => setLinkCopied(false), 2000);
+    } catch {
+      window.prompt('Copy this link:', absolute);
+    }
+  };
 
   // Auto-load a view shared via URL exactly once on mount (#150)
   const initialViewLoaded = useRef(false);
@@ -329,10 +352,20 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       {/* Header / Sub-toolbar */}
       <div style={{
-        padding: '0 1.25rem', height: '3.5rem', borderBottom: '1px solid var(--border-color)',
-        display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexShrink: 0,
+        padding: '0.45rem 0.85rem 0.35rem',
+        boxSizing: 'border-box', height: 39,
+        display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem',
+        flexShrink: 0, minWidth: 0,
+        background: 'linear-gradient(var(--bg-panel), var(--bg-panel)), var(--bg-dark)',
       }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', minWidth: 0 }}>
+          <span style={{
+            display: 'flex', alignItems: 'center', gap: '0.45rem', flexShrink: 0,
+            fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-main)', whiteSpace: 'nowrap',
+          }}>
+            <Clock size={16} style={{ color: 'var(--accent-primary)', flexShrink: 0 }} aria-hidden />
+            History Search
+          </span>
           {telegrams.length > 0 && (
             <span style={{
               fontSize: '0.75rem', color: 'var(--text-dim)', background: 'var(--bg-tag)',
@@ -396,7 +429,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
               onClick={() => setIsVisualizerOpen(v => { const next = !v; if (next) setIsFilterOpen(false); return next; })}
               title="Visualize data"
               style={{
-                display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.4rem 0.85rem',
+                display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.15rem 0.85rem',
                 border: '1px solid var(--border-color)', borderRadius: '7px', fontSize: '0.8125rem',
                 color: isVisualizerOpen ? 'var(--accent-primary)' : 'var(--text-dim)'
               }}
@@ -416,7 +449,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
                 setMetadata(null);
               }}
               title="Alt clears the loaded results"
-              style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.4rem 0.85rem', border: '1px solid var(--border-color)', borderRadius: '7px', fontSize: '0.8125rem', color: 'var(--text-dim)' }}
+              style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.15rem 0.85rem', border: '1px solid var(--border-color)', borderRadius: '7px', fontSize: '0.8125rem', color: 'var(--text-dim)' }}
             >
               <Trash2 size={16} /> Clear
             </button>
@@ -425,11 +458,26 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
             className="icon-button"
             onClick={() => setIsLoaderOpen(true)}
             title="Load history"
-            style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.4rem 0.85rem', border: '1px solid var(--border-color)', borderRadius: '7px', fontSize: '0.8125rem', color: 'var(--text-dim)' }}
+            style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.15rem 0.85rem', border: '1px solid var(--border-color)', borderRadius: '7px', fontSize: '0.8125rem', color: 'var(--text-dim)' }}
           >
             <Download size={16} />
             {telegrams.length > 0 ? 'Load more' : 'Load history'}
           </button>
+          {isVisualizerOpen && loadedRange && (
+            <button
+              className="icon-button"
+              onClick={() => void copyShareLink()}
+              aria-label={linkCopied ? 'Link copied' : 'Copy link'}
+              title={linkCopied ? 'Link copied' : 'Copy a shareable link to this visualization (filters, targets and time range)'}
+              style={{
+                display: 'flex', padding: '0.15rem',
+                border: '1px solid var(--border-color)', borderRadius: '7px',
+                color: linkCopied ? 'var(--success)' : undefined,
+              }}
+            >
+              {linkCopied ? <Check size={16} /> : <Link2 size={16} />}
+            </button>
+          )}
         </div>
       </div>
 
@@ -488,15 +536,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
             <Visualizer
               telegrams={sortedTelegrams}
               selectedTargets={selectedVisualizationTargets}
-              getShareLink={loadedRange ? () => buildViewUrl({
-                plot: selectedVisualizationTargets,
-                filters: enabledFilters(activeFilters),
-                filterSets,
-                activeFilterSetId: activeFilterSetId ?? filterSets[0]?.id,
-                filtersEnabled,
-                range: loadedRange,
-                limit: loadLimit,
-              }) : undefined}
+              legendActions={legendActions}
               building={building}
             />
           ) : telegrams.length === 0 ? (

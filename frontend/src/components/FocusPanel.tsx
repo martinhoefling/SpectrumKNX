@@ -35,10 +35,13 @@ export interface FocusPanelProps {
   targets: FilterOption[];
   sources: FilterOption[];
   /**
-   * SP+QF-matched telegrams (no Δt-context). When set, Sources/Targets list
-   * only PAs/GAs that appear in this buffer, associated by opposite-side toggles.
+   * SP+QF-matched telegrams (no Δt-context). Without a project they are the
+   * list. With a project the list is the union of the project and these
+   * addresses; badges and opposite-side association still come from them.
    */
   telegrams?: readonly AssocTelegram[];
+  /** Loaded ETS project: list every project PA/GA, plus buffer-only addresses. */
+  projectLoaded?: boolean;
   focusGas: string[];
   onFocusGasChange: (addresses: string[]) => void;
   focusDevices: string[];
@@ -107,6 +110,7 @@ export const FocusPanel = memo(function FocusPanel({
   targets,
   sources,
   telegrams,
+  projectLoaded = false,
   focusGas,
   onFocusGasChange,
   focusDevices,
@@ -170,12 +174,36 @@ export const FocusPanel = memo(function FocusPanel({
       && !!t.target_address && tgt.has(t.target_address),
     );
   }, [telegrams, armedSources, armedTargets]);
+  const projectSources = useMemo(
+    () => sources.flatMap(entry => entry.address ? [entry.address] : []),
+    [sources],
+  );
+  const projectTargets = useMemo(
+    () => targets.flatMap(entry => entry.address ? [entry.address] : []),
+    [targets],
+  );
   const listed = useMemo(() => {
-    if (assocTelegrams == null) {
+    if (projectLoaded) {
+      const associated = assocTelegrams == null
+        ? { sources: [] as string[], targets: [] as string[] }
+        : resolveFocusBufferAssociation({
+          telegrams: assocTelegrams,
+          activeSources,
+          activeTargets,
+        });
+      const sourceBase = activeTargets.length === 0
+        ? unionActiveAddresses(projectSources, associated.sources)
+        : associated.sources;
+      const targetBase = activeSources.length === 0
+        ? unionActiveAddresses(projectTargets, associated.targets)
+        : associated.targets;
       return {
-        sources: sources.flatMap(entry => entry.address ? [entry.address] : []),
-        targets: targets.flatMap(entry => entry.address ? [entry.address] : []),
+        sources: clipToArmed(sourceBase, armedSources),
+        targets: clipToArmed(targetBase, armedTargets),
       };
+    }
+    if (assocTelegrams == null) {
+      return { sources: projectSources, targets: projectTargets };
     }
     const associated = resolveFocusBufferAssociation({
       telegrams: assocTelegrams,
@@ -186,7 +214,10 @@ export const FocusPanel = memo(function FocusPanel({
       sources: clipToArmed(associated.sources, armedSources),
       targets: clipToArmed(associated.targets, armedTargets),
     };
-  }, [assocTelegrams, activeSources, activeTargets, sources, targets, armedSources, armedTargets]);
+  }, [
+    projectLoaded, assocTelegrams, activeSources, activeTargets,
+    projectSources, projectTargets, armedSources, armedTargets,
+  ]);
   const targetEntries = useMemo(
     () => mergeFocusEntries(targets, listed.targets),
     [targets, listed.targets],

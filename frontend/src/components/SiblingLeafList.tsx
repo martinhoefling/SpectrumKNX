@@ -1,3 +1,4 @@
+/* eslint-disable react-hooks/refs -- key bindings read the latest sibling order */
 import { useEffect, useRef, type ReactNode } from 'react';
 import { bindListSelectionKeys } from '../utils/listSelectionKeys';
 import { useSiblingSelection } from '../utils/siblingSelection';

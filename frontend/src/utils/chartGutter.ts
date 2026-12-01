@@ -20,6 +20,8 @@ export const MAX_LABEL_GUTTER = 280;
 export const MIN_METRIC_LEGEND = 100;
 /** What a legend row takes besides the GA name: its margins and the colour dot. */
 const LEGEND_ROW_EXTRA = 40;
+/** Colour dot and the gap before the GA name, without the interactive gutter's slack. */
+const LEGEND_CONTENT_EXTRA = 14 + 8;
 
 type Measure = (text: string) => number | null;
 
@@ -38,15 +40,15 @@ const measureTickLabel = measureWithFont('11px sans-serif'); // approximates uPl
 // The legend's 0.75rem GA name, measured semibold: the row nearest the cursor is emphasised.
 const measureGaLabel = measureWithFont('600 12px sans-serif');
 
-/** Width a legend needs for its longest GA name, between `min` and the widest label gutter. */
-function legendWidth(series: ChartBucket['series'], min: number, measure: Measure): number {
+/** Width a legend needs for its longest GA name, between `min` and `max`. */
+function legendWidth(series: ChartBucket['series'], min: number, measure: Measure, max = MAX_LABEL_GUTTER): number {
   let widest = 0;
   for (const s of series) {
     const width = measure(s.name);
     if (width == null) return min;
     widest = Math.max(widest, width);
   }
-  return Math.min(MAX_LABEL_GUTTER, Math.max(min, Math.ceil(widest) + LEGEND_ROW_EXTRA));
+  return Math.min(max, Math.max(min, Math.ceil(widest) + LEGEND_ROW_EXTRA));
 }
 
 /**
@@ -57,9 +59,27 @@ export function labelGutterWidth(series: ChartBucket['series'], measure: Measure
   return legendWidth(series, LABEL_GUTTER, measure);
 }
 
+/**
+ * Width a shared chart's legend needs for its longest GA name and the colour
+ * dot. No minimum and no cap: the box follows the names.
+ */
+export function legendContentWidth(series: ChartBucket['series'], measure: Measure = measureGaLabel): number {
+  let widest = 0;
+  for (const s of series) {
+    const width = measure(s.name);
+    if (width == null) return LEGEND_CONTENT_EXTRA;
+    widest = Math.max(widest, width);
+  }
+  return Math.ceil(widest) + LEGEND_CONTENT_EXTRA;
+}
+
 /** Width of a metric chart's legend, which sits left of the y-axis tick labels. */
-export function metricLegendWidth(series: ChartBucket['series'], measure: Measure = measureGaLabel): number {
-  return legendWidth(series, MIN_METRIC_LEGEND, measure);
+export function metricLegendWidth(
+  series: ChartBucket['series'],
+  measure: Measure = measureGaLabel,
+  max = MAX_LABEL_GUTTER,
+): number {
+  return legendWidth(series, MIN_METRIC_LEGEND, measure ?? measureGaLabel, max ?? MAX_LABEL_GUTTER);
 }
 
 /**
@@ -93,4 +113,24 @@ export function sharedLeftGutter(buckets: ChartBucket[], measure?: Measure): num
   let widest = 0;
   for (const bucket of buckets) widest = Math.max(widest, gutterWidthFor(bucket, measure));
   return widest;
+}
+
+/**
+ * Fit a shared chart into the window it is drawn in. A small browser or iframe
+ * wins: the gutter, the legend and the value band shrink instead of forcing
+ * the card wider than that window.
+ */
+export function fitShareInsets(
+  width: number,
+  left: number,
+  rightLegend: number,
+  band: number,
+): { left: number; rightLegend: number; band: number } {
+  const room0 = Math.max(0, width);
+  const leftFit = Math.min(Math.max(0, left), room0);
+  const room1 = room0 - leftFit;
+  const legendFit = Math.min(Math.max(0, rightLegend), room1);
+  const room2 = room1 - legendFit;
+  const bandFit = Math.min(Math.max(0, band), room2);
+  return { left: leftFit, rightLegend: legendFit, band: bandFit };
 }

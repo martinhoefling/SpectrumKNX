@@ -1,3 +1,4 @@
+/* eslint-disable react-hooks/refs, react-refresh/only-export-components -- selection state is shared with the leaf lists */
 import {
   createContext,
   useContext,

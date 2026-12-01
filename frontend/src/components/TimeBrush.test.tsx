@@ -367,6 +367,81 @@ test('rewind is hidden when the left handle is at the start', () => {
   expect(screen.getByRole('button', { name: /Left edge fixed in time/i })).toBeInTheDocument();
 });
 
+test('double-clicking a handle goes live unless the pause is manual', () => {
+  const onGoLive = vi.fn();
+  const onChange = vi.fn();
+  const props = {
+    minTime,
+    maxTime,
+    value: initialVal,
+    onChange,
+    onGoLive,
+    telegrams: [] as [],
+  };
+  const { rerender } = render(<TimeBrush {...props} />);
+
+  fireEvent.doubleClick(screen.getByLabelText(/Right TimeBrush handle/i));
+  fireEvent.doubleClick(screen.getByLabelText(/Left TimeBrush handle/i));
+  expect(onGoLive).toHaveBeenCalledTimes(2);
+  expect(onChange).toHaveBeenCalledWith([initialVal[0], maxTime]);
+  expect(onChange).toHaveBeenCalledWith([minTime, initialVal[1]]);
+
+  onGoLive.mockClear();
+  rerender(<TimeBrush {...props} isManualPause />);
+  fireEvent.doubleClick(screen.getByLabelText(/Right TimeBrush handle/i));
+  expect(onGoLive).not.toHaveBeenCalled();
+});
+
+test('releasing a right-handle drag on the green FF goes live', () => {
+  const onGoLive = vi.fn();
+  const { container } = render(
+    <TimeBrush
+      minTime={minTime}
+      maxTime={maxTime}
+      value={initialVal}
+      onChange={vi.fn()}
+      onGoLive={onGoLive}
+      following={false}
+      telegrams={[]}
+    />,
+  );
+  mockTrack(container);
+
+  fireEvent.mouseDown(screen.getByLabelText(/Right TimeBrush handle/i), { clientX: 200, button: 0 });
+  fireEvent.mouseMove(window, { clientX: 260 });
+  fireEvent.mouseUp(screen.getByRole('button', { name: /Jump to now/i }));
+  expect(onGoLive).toHaveBeenCalledTimes(1);
+});
+
+test('releasing a right-handle drag on the blue FF goes live only with Ctrl', () => {
+  const onGoLive = vi.fn();
+  const { container } = render(
+    <TimeBrush
+      minTime={minTime}
+      maxTime={maxTime}
+      value={initialVal}
+      onChange={vi.fn()}
+      onGoLive={onGoLive}
+      following={false}
+      isManualPause
+      telegrams={[]}
+    />,
+  );
+  mockTrack(container);
+  const handle = screen.getByLabelText(/Right TimeBrush handle/i);
+  const ff = screen.getByRole('button', { name: /Jump to now/i });
+
+  fireEvent.mouseDown(handle, { clientX: 200, button: 0 });
+  fireEvent.mouseMove(window, { clientX: 260 });
+  fireEvent.mouseUp(ff);
+  expect(onGoLive).not.toHaveBeenCalled();
+
+  fireEvent.mouseDown(handle, { clientX: 200, button: 0 });
+  fireEvent.mouseMove(window, { clientX: 260 });
+  fireEvent.mouseUp(ff, { ctrlKey: true });
+  expect(onGoLive).toHaveBeenCalledWith({ goLive: true });
+});
+
 test('double-clicking the right handle snaps to max (#267)', () => {
   const onChangeMock = vi.fn();
 

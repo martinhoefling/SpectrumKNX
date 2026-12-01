@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
-  X, RefreshCw, Building2, ChevronDown, ChevronRight, Cpu, Layers, Filter, ListFilter, Clock, Activity, Sparkles,
+  RefreshCw, Building2, ChevronDown, ChevronRight, Cpu, Layers, Filter, ListFilter, Clock, Activity, Sparkles,
   LineChart,
   ListChecks, ListX, Folder, Briefcase,
 } from 'lucide-react';
@@ -119,7 +119,6 @@ export interface BuildingData {
 }
 
 interface BuildingOverlayProps {
-  onClose: () => void;
   /** Add a device's individual address to the source filter. Ctrl keeps the others. */
   onFilterDevice: (pa: string, exclusive?: boolean) => void;
   /** Add several devices to the source filter, e.g. all of a trade (#420). */
@@ -1223,7 +1222,7 @@ const devicesByAddress = (data: BuildingData): Map<string, DeviceNode> => {
 // ── Main overlay ────────────────────────────────────────────────────────────────
 
 export const BuildingOverlay: React.FC<BuildingOverlayProps> = ({
-  onClose, onFilterDevice, onFilterDevices, onFilterGAs, onLastSeen, onVisualizeGAs, onDeviceStatus, onGotoTelegram, writeEnabled,
+  onFilterDevice, onFilterDevices, onFilterGAs, onLastSeen, onVisualizeGAs, onDeviceStatus, onGotoTelegram, writeEnabled,
   sendPanelAddresses, activeSendJobAddresses, latestTelegram,
   searchQuery: searchQueryProp, onSearchQueryChange,
 }) => {
@@ -1292,11 +1291,19 @@ export const BuildingOverlay: React.FC<BuildingOverlayProps> = ({
       {/* Header */}
       <div style={{
         display: 'flex', alignItems: 'center', gap: '0.75rem',
-        padding: '0.75rem 1rem', borderBottom: '1px solid var(--border-color)',
-        flexShrink: 0, background: 'var(--bg-subtle)',
+        boxSizing: 'border-box', height: 39,
+        padding: '0.45rem 0.85rem 0.35rem',
+        flexShrink: 0, minWidth: 0,
+        background: 'linear-gradient(var(--bg-panel), var(--bg-panel)), var(--bg-dark)',
       }}>
-        <Building2 size={16} style={{ color: 'var(--accent-primary)', flexShrink: 0 }} />
-        <span style={{ fontWeight: 700, fontSize: '0.9rem', color: 'var(--text-main)' }}>Building Structure</span>
+        <span style={{
+          display: 'flex', alignItems: 'center', gap: '0.45rem',
+          fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-main)',
+          whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0,
+        }}>
+          <Building2 size={16} style={{ color: 'var(--accent-primary)', flexShrink: 0 }} aria-hidden />
+          Building Structure
+        </span>
         {trades.length > 0 && (
           <div role="group" aria-label="Organise by" style={{ display: 'flex', border: '1px solid var(--border-color)', borderRadius: 6, overflow: 'hidden' }}>
             {(['locations', 'trades'] as const).map(v => (
@@ -1364,9 +1371,6 @@ export const BuildingOverlay: React.FC<BuildingOverlayProps> = ({
           style={{ background: 'transparent', border: 'none', cursor: isLoading ? 'not-allowed' : 'pointer', color: 'var(--text-dim)', padding: '0.2rem', display: 'flex' }}
         >
           <RefreshCw size={14} style={isLoading ? { animation: 'spin 1s linear infinite' } : undefined} />
-        </button>
-        <button onClick={onClose} style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--text-dim)', padding: '0.2rem', display: 'flex' }}>
-          <X size={16} />
         </button>
       </div>
 

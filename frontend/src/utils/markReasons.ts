@@ -64,11 +64,6 @@ export function visibleMarkedKeysFrom(map: MarkReasonsMap): string[] {
   );
 }
 
-/** @deprecated alias — visible (non-hidden) marked keys. */
-export function actionableMarkedKeysFrom(map: MarkReasonsMap): string[] {
-  return visibleMarkedKeysFrom(map);
-}
-
 export function isOnlyContextMark(map: MarkReasonsMap, key: string): boolean {
   const reasons = map[key];
   return !!reasons && reasons.length > 0 && reasons.every(isContextMarkReason);

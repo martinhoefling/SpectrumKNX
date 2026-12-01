@@ -532,10 +532,6 @@ export function withTimeDelta(f: ActiveFilters, td: TimeDeltaContextMax): Active
   };
 }
 
-export function timeDeltaHasSelections(td: TimeDeltaContextMax): boolean {
-  return (td.beforeMs || 0) > 0 || (td.afterMs || 0) > 0;
-}
-
 // ─── Multi filter-set OR (#370 / multi-filter-set-or) ────────────────────────
 
 /** One named AND-combined filter instance; sets OR together when matching. */
@@ -860,11 +856,6 @@ export function appliedFilterSetsForFacets(sets: readonly FilterSet[]): ActiveFi
   return out;
 }
 
-/** True when at least one set currently filters. */
-export function hasActiveFilterSets(sets: readonly FilterSet[]): boolean {
-  return appliedFilterSets(sets).length > 0;
-}
-
 /** Sum of leaf selections across all sets (badge total). */
 export function countFilterSetsSelections(sets: readonly FilterSet[]): number {
   return sets.reduce((n, s) => n + countSelections(s.filters), 0);
@@ -1041,11 +1032,6 @@ export function focusAddressesFromAppliedFilters(
   };
   focusLimits.set(fromSp, { applied, limits });
   return limits;
-}
-
-/** True when any Power-on set has a category Power on (legacy category sync). */
-export function hasActiveFilterSetsCategoryPower(sets: readonly FilterSet[]): boolean {
-  return sets.some(s => s.enabled !== false && hasActiveCategoryPower(s.filters));
 }
 
 /**
@@ -1355,11 +1341,6 @@ export function hasActiveFilters(f: ActiveFilters): boolean {
     f.directions.length > 0 ||
     f.dpts.length > 0
   );
-}
-
-/** The same filter settings with every selection cleared (master switch off). */
-export function withoutSelections(f: ActiveFilters): ActiveFilters {
-  return { ...f, sources: [], targets: [], types: [], directions: [], dpts: [], disabled: [], disabledCategories: [] };
 }
 
 export interface FilterCounts {

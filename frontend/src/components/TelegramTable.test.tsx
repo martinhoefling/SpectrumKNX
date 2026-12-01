@@ -1837,10 +1837,12 @@ test('quick info bar shows per-minute peak and trough rates in the delta column'
   expect(screen.getByTitle(/Fewest telegrams within one minute/)).toBeInTheDocument();
   // The figure cycles the shared unit; the clock beside it jumps.
   fireEvent.click(screen.getByText('Ø 3.0/m'));
-  expect(screen.getByText('Ø 4.0/h')).toBeInTheDocument();
+  // A series shorter than an hour is itself both the peak and the trough.
+  const perHour = screen.getAllByText('Ø 4.0/h');
+  expect(perHour).toHaveLength(2);
   expect(screen.getByTitle(/Most telegrams within one hour/)).toBeInTheDocument();
   // Δt facet: one clock per row. Lowest gap on top, highest below.
-  fireEvent.click(screen.getByText('Ø 4.0/h'));
+  fireEvent.click(perHour[0]!);
   expect(screen.getAllByText('Δ 00:10.000')).toHaveLength(1);
   expect(screen.getAllByText('Δ 01:00.000')).toHaveLength(1);
   expect(screen.getByTitle(/Lowest Δt in the current view/)).toBeInTheDocument();

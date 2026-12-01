@@ -54,6 +54,12 @@ interface TimeBrushProps {
    */
   onJumpToNow?: (opts?: { goLive?: boolean }) => void;
   /**
+   * Resume live. Handle double-click calls this unless the pause is manual.
+   * A right-handle drag released on the FF button does too: always on the green
+   * FF, and on the blue FF only while Ctrl/Cmd is held (`goLive`).
+   */
+  onGoLive?: (opts?: { goLive?: boolean }) => void;
+  /**
    * Show FF right of the right handle (paused only). Prefer omitting while live;
    * when unset, derived from `following` (hidden while live).
    */
@@ -105,6 +111,7 @@ export const TimeBrush: React.FC<TimeBrushProps> = ({
   following = false,
   rightPinned = false,
   onJumpToNow,
+  onGoLive,
   showFf,
   isManualPause = false,
   compact = false,
@@ -273,10 +280,12 @@ export const TimeBrush: React.FC<TimeBrushProps> = ({
   // before a useEffect could subscribe.
   const dragCtxRef = useRef({
     minTime, maxTime, range, onChange, onGestureStart, onLeaveLiveEdge, following, disabled,
+    isManualPause, onGoLive,
   });
   // eslint-disable-next-line react-hooks/refs -- document drag listeners read the latest props
   dragCtxRef.current = {
     minTime, maxTime, range, onChange, onGestureStart, onLeaveLiveEdge, following, disabled,
+    isManualPause, onGoLive,
   };
 
   const handleStartDrag = (mode: 'left' | 'right' | 'middle' | 'region', clientX: number) => {
@@ -382,13 +391,24 @@ export const TimeBrush: React.FC<TimeBrushProps> = ({
       scheduleChange([nextLeft, nextRight]);
     };
 
-    const handleMouseUp = () => {
+    const handleMouseUp = (e: MouseEvent) => {
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
       if (raf) cancelAnimationFrame(raf);
       raf = 0;
       // Land on the latest pointer position even if the frame has not run yet.
       flushPending(true);
+      // Releasing a right-handle drag on the FF button resumes live: always on
+      // the green FF, and on the blue one only with Ctrl/Cmd held.
+      if (mode === 'right') {
+        const node = e.target instanceof Element ? e.target : null;
+        if (node?.closest('[data-timebrush-ff]')) {
+          const ctx = dragCtxRef.current;
+          const ctrl = e.ctrlKey || e.metaKey;
+          if (!ctx.isManualPause) ctx.onGoLive?.();
+          else if (ctrl) ctx.onGoLive?.({ goLive: true });
+        }
+      }
       setDragMode(null);
       dragStartRef.current = null;
     };
@@ -612,8 +632,9 @@ export const TimeBrush: React.FC<TimeBrushProps> = ({
               if (disabled) return;
               const next: [number, number] = [minTime, shown[1]];
               (onAnimatedChange ?? onChange)(next);
+              if (!isManualPause) onGoLive?.();
             }}
-            title={disabled ? undefined : 'Drag to adjust · double-click to jump to the start'}
+            title={disabled ? undefined : 'Drag to adjust · double-click to jump to the start and go live unless paused manually'}
             style={{
               width: '100%',
               height: '100%',
@@ -663,10 +684,11 @@ export const TimeBrush: React.FC<TimeBrushProps> = ({
               if (disabled) return;
               const next: [number, number] = [shown[0], maxTime];
               (onAnimatedChange ?? onChange)(next);
+              if (!isManualPause) onGoLive?.();
             }}
             title={disabled ? undefined : rightPinned
-              ? 'Pinned to the live edge — follows as new telegrams arrive. Drag to unpin.'
-              : 'Drag to adjust · double-click to pin to the live edge'}
+              ? 'Pinned to the live edge — follows as new telegrams arrive. Drag to unpin. Double-click goes live unless paused manually.'
+              : 'Drag to adjust · double-click to pin to the live edge and go live unless paused manually'}
             style={{
               width: '100%',
               height: '100%',
@@ -695,9 +717,10 @@ export const TimeBrush: React.FC<TimeBrushProps> = ({
               type="button"
               className="icon-button"
               aria-label="Jump to now"
+              data-timebrush-ff=""
               title={isManualPause
-                ? 'Jump to now — mix in pause-buffer telegrams, stay paused. Ctrl-click also goes live.'
-                : 'Jump to now and go live'}
+                ? 'Jump to now — mix in pause-buffer telegrams, stay paused. Ctrl-click also goes live, as does releasing a right-handle drag here with Ctrl.'
+                : 'Jump to now and go live. Releasing a right-handle drag here does the same.'}
               // Stay clickable after Clear (track disabled on the placeholder
               // domain) so FF can mix the pause backlog / go live.
               onMouseDown={(e) => {

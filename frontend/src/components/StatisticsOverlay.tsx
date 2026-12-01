@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { X, RefreshCw, BarChart2, ChevronDown, ChevronRight } from 'lucide-react';
+import { RefreshCw, BarChart2, ChevronDown, ChevronRight } from 'lucide-react';
 import { apiUrl } from '../utils/basePath';
 import { ClearableFieldFrame, FIELD_CLEAR_PAD_RIGHT } from './FieldClearButton';
 import type { FilterOptions } from '../types/filters';
@@ -20,7 +20,6 @@ interface StatisticsData {
 
 interface StatisticsOverlayProps {
   filterOptions: FilterOptions;
-  onClose: () => void;
   searchQuery?: string;
   onSearchQueryChange?: (query: string) => void;
 }
@@ -291,7 +290,7 @@ const HierarchyRow: React.FC<HierarchyRowProps> = ({ node, maxCount, total, dept
 // ── Main overlay ──────────────────────────────────────────────────────────────
 
 export const StatisticsOverlay: React.FC<StatisticsOverlayProps> = ({
-  filterOptions, onClose, searchQuery: searchQueryProp, onSearchQueryChange,
+  filterOptions, searchQuery: searchQueryProp, onSearchQueryChange,
 }) => {
   const [tab, setTab] = useState<TabId>('ga');
   const [data, setData] = useState<StatisticsData | null>(null);
@@ -378,11 +377,19 @@ export const StatisticsOverlay: React.FC<StatisticsOverlayProps> = ({
       {/* Header */}
       <div style={{
         display: 'flex', alignItems: 'center', gap: '0.75rem',
-        padding: '0.75rem 1rem', borderBottom: '1px solid var(--border-color)',
-        flexShrink: 0, background: 'var(--bg-subtle)',
+        boxSizing: 'border-box', height: 39,
+        padding: '0.45rem 0.85rem 0.35rem',
+        flexShrink: 0, minWidth: 0,
+        background: 'linear-gradient(var(--bg-panel), var(--bg-panel)), var(--bg-dark)',
       }}>
-        <BarChart2 size={16} style={{ color: 'var(--accent-primary)', flexShrink: 0 }} />
-        <span style={{ fontWeight: 700, fontSize: '0.9rem', color: 'var(--text-main)' }}>Traffic Statistics</span>
+        <span style={{
+          display: 'flex', alignItems: 'center', gap: '0.45rem',
+          fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-main)',
+          whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0,
+        }}>
+          <BarChart2 size={16} style={{ color: 'var(--accent-primary)', flexShrink: 0 }} aria-hidden />
+          Traffic Statistics
+        </span>
         {data && (
           <span style={{ fontSize: '0.75rem', color: 'var(--text-dim)', background: 'var(--bg-tag)', padding: '0.15rem 0.5rem', borderRadius: '999px', border: '1px solid var(--border-color)' }}>
             {formatCount(data.total)} total
@@ -400,9 +407,6 @@ export const StatisticsOverlay: React.FC<StatisticsOverlayProps> = ({
           style={{ background: 'transparent', border: 'none', cursor: isLoading ? 'not-allowed' : 'pointer', color: 'var(--text-dim)', padding: '0.2rem', display: 'flex', marginLeft: timeAgo ? undefined : 'auto' }}
         >
           <RefreshCw size={14} style={isLoading ? { animation: 'spin 1s linear infinite' } : undefined} />
-        </button>
-        <button onClick={onClose} style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--text-dim)', padding: '0.2rem', display: 'flex' }}>
-          <X size={16} />
         </button>
       </div>
 

@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components -- fold helpers travel with the section label */
 import type { KeyboardEvent, MouseEvent } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { SECTION_PATH_SEP } from '../utils/chartGrouping';

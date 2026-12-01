@@ -27,7 +27,9 @@ const titleStyle: CSSProperties = {
 /**
  * Chart card title row: click (or Enter/Space) folds the plot body.
  * Plain opens this chart and closes siblings, or closes only this chart.
- * Ctrl toggles this chart. Alt folds down to the leaves. Ctrl-Alt does that for siblings.
+ * Ctrl toggles this chart. Shift folds this chart and its siblings.
+ * Alt opens exclusively down to the leaves, or closes only this chart down to the leaves.
+ * Ctrl-Alt folds only this chart down to the leaves. Shift-Alt does that for the siblings.
  * `trailing` (e.g. Lock) stops propagation so it does not toggle collapse.
  */
 export function ChartCollapseHeader({

@@ -16,6 +16,8 @@
   --text-dim: #94a3b8;
   --border-color: rgba(255, 255, 255, 0.1);
   --border-subtle: rgba(255, 255, 255, 0.05);
+  /* Full-height event guides: same ink as the time grid, clearly quieter. */
+  --chart-vline: rgba(255, 255, 255, 0.032);
   --border-hover: rgba(255, 255, 255, 0.2);
   --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
   --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
@@ -99,6 +101,7 @@
     --text-dim: #566176;
     --border-color: rgba(0, 0, 0, 0.1);
     --border-subtle: rgba(0, 0, 0, 0.07);
+    --chart-vline: rgba(0, 0, 0, 0.04);
     --border-hover: rgba(0, 0, 0, 0.2);
     --scrollbar-thumb: rgba(0, 0, 0, 0.28);
     --scrollbar-thumb-hover: rgba(0, 0, 0, 0.42);
@@ -131,6 +134,8 @@
   --text-dim: #94a3b8;
   --border-color: rgba(255, 255, 255, 0.1);
   --border-subtle: rgba(255, 255, 255, 0.05);
+  /* Full-height event guides: same ink as the time grid, clearly quieter. */
+  --chart-vline: rgba(255, 255, 255, 0.032);
   --border-hover: rgba(255, 255, 255, 0.2);
   --scrollbar-thumb: rgba(255, 255, 255, 0.28);
   --scrollbar-thumb-hover: rgba(255, 255, 255, 0.45);
@@ -160,6 +165,7 @@
   --text-dim: #566176;
   --border-color: rgba(0, 0, 0, 0.1);
   --border-subtle: rgba(0, 0, 0, 0.07);
+  --chart-vline: rgba(0, 0, 0, 0.04);
   --border-hover: rgba(0, 0, 0, 0.2);
   --scrollbar-thumb: rgba(0, 0, 0, 0.28);
   --scrollbar-thumb-hover: rgba(0, 0, 0, 0.42);
@@ -259,6 +265,31 @@ textarea::placeholder {
 .list-focus:focus {
   outline: 1px solid var(--focus-ring);
   outline-offset: -1px;
+}
+/* Telegram list: the ring wraps the rows. QF and the chrome above stay outside.
+   The top stroke is white while QF is closed or powered off, and yields only
+   to an open, powered QF status rule. The left stroke waits until the SP
+   filter is off. The right stroke stays white whenever the list is focused. */
+.list-focus[data-telegram-table]:focus {
+  outline: none;
+}
+[data-telegram-focus-frame] {
+  display: none;
+  position: absolute;
+  z-index: 16;
+  box-sizing: border-box;
+  pointer-events: none;
+  border: 1px solid transparent;
+}
+.list-focus[data-telegram-table]:focus [data-telegram-focus-frame] {
+  display: block;
+  border-color: var(--focus-ring);
+}
+.list-focus[data-telegram-table]:focus [data-telegram-focus-frame][data-seam-top] {
+  border-top-color: transparent;
+}
+.list-focus[data-telegram-table]:focus [data-telegram-focus-frame][data-seam-left] {
+  border-left-color: transparent;
 }
 
 /* Grouping control beside the quiet header actions, plus its value list. */
@@ -378,36 +409,13 @@ textarea::placeholder {
   background: rgba(99, 102, 241, 0.28);
 }
 
-/* Animations */
-@keyframes pulse-ring {
-  0% { transform: scale(0.8); opacity: 0; }
-  50% { opacity: 0.5; }
-  100% { transform: scale(1.3); opacity: 0; }
-}
-
-.pulse {
-  position: relative;
-}
-
-.pulse::before {
-  content: '';
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 100%;
-  height: 100%;
-  transform: translate(-50%, -50%);
-  background: inherit;
-  border-radius: inherit;
-  animation: pulse-ring 1.5s cubic-bezier(0.455, 0.03, 0.515, 0.955) infinite;
-}
-
 /* Layout Utilities */
 .container {
-  /* No max-width — the app fills the full viewport width.
-     The filter pane scales via clamp() and the table takes the remaining space. */
+  /* No max-width and no padding — the app fills the viewport, and a small
+     window or iframe is not held open by an inset. */
   width: 100%;
-  padding: 2rem;
+  min-width: 0;
+  padding: 0;
 }
 
 .dashboard-grid {
@@ -648,6 +656,47 @@ textarea::placeholder {
 .address-actions-inline .quick-filter-btn:hover,
 .address-actions-inline .quick-visualize-btn:hover,
 .address-actions-inline .quick-last-seen-btn:hover {
+  opacity: 1 !important;
+  background: var(--bg-hover);
+  color: var(--accent-primary);
+  transform: none;
+}
+
+/* Chart legend action strip. Beats the global opacity:0 on these buttons. */
+.legend-ga-actions .quick-focus-btn,
+.legend-ga-actions .quick-filter-btn,
+.legend-ga-actions .quick-visualize-btn,
+.legend-ga-actions .quick-last-seen-btn,
+.legend-ga-actions .quick-send-btn {
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  color: var(--text-dim);
+  padding: 0;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.6;
+  transform: none;
+  flex-shrink: 0;
+  position: relative;
+}
+.legend-ga-actions .quick-focus-btn.active,
+.legend-ga-actions .quick-filter-btn.active,
+.legend-ga-actions .quick-visualize-btn.active,
+.legend-ga-actions .quick-last-seen-btn.active {
+  opacity: 1;
+  color: var(--accent-primary);
+}
+.legend-ga-actions .quick-focus-btn:hover,
+.legend-ga-actions .quick-filter-btn:hover,
+.legend-ga-actions .quick-visualize-btn:hover,
+.legend-ga-actions .quick-last-seen-btn:hover,
+.legend-ga-actions .quick-send-btn:hover,
+.legend-ga-actions .quick-send-btn[data-send-popover-open] {
   opacity: 1 !important;
   background: var(--bg-hover);
   color: var(--accent-primary);

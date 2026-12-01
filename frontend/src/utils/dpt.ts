@@ -42,12 +42,6 @@ const DPT_MAIN_WIDTHS: Record<number, string> = {
 /** "1-bit" for main 1, '' for mains not in the spec table. */
 export const dptWidthLabel = (main: number): string => DPT_MAIN_WIDTHS[main] ?? '';
 
-/** Label for a bare main-type filter key ("1" = every 1.x subtype). */
-export const bareDptLabel = (main: number): string => {
-  const width = dptWidthLabel(main);
-  return `DPT ${main} · all${width ? ` ${width}` : ''} subtypes`;
-};
-
 // Common DPTs offered as hints when overriding a GA's type (#342).
 // The input stays free-text; these just guide the frequent cases and seed the
 // write UI when no ETS project catalog is loaded.

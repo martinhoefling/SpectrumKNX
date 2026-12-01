@@ -147,26 +147,6 @@ export function invertOthers(
   return domain.filter(id => (keep.has(id) ? have.has(id) : !have.has(id)));
 }
 
-/** True when Alt is held alone (invert-others on checkboxes). */
-export function isAltInvertClick(e: {
-  altKey: boolean;
-  ctrlKey: boolean;
-  metaKey: boolean;
-  shiftKey: boolean;
-}): boolean {
-  return e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
-}
-
-/**
- * Direction follows the clicked id. A group button has no clicked id and turns
- * on unless every address in the group is already on.
- */
-export function toggleTurnOn(current: readonly string[], addresses: readonly string[], clicked?: string): boolean {
-  if (clicked !== undefined) return !current.includes(clicked);
-  const have = new Set(current);
-  return !(addresses.length > 0 && addresses.every(id => have.has(id)));
-}
-
 export function toggleTitle(action: string, panel: string): string {
   return `${action}. Ctrl-click keeps the others. On a list the click applies to the selection. Alt-click only opens ${panel}. Ctrl-Alt-click is exclusive and opens ${panel}.`;
 }

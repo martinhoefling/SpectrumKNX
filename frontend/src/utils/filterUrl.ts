@@ -6,6 +6,7 @@ import {
   type ActiveFilters,
   type FilterSet,
 } from '../types/filters';
+import { decodeAddressList } from './addressListUrl';
 
 /** Max indexed filter-set slots in a monitor/share URL (`f0_*` … `f15_*`). */
 export const MAX_INDEXED_FILTER_SETS = 16;
@@ -47,8 +48,8 @@ export function writeFilterParams(p: URLSearchParams, f: ActiveFilters, prefix =
 export function readFilterParams(p: URLSearchParams, prefix = ''): ActiveFilters {
   return {
     ...DEFAULT_FILTERS,
-    sources: csvList(p.get(`${prefix}src`)),
-    targets: csvList(p.get(`${prefix}tgt`)),
+    sources: decodeAddressList(p.get(`${prefix}src`)),
+    targets: decodeAddressList(p.get(`${prefix}tgt`)),
     types: csvList(p.get(`${prefix}type`)),
     directions: csvList(p.get(`${prefix}dir`)),
     dpts: csvList(p.get(`${prefix}dpt`)),

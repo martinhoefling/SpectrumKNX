@@ -49,15 +49,17 @@ interface ChartProps {
   showCurrentValueBand?: boolean;
   onTimeClick?: (ms: number) => void;
   onMarkedDotClick?: (dot: { key: string; address: string; timeMs: number }) => void;
+  onResumeLive?: () => void;
 }
 
 // Stands in for a chart: exposes what the Visualizer passes down, and its
 // root carries the same marker a real chart's does.
 vi.mock('./MixedChart', () => ({
-  MixedChart: ({ maxTime, showCurrentValueBand, onTimeClick, onMarkedDotClick }: ChartProps) => (
+  MixedChart: ({ maxTime, showCurrentValueBand, onTimeClick, onMarkedDotClick, onResumeLive }: ChartProps) => (
     <div data-chart-root data-testid="chart" data-max={maxTime} data-band={String(!!showCurrentValueBand)}>
       <span data-testid="dot" onMouseUp={() => onTimeClick?.(MIN + 1000)} />
       <button type="button" onClick={() => onMarkedDotClick?.({ key: markHit.key, address: '1/1/1', timeMs: MIN })}>mark dot</button>
+      <button type="button" onClick={() => onResumeLive?.()}>dblclick chart</button>
       <button type="button">legend</button>
     </div>
   ),
@@ -194,6 +196,20 @@ describe('Visualizer', () => {
       fireEvent.click(screen.getByTestId('chart'), { detail: 1 });
       act(() => { vi.advanceTimersByTime(1000); });
       expect(onPauseFollow).not.toHaveBeenCalled();
+    });
+
+    it('resumes live on a chart double-click when auto-paused', () => {
+      const onCatchUp = vi.fn();
+      renderVisualizer({ onCatchUp, following: false });
+      fireEvent.click(screen.getByText('dblclick chart'));
+      expect(onCatchUp).toHaveBeenCalledWith(undefined);
+    });
+
+    it('stays paused on a chart double-click when manually paused', () => {
+      const onCatchUp = vi.fn();
+      renderVisualizer({ onCatchUp, following: false, isManualPause: true });
+      fireEvent.click(screen.getByText('dblclick chart'));
+      expect(onCatchUp).not.toHaveBeenCalled();
     });
   });
 

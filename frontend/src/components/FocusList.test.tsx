@@ -450,6 +450,31 @@ test('Ctrl-click Compact refreshes sticky list and drops unselected leaves', () 
   expect(shown()).toEqual(['1/0/1']);
 });
 
+test('an empty Compact list turns Compact off', () => {
+  const shown = () => [...document.querySelectorAll('[data-focus-address]')].map(el => el.getAttribute('data-focus-address'));
+  function Harness() {
+    const [checkedOnly, setCheckedOnly] = useState(true);
+    const [focused, setFocused] = useState(['0/1/2']);
+    return (
+      <FocusList
+        {...renderListProps({
+          checkedOnly,
+          onCheckedOnlyChange: setCheckedOnly,
+          focused,
+          onFocusedChange: setFocused,
+        })}
+      />
+    );
+  }
+  render(<Harness />);
+  expect(shown()).toEqual(['0/1/2']);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Focus 0/1/2' }));
+  expect(shown()).toEqual(['0/1/2']);
+  fireEvent.click(screen.getByRole('button', { name: 'Compact' }), { ctrlKey: true });
+  expect(screen.getByRole('button', { name: 'Compact' })).toHaveAttribute('aria-pressed', 'false');
+  expect(shown()).toEqual(['0/1/2', '1/0/1', '2/0/1', '3/0/1']);
+});
+
 test('Compact ignores checkboxes, toggles and colours that belong to the other list', () => {
   renderList({
     focused: ['9.9.9'],

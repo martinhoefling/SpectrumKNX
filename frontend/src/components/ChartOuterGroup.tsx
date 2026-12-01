@@ -13,7 +13,9 @@ import {
  * Parent chart-area section from the visualizer header grouping: one attribute
  * frame that optically encloses the metric charts (binary / units / events).
  * Click the header to fold. Plain opens this group and closes siblings, or
- * closes only this group. Ctrl toggles this group. Alt folds down to the leaves.
+ * closes only this group. Ctrl toggles this group. Shift folds the siblings.
+ * Alt opens exclusively down to the leaves, or closes only this group down to the leaves.
+ * Ctrl-Alt folds only this group down to the leaves. Shift-Alt does that for the siblings.
  */
 export function ChartOuterGroup({
   label,

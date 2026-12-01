@@ -212,8 +212,3 @@ export function cycleMarkColorIndex(
 ): MarkColorIndexMap {
   return setMarkColorIndex(map, key, nextMarkColorIndex(map, key, inUse, preferredWhenUnset));
 }
-
-/** Drop every colour index. */
-export function clearAllMarkColorIndices(map: MarkColorIndexMap): MarkColorIndexMap {
-  return Object.keys(map).length === 0 ? map : {};
-}

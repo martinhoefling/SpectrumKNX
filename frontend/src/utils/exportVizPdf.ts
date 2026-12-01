@@ -43,6 +43,7 @@ function cssBackground(el: HTMLElement): string {
 
 function skipPrintChrome(node: HTMLElement): boolean {
   if (node.classList?.contains('chart-resize-handle')) return false;
+  if (node.classList?.contains('chart-share')) return false;
   return true;
 }
 

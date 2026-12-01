@@ -306,6 +306,56 @@ test('without a buffer the pane lists every project address it is given', () => 
   expect(screen.getByText('1/1/2')).toBeInTheDocument();
 });
 
+test('a loaded project lists every project address, not only buffer hits', () => {
+  const targets = [
+    { address: '1/1/1', name: 'Light' },
+    { address: '1/1/2', name: 'Blind' },
+  ];
+  const sources = [
+    { address: '1.1.1', name: 'Switch' },
+    { address: '1.1.2', name: 'Sensor' },
+  ];
+  const telegrams = [{ source_address: '1.1.1', target_address: '1/1/1' }, { source_address: '9.9.9', target_address: '9/9/9' }];
+  const { rerender } = render(
+    <FocusPanel {...base} projectLoaded targets={targets} sources={sources} telegrams={telegrams} />,
+  );
+  expect(screen.getByText('1/1/1')).toBeInTheDocument();
+  expect(screen.getByText('1/1/2')).toBeInTheDocument();
+  expect(screen.getByText('9/9/9')).toBeInTheDocument();
+
+  rerender(<FocusPanel {...base} projectLoaded focusTab="pa" targets={targets} sources={sources} telegrams={telegrams} />);
+  expect(screen.getByText('1.1.1')).toBeInTheDocument();
+  expect(screen.getByText('1.1.2')).toBeInTheDocument();
+  expect(screen.getByText('9.9.9')).toBeInTheDocument();
+});
+
+test('a loaded project still narrows to counterparts of an opposite-side toggle', () => {
+  render(
+    <FocusPanel
+      {...base}
+      projectLoaded
+      focusTab="pa"
+      targets={[
+        { address: '1/1/1', name: 'Light' },
+        { address: '1/1/2', name: 'Blind' },
+      ]}
+      sources={[
+        { address: '1.1.1', name: 'Switch' },
+        { address: '1.1.2', name: 'Sensor' },
+      ]}
+      visualizedGas={['1/1/1']}
+      telegrams={[
+        { source_address: '1.1.1', target_address: '1/1/1' },
+        { source_address: '1.1.2', target_address: '1/1/2' },
+        { source_address: '8.8.8', target_address: '1/1/1' },
+      ]}
+    />,
+  );
+  expect(screen.getByText('1.1.1')).toBeInTheDocument();
+  expect(screen.getByText('8.8.8')).toBeInTheDocument();
+  expect(screen.queryByText('1.1.2')).not.toBeInTheDocument();
+});
+
 test('a buffer lists observed GAs even when they are not in the project', () => {
   render(
     <FocusPanel

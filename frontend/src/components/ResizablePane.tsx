@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components -- pane metrics are shared with the shell */
 import React, { useCallback, useRef, useState } from 'react';
 import { getPref, setPref } from '../utils/prefs';
 import { MIN_PANE_WIDTH, clampPaneWidth } from '../utils/paneWidth';
@@ -20,10 +21,12 @@ export function filterPaneSeamColor(enabled: boolean, filtering: boolean): strin
 }
 
 /**
- * QI / QF / column-header bars and the FilterPanel search-options row.
- * Locked to the Quick-Info bar's natural height so those rows stay aligned.
+ * Column-header and visualization-ruler height.
+ * Matches the Quick-Info bar's content height (two framed lines at
+ * line-height 1.5). QI itself is not pinned to this — a fixed height plus
+ * overflow-x: hidden turns the extra pixels into a vertical scrollbar.
  */
-export const TABLE_BAR_H = 62;
+export const TABLE_BAR_H = 67;
 
 const readWidth = (prefKey: string): number | null => {
   const n = Number(getPref(prefKey));
@@ -77,18 +80,27 @@ export const ResizablePane: React.FC<ResizablePaneProps> = ({
     const startX = e.clientX;
     const startWidth = outerRef.current?.getBoundingClientRect().width ?? width ?? MIN_PANE_WIDTH;
     let latest = startWidth;
+    let raf = 0;
     const onMove = (ev: MouseEvent) => {
       const delta = atStart ? (startX - ev.clientX) : (ev.clientX - startX);
       latest = clampPaneWidth(startWidth + delta, window.innerWidth);
-      setWidth(latest);
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        setWidth(latest);
+      });
     };
     const onUp = () => {
       document.removeEventListener('mousemove', onMove);
       document.removeEventListener('mouseup', onUp);
       document.body.style.userSelect = '';
       document.body.style.cursor = '';
+      if (raf) cancelAnimationFrame(raf);
       setDragging(false);
-      if (latest !== startWidth) setPref(prefKey, String(latest));
+      if (latest !== startWidth) {
+        setWidth(latest);
+        setPref(prefKey, String(latest));
+      }
     };
     document.body.style.userSelect = 'none';
     document.body.style.cursor = 'col-resize';

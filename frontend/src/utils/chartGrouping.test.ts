@@ -164,7 +164,7 @@ describe('buildChartGroupIndex + sections', () => {
       ],
     );
     const sections = groupSeriesIntoSections(
-      [series('2/2/1'), series('1/1/1'), series('1/1/2')],
+      [series('2/2/1'), series('1/1/2'), series('1/1/1')],
       'hierarchy',
       index,
     );

@@ -296,8 +296,10 @@ export const KnxAddressTree: React.FC<KnxAddressTreeProps> = ({
   const sel = useSiblingSelection();
   /**
    * Plain opens this branch and closes siblings, or closes only this branch.
-   * Ctrl toggles this branch. Alt folds down to the leaves. Ctrl-Alt does that
-   * for the siblings. Shift does not fold. Nested state of closed siblings stays.
+   * Ctrl toggles this branch. Shift folds this branch and its siblings.
+   * Alt opens exclusively down to the leaves, or closes only this branch down to the leaves.
+   * Ctrl-Alt folds only this branch down to the leaves. Shift-Alt does that for the siblings.
+   * Nested state of closed siblings stays.
    */
   const toggleOpen = (target: OpenTarget, siblings: OpenTarget[], e?: React.MouseEvent) => {
     e?.preventDefault();

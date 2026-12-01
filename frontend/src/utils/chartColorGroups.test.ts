@@ -1,182 +1,109 @@
 import { beforeEach, describe, expect, test } from 'vitest';
+import { createElement } from 'react';
+import { render } from '@testing-library/react';
 import {
-  clearColorGroupExtras,
-  colorGroupLegendClick,
-  enforceColorGroupVisibility,
-  groupAddressesByColor,
-  isColorGroupExtra,
+  commitLegendSwatch,
+  legendSwatchAction,
+  legendSwatchTitle,
+  swatchColorFor,
+  toggleLegendSeries,
 } from './chartColorGroups';
 import { clearSeriesHidden, isSeriesHidden, setSeriesHidden } from './legendVisibility';
-
-const colorOf = (a: string) => ({
-  '1/1/1': 'blue',
-  '1/1/2': 'blue',
-  '1/1/3': 'red',
-  '1/1/4': 'blue',
-}[a] ?? a);
+import { eventDotRadiusCss } from './chartSeriesStyle';
+import { resetTargetColors, setTargetColor, TARGET_COLORS, useTargetColors } from './targetColors';
 
 beforeEach(() => {
   clearSeriesHidden(['1/1/1', '1/1/2', '1/1/3', '1/1/4']);
-  clearColorGroupExtras();
 });
 
-describe('groupAddressesByColor', () => {
-  test('keeps chart order inside each colour', () => {
-    const groups = groupAddressesByColor(['1/1/2', '1/1/3', '1/1/1'], colorOf);
-    expect([...groups.entries()]).toEqual([
-      ['blue', ['1/1/2', '1/1/1']],
-      ['red', ['1/1/3']],
-    ]);
-  });
-});
-
-describe('enforceColorGroupVisibility', () => {
-  test('hides later siblings that share a colour', () => {
-    expect(enforceColorGroupVisibility(['1/1/1', '1/1/2', '1/1/3'], colorOf)).toBe(true);
-    expect(isSeriesHidden('1/1/1')).toBe(false);
+describe('legend visibility', () => {
+  test('alt-click toggles only the clicked GA', () => {
+    const { visibility } = toggleLegendSeries('1/1/2');
+    expect(visibility.get('1/1/2')).toBe(false);
     expect(isSeriesHidden('1/1/2')).toBe(true);
-    expect(isSeriesHidden('1/1/3')).toBe(false);
-  });
-
-  test('keeps Ctrl-forced extras visible', () => {
-    enforceColorGroupVisibility(['1/1/1', '1/1/2'], colorOf);
-    colorGroupLegendClick('1/1/2', ['1/1/1', '1/1/2'], colorOf, { ctrlKey: true });
-    expect(isColorGroupExtra('1/1/2')).toBe(true);
-    expect(isSeriesHidden('1/1/2')).toBe(false);
-    expect(enforceColorGroupVisibility(['1/1/1', '1/1/2'], colorOf)).toBe(false);
     expect(isSeriesHidden('1/1/1')).toBe(false);
+
+    toggleLegendSeries('1/1/2');
     expect(isSeriesHidden('1/1/2')).toBe(false);
   });
 
-  test('promotes the first still-visible member when the primary was hidden', () => {
-    setSeriesHidden('1/1/1', true);
-    setSeriesHidden('1/1/2', false);
-    enforceColorGroupVisibility(['1/1/1', '1/1/2', '1/1/4'], colorOf);
-    expect(isSeriesHidden('1/1/1')).toBe(true);
-    expect(isSeriesHidden('1/1/2')).toBe(false);
-    expect(isSeriesHidden('1/1/4')).toBe(true);
-  });
-
-  test('does not revive a fully hidden colour group', () => {
-    setSeriesHidden('1/1/1', true);
-    setSeriesHidden('1/1/2', true);
-    setSeriesHidden('1/1/4', true);
-    expect(enforceColorGroupVisibility(['1/1/1', '1/1/2', '1/1/4'], colorOf)).toBe(false);
-    expect(isSeriesHidden('1/1/1')).toBe(true);
-    expect(isSeriesHidden('1/1/2')).toBe(true);
-    expect(isSeriesHidden('1/1/4')).toBe(true);
-  });
-});
-
-describe('colorGroupLegendClick', () => {
-  test('plain click on a hidden sibling switches the primary', () => {
-    enforceColorGroupVisibility(['1/1/1', '1/1/2'], colorOf);
-    const { visibility } = colorGroupLegendClick('1/1/2', ['1/1/1', '1/1/2'], colorOf, {});
-    expect([...visibility.entries()]).toEqual([
-      ['1/1/1', false],
-      ['1/1/2', true],
-    ]);
-    expect(isSeriesHidden('1/1/1')).toBe(true);
-    expect(isSeriesHidden('1/1/2')).toBe(false);
-  });
-
-  test('plain click shows only this GA', () => {
-    enforceColorGroupVisibility(['1/1/1', '1/1/2'], colorOf);
-    colorGroupLegendClick('1/1/1', ['1/1/1', '1/1/2'], colorOf, {});
-    expect(isSeriesHidden('1/1/1')).toBe(false);
-    expect(isSeriesHidden('1/1/2')).toBe(true);
-  });
-
-  test('plain click on a visible member shows only that GA', () => {
-    enforceColorGroupVisibility(['1/1/1', '1/1/2', '1/1/4'], colorOf);
-    colorGroupLegendClick('1/1/2', ['1/1/1', '1/1/2', '1/1/4'], colorOf, { ctrlKey: true });
-    colorGroupLegendClick('1/1/4', ['1/1/1', '1/1/2', '1/1/4'], colorOf, { ctrlKey: true });
-    expect(isSeriesHidden('1/1/1')).toBe(false);
-    expect(isSeriesHidden('1/1/2')).toBe(false);
-    expect(isSeriesHidden('1/1/4')).toBe(false);
-
-    const { visibility } = colorGroupLegendClick('1/1/2', ['1/1/1', '1/1/2', '1/1/4'], colorOf, {});
-    expect([...visibility.entries()]).toEqual([
-      ['1/1/1', false],
-      ['1/1/2', true],
-      ['1/1/4', false],
-    ]);
-    expect(isSeriesHidden('1/1/1')).toBe(true);
-    expect(isSeriesHidden('1/1/2')).toBe(false);
-    expect(isSeriesHidden('1/1/4')).toBe(true);
-    expect(isColorGroupExtra('1/1/2')).toBe(false);
-  });
-
-  test('ctrl-click shows a second blue without hiding the first', () => {
-    enforceColorGroupVisibility(['1/1/1', '1/1/2'], colorOf);
-    colorGroupLegendClick('1/1/2', ['1/1/1', '1/1/2'], colorOf, { ctrlKey: true });
-    expect(isSeriesHidden('1/1/1')).toBe(false);
-    expect(isSeriesHidden('1/1/2')).toBe(false);
-  });
-
-  test('meta-click matches ctrl for extras', () => {
-    enforceColorGroupVisibility(['1/1/1', '1/1/2'], colorOf);
-    colorGroupLegendClick('1/1/2', ['1/1/1', '1/1/2'], colorOf, { metaKey: true });
-    expect(isSeriesHidden('1/1/2')).toBe(false);
-    expect(isColorGroupExtra('1/1/2')).toBe(true);
-  });
-
-  test('plain click solos one GA; Ctrl toggles that series', () => {
-    colorGroupLegendClick('1/1/3', ['1/1/1', '1/1/3'], colorOf, {});
-    expect(isSeriesHidden('1/1/3')).toBe(false);
-    expect(isSeriesHidden('1/1/1')).toBe(true);
-    colorGroupLegendClick('1/1/3', ['1/1/1', '1/1/3'], colorOf, { ctrlKey: true });
-    expect(isSeriesHidden('1/1/3')).toBe(true);
-  });
-
-  test('plain click shows only this GA and hides every other series', () => {
-    enforceColorGroupVisibility(['1/1/1', '1/1/2', '1/1/3'], colorOf);
-    colorGroupLegendClick('1/1/2', ['1/1/1', '1/1/2', '1/1/3'], colorOf, { ctrlKey: true });
-    expect(isSeriesHidden('1/1/1')).toBe(false);
-    expect(isSeriesHidden('1/1/2')).toBe(false);
-    expect(isSeriesHidden('1/1/3')).toBe(false);
-
-    const { visibility } = colorGroupLegendClick(
-      '1/1/2',
-      ['1/1/1', '1/1/2', '1/1/3'],
-      colorOf,
-      {},
-    );
-    expect([...visibility.entries()]).toEqual([
-      ['1/1/1', false],
-      ['1/1/2', true],
-      ['1/1/3', false],
-    ]);
-    expect(isSeriesHidden('1/1/1')).toBe(true);
-    expect(isSeriesHidden('1/1/2')).toBe(false);
-    expect(isSeriesHidden('1/1/3')).toBe(true);
-    expect(isColorGroupExtra('1/1/2')).toBe(false);
-    expect(enforceColorGroupVisibility(['1/1/1', '1/1/2', '1/1/3'], colorOf)).toBe(false);
-    expect(isSeriesHidden('1/1/2')).toBe(false);
-    expect(isSeriesHidden('1/1/3')).toBe(true);
-  });
-
-  test('alt-click on a hidden GA promotes it and leaves other sections alone', () => {
-    enforceColorGroupVisibility(['1/1/1', '1/1/2'], colorOf, 'sec-a');
-    setSeriesHidden('1/1/3', false, 'sec-b');
-    colorGroupLegendClick('1/1/2', ['1/1/1', '1/1/2'], colorOf, { altKey: true }, 'sec-a');
-    expect(isSeriesHidden('1/1/1', 'sec-a')).toBe(true);
+  test('a click inside a selection applies to every selected GA', () => {
+    setSeriesHidden('1/1/1', true, 'sec-a');
+    const { visibility } = toggleLegendSeries('1/1/1', 'sec-a', ['1/1/1', '1/1/2']);
+    expect(visibility.get('1/1/1')).toBe(true);
+    expect(visibility.get('1/1/2')).toBe(true);
+    expect(isSeriesHidden('1/1/1', 'sec-a')).toBe(false);
     expect(isSeriesHidden('1/1/2', 'sec-a')).toBe(false);
-    expect(isSeriesHidden('1/1/3', 'sec-b')).toBe(false);
+    expect(isSeriesHidden('1/1/1', 'sec-b')).toBe(false);
+  });
+});
+
+describe('legend swatch', () => {
+  test('plain click paints, ctrl clears, alt hides, shift does nothing', () => {
+    expect(legendSwatchAction({}, true)).toBe('paint');
+    expect(legendSwatchAction({ ctrlKey: true }, true)).toBe('clear');
+    expect(legendSwatchAction({ metaKey: true }, true)).toBe('clear');
+    expect(legendSwatchAction({ altKey: true }, true)).toBe('hide');
+    expect(legendSwatchAction({ altKey: true }, false)).toBe('none');
+    expect(legendSwatchAction({ shiftKey: true }, true)).toBe('none');
+    expect(legendSwatchAction({ altKey: true, ctrlKey: true }, true)).toBe('none');
   });
 
-  test('same colour in different scopes (Untergruppen) stays independent', () => {
-    enforceColorGroupVisibility(['1/1/1', '1/1/2'], colorOf, 'sec-a');
-    expect(isSeriesHidden('1/1/1', 'sec-a')).toBe(false);
-    expect(isSeriesHidden('1/1/2', 'sec-a')).toBe(true);
+  test('an uncoloured swatch keeps its shown colour, a coloured one advances', () => {
+    expect(swatchColorFor('1/1/1', '#112233', {})).toBe('#112233');
+    expect(swatchColorFor('1/1/1', '#112233', { '1/1/1': TARGET_COLORS[0] })).toBe(TARGET_COLORS[1]);
+  });
 
-    // Other Untergruppe with the same Focus colour — not suppressed.
-    expect(enforceColorGroupVisibility(['1/1/4'], colorOf, 'sec-b')).toBe(false);
-    expect(isSeriesHidden('1/1/4', 'sec-b')).toBe(false);
+  test('painting and clearing leave visibility alone', () => {
+    setSeriesHidden('1/1/2', true);
+    setTargetColor('1/1/1', TARGET_COLORS[0]);
+    setTargetColor('1/1/2', TARGET_COLORS[0]);
+    const read = (address: string) => {
+      let color: string | undefined;
+      function Probe() {
+        color = useTargetColors()[address];
+        return null;
+      }
+      const view = render(createElement(Probe));
+      view.unmount();
+      return color;
+    };
+    try {
+      commitLegendSwatch(
+        'paint',
+        '1/1/2',
+        TARGET_COLORS[0],
+        { '1/1/1': TARGET_COLORS[0], '1/1/2': TARGET_COLORS[0] },
+        ['1/1/2'],
+      );
+      expect(isSeriesHidden('1/1/2')).toBe(true);
+      expect(isSeriesHidden('1/1/1')).toBe(false);
+      expect(read('1/1/2')).toBe(TARGET_COLORS[1]);
+      expect(legendSwatchTitle(true, true, true)).toBe(
+        'Next colour. Ctrl-click clears it. Alt-click shows this series',
+      );
 
-    colorGroupLegendClick('1/1/1', ['1/1/1', '1/1/2'], colorOf, {}, 'sec-a');
-    expect(isSeriesHidden('1/1/1', 'sec-a')).toBe(false);
-    expect(isSeriesHidden('1/1/2', 'sec-a')).toBe(true);
-    expect(isSeriesHidden('1/1/4', 'sec-b')).toBe(false);
+      commitLegendSwatch(
+        'clear',
+        '1/1/1',
+        TARGET_COLORS[0],
+        { '1/1/1': TARGET_COLORS[0], '1/1/2': TARGET_COLORS[1] },
+        ['1/1/1'],
+      );
+      expect(isSeriesHidden('1/1/1')).toBe(false);
+      expect(isSeriesHidden('1/1/2')).toBe(true);
+      expect(read('1/1/1')).toBeUndefined();
+    } finally {
+      resetTargetColors();
+    }
+  });
+});
+
+describe('event dot size', () => {
+  test('grows only when the GA has a colour', () => {
+    expect(eventDotRadiusCss(false, false)).toBe(2.5);
+    expect(eventDotRadiusCss(true, false)).toBe(3);
+    expect(eventDotRadiusCss(false, true)).toBe(8);
+    expect(eventDotRadiusCss(true, true)).toBe(9);
   });
 });

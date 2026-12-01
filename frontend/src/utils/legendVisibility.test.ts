@@ -6,7 +6,6 @@ import {
 } from './legendVisibility';
 
 afterEach(() => {
-  // The store is module-level session state; reset between tests.
   clearSeriesHidden(['1/1/1', '2/2/2', '3/3/3']);
 });
 
@@ -22,7 +21,6 @@ test('clearSeriesHidden resets visibility so a reselected target shows again (#2
   setSeriesHidden('1/1/1', true);
   setSeriesHidden('2/2/2', true);
 
-  // Deselecting 1/1/1 clears only its flag.
   clearSeriesHidden(['1/1/1']);
 
   expect(isSeriesHidden('1/1/1')).toBe(false);

@@ -32,7 +32,7 @@ export const CHART_GROUP_OPTIONS: { value: ChartGroupBy; label: string }[] = [
   { value: 'source', label: 'Source' },
   { value: 'line', label: 'Line' },
   { value: 'location', label: 'Location' },
-  { value: 'trades', label: 'Trades' },
+  { value: 'trades', label: 'Trade' },
   { value: 'hierarchy', label: 'Hierarchy' },
   { value: 'function', label: 'Function' },
 ];
@@ -341,14 +341,18 @@ export function compareChartSections(a: SectionRef, b: SectionRef): number {
   return sectionLabelCollator.compare(a.key, b.key);
 }
 
-/** Reorder series into contiguous sections; stable within a section. */
+function byGa(a: ChartSeries, b: ChartSeries): number {
+  return compareKnxAddress(a.address, b.address);
+}
+
+/** Reorder series into contiguous sections. GAs inside a section are in GA order. */
 export function groupSeriesIntoSections(
   series: readonly ChartSeries[],
   groupBy: ChartGroupBy,
   index: ChartGroupIndex,
 ): ChartSection[] {
   if (groupBy === 'none' || series.length === 0) {
-    return [{ key: '__all__', label: '', series: [...series] }];
+    return [{ key: '__all__', label: '', series: [...series].sort(byGa) }];
   }
 
   const order: string[] = [];
@@ -363,6 +367,7 @@ export function groupSeriesIntoSections(
     }
     sec.series.push(s);
   }
+  for (const sec of buckets.values()) sec.series.sort(byGa);
   return order.map(k => buckets.get(k)!).sort(compareChartSections);
 }
 

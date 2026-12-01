@@ -136,7 +136,7 @@ export function lastHitColumnTimes(
     picked.push(...take);
   }
 
-  let chosen = uniqueSorted(picked);
+  const chosen = uniqueSorted(picked);
   if (chosen.length <= maxColumns) return chosen;
   const first = all[0]!;
   const last = all[all.length - 1]!;

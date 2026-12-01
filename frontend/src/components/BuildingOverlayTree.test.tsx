@@ -61,7 +61,7 @@ const renderOverlay = (props: Partial<React.ComponentProps<typeof BuildingOverla
   const noop = () => {};
   return render(
     <BuildingOverlay
-      onClose={noop} onFilterDevice={noop} onFilterGAs={noop} onLastSeen={noop}
+      onFilterDevice={noop} onFilterGAs={noop} onLastSeen={noop}
       onVisualizeGAs={noop} onDeviceStatus={noop} {...props}
     />,
   );

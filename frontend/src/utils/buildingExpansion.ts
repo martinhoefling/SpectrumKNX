@@ -72,8 +72,9 @@ export type CaretClick = {
 
 /**
  * Subscribe a tree node to its persisted expand state.
- * The callback folds this caret. Pass sibling keys so plain-open closes them
- * and Ctrl-Alt folds them too. Shift does not fold.
+ * The callback folds this caret. Pass sibling keys so plain-open and Alt-open
+ * close them, and Shift folds them too. Alt writes this caret's descendants.
+ * Shift with Alt also writes the siblings' descendants.
  */
 export function useExpanded(
   key: string,
