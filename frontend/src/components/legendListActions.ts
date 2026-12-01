@@ -38,7 +38,7 @@ export function fireLegendAction(
   targets: readonly string[],
   gesture: ToggleGesture,
 ): void {
-  if (!actions || gesture.kind === 'none' || gesture.kind === 'invert') return;
+  if (!actions || gesture.kind === 'none') return;
   const fn = {
     filter: actions.onFilter,
     focus: actions.onFocus,
@@ -47,4 +47,24 @@ export function fireLegendAction(
     lastSeen: actions.onLastSeen,
   }[kind];
   fn?.(targets, gesture);
+}
+
+/**
+ * The same actions without navigation, for a legend outside the live Monitor
+ * (History Search): Alt alone does nothing and Ctrl+Alt toggles without
+ * leaving the current tab.
+ */
+export function withoutNavigation(actions: LegendListActions): LegendListActions {
+  const wrap = (fn: LegendListActions['onFilter']) => fn && ((targets: readonly string[], gesture: ToggleGesture) => {
+    if (gesture.kind === 'navigate') return;
+    fn(targets, gesture.kind === 'toggle' ? { ...gesture, navigate: false } : gesture);
+  });
+  return {
+    ...actions,
+    onFilter: wrap(actions.onFilter),
+    onFocus: wrap(actions.onFocus),
+    onFocusFilter: wrap(actions.onFocusFilter),
+    onVisualize: wrap(actions.onVisualize),
+    onLastSeen: wrap(actions.onLastSeen),
+  };
 }

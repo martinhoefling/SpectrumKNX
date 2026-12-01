@@ -5,30 +5,9 @@ import {
   checkboxGesture,
   focusIconGesture,
   focusIconTitle,
-  invertOthers,
   soloExclusiveTurnOn,
   toggleGesture,
 } from './toggleClick';
-
-describe('invertOthers', () => {
-  test('keeps the clicked id and flips every other domain member', () => {
-    expect(invertOthers(['a'], ['a', 'b', 'c'], 'a')).toEqual(['a', 'b', 'c']);
-    // b stays off; a and c flip off → empty
-    expect(invertOthers(['a', 'c'], ['a', 'b', 'c'], 'b')).toEqual([]);
-    // a stays off; b flips on
-    expect(invertOthers([], ['a', 'b'], 'a')).toEqual(['b']);
-  });
-
-  test('preserves domain order and drops current ids outside the domain', () => {
-    // a stays on; b flips on; z is outside the domain
-    expect(invertOthers(['z', 'a'], ['a', 'b'], 'a')).toEqual(['a', 'b']);
-  });
-
-  test('keeps several ids when given a list', () => {
-    // a stays on; b stays off; c flips on
-    expect(invertOthers(['a'], ['a', 'b', 'c'], ['a', 'b'])).toEqual(['a', 'c']);
-  });
-});
 
 describe('applyToggleMany', () => {
   test('additive on/off for several targets', () => {

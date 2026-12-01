@@ -4,7 +4,7 @@ import React from 'react';
 import App from './App';
 import { makeTelegram } from './test/telegramFactory';
 import { rebuildGaReadResponseIndex } from './utils/groupValueEvents';
-import { DEFAULT_UI_STATE, UI_STORAGE_KEY, saveUiState } from './utils/uiState';
+import { DEFAULT_UI_STATE, UI_STORAGE_KEY, loadUiState, saveUiState } from './utils/uiState';
 
 /**
  * Starts the app with the filter master off for this test (explicit unfiltered
@@ -454,4 +454,21 @@ test('send dock opens above the monitor header and is not another panel tab', as
   expect(dock).toHaveAttribute('aria-hidden', 'false');
   expect(await screen.findByText('Write to bus')).toBeInTheDocument();
   expect(dock!.contains(screen.getByText('Write to bus'))).toBe(true);
+});
+
+test('opening a shared view link leaves the stored plot and master switch alone', async () => {
+  const before = localStorage.getItem(UI_STORAGE_KEY);
+  saveUiState({ ...DEFAULT_UI_STATE, filtersEnabled: false, focusVisualizedGas: ['1/1/1'] });
+  window.history.replaceState(null, '', '/?view=viz&rel=1h&plot=2/2/2&tgt=2/2/2');
+  onTestFinished(() => {
+    window.history.replaceState(null, '', '/');
+    if (before === null) localStorage.removeItem(UI_STORAGE_KEY);
+    else localStorage.setItem(UI_STORAGE_KEY, before);
+  });
+  render(<App />);
+  // Past the 500 ms debounce of the UI-state save.
+  await act(() => new Promise<void>(r => setTimeout(r, 800)));
+  const stored = loadUiState();
+  expect(stored?.focusVisualizedGas).toEqual(['1/1/1']);
+  expect(stored?.filtersEnabled).toBe(false);
 });

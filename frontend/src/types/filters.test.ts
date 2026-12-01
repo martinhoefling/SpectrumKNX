@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { DEFAULT_FILTERS, READ_OUTCOME_ANSWERED_MULTI, READ_OUTCOME_ANSWERED_ONE, READ_OUTCOME_UNANSWERED, addressesFromSpMatchingTelegrams, adjustFilterCounts, answeredReadSelectionState, appliedFilterSets, appliedFilterSetsForFacets, buildTelegramMatchContext, categoryMasterState, clampQfDeltaToMax, clearCategorySelections, countFacetFilterOptions, countFilterOptions, countFilteredBufferOptions, countSelections, createFilterSet, dptKey, addFilterSet, pinDefaultFilterSet, removeFilterSet, ensureSoleFilterSetActive, deltaFlagsActive, effectiveDeltaContext, enabledFilters, ensureEmptyCategoriesDisabled, filterSetsFromFilters, filtersForFacetCounts, findFilterSetByName, focusAddressesFromAppliedFilters, hasActiveCategoryPower, hasActiveFilters, hasAnyFilterSetEnabled, isCategoryEnabled, isFilterDisabled, masterEnabledFromFilterSetTransition, matchesAnyFilterSet, matchesDpt, matchesTelegram, needFilteredBufferCounts, pruneDisabled, readTypeSelectionState, resolveFilterCounts, setAllCategoriesEnabled, spCapsQfDelta, spFilterLeavesNothing, syncCategoryPowers, TELEGRAM_LIST_FILTER_SET_NAME, toggleAnsweredReadParent, toggleCategoryEnabled, toggleFilterDisabled, toggleNamedFilterSetValue, toggleReadOutcome, toggleReadTypeParent, typesForHistoryApi, unionAppliedFilterAddresses, withFilterSetEnabledFromCategories, withTimeDelta, type FilterSection } from './filters';
+import { namedFilterWriteAdds, writeNamedFilterSetValues, DEFAULT_FILTERS, READ_OUTCOME_ANSWERED_MULTI, READ_OUTCOME_ANSWERED_ONE, READ_OUTCOME_UNANSWERED, addressesFromSpMatchingTelegrams, adjustFilterCounts, answeredReadSelectionState, appliedFilterSets, appliedFilterSetsForFacets, buildTelegramMatchContext, categoryMasterState, clampQfDeltaToMax, clearCategorySelections, countFacetFilterOptions, countFilterOptions, countFilteredBufferOptions, countSelections, createFilterSet, dptKey, addFilterSet, pinDefaultFilterSet, removeFilterSet, ensureSoleFilterSetActive, deltaFlagsActive, effectiveDeltaContext, enabledFilters, ensureEmptyCategoriesDisabled, filterSetsFromFilters, filtersForFacetCounts, findFilterSetByName, focusAddressesFromAppliedFilters, hasActiveCategoryPower, hasActiveFilters, hasAnyFilterSetEnabled, isCategoryEnabled, isFilterDisabled, masterEnabledFromFilterSetTransition, matchesAnyFilterSet, matchesDpt, matchesTelegram, needFilteredBufferCounts, pruneDisabled, readTypeSelectionState, resolveFilterCounts, setAllCategoriesEnabled, spCapsQfDelta, spFilterLeavesNothing, syncCategoryPowers, TELEGRAM_LIST_FILTER_SET_NAME, toggleAnsweredReadParent, toggleCategoryEnabled, toggleFilterDisabled, toggleNamedFilterSetValue, toggleReadOutcome, toggleReadTypeParent, typesForHistoryApi, unionAppliedFilterAddresses, withFilterSetEnabledFromCategories, withTimeDelta, type FilterSection } from './filters';
 
 describe('clearCategorySelections / syncCategoryPowers', () => {
   test('clears one category and forces empty Power off', () => {
@@ -1216,4 +1216,13 @@ describe('category on/off toggles', () => {
     expect(on.targets).toEqual(['1/0/1']);
     expect(on.disabledCategories).toEqual([]);
   });
+});
+
+test('namedFilterWriteAdds: only a write that adds a value counts', () => {
+  const empty = [createFilterSet({ id: 'a', name: 'Default' })];
+  const added = writeNamedFilterSetValues(empty, TELEGRAM_LIST_FILTER_SET_NAME, 'sources', ['1.1.5'], 'exclusive').sets;
+  expect(namedFilterWriteAdds(empty, added, TELEGRAM_LIST_FILTER_SET_NAME, 'sources')).toBe(true);
+  const removed = writeNamedFilterSetValues(added, TELEGRAM_LIST_FILTER_SET_NAME, 'sources', ['1.1.5'], 'exclusive').sets;
+  expect(namedFilterWriteAdds(added, removed, TELEGRAM_LIST_FILTER_SET_NAME, 'sources')).toBe(false);
+  expect(namedFilterWriteAdds(added, added, TELEGRAM_LIST_FILTER_SET_NAME, 'sources')).toBe(false);
 });

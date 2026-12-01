@@ -46,6 +46,8 @@ import { useThrottledValue } from './hooks/useThrottledValue';
 import { createTelegramFeed, TelegramFeedContext } from './hooks/telegramFeed';
 import { LatestTelegram } from './components/LatestTelegram';
 import { RateReadout, noteLastArrival, useRateMode } from './components/RateReadout';
+import { rateDisplayValue, rateWindowMs } from './utils/rateMode';
+import { withoutNavigation } from './components/legendListActions';
 import {
   type PauseMode,
   pauseModeForListFollow,
@@ -116,6 +118,7 @@ import {
   withFilterSetEnabledFromCategories,
   hasActiveFilters,
   masterEnabledFromFilterSetTransition,
+  namedFilterWriteAdds,
   TELEGRAM_LIST_FILTER_SET_NAME,
   BUILDING_STRUCTURE_FILTER_SET_NAME,
   LAST_SEEN_FILTER_SET_NAME,
@@ -325,29 +328,16 @@ function App() {
   const [focusFilterDevices, setFocusFilterDevices] = useState<string[]>(initialUiState.focusFilterDevices);
   const [sourceFocusOn, setSourceFocusOn] = useState(initialUiState.sourceFocusOn);
   const [targetFocusOn, setTargetFocusOn] = useState(initialUiState.targetFocusOn);
-  const sourceFocusFilterCountRef = useRef(initialUiState.focusFilterDevices.length);
-  const targetFocusFilterCountRef = useRef(initialUiState.focusFilterGas.length);
-  // First address turns the column filter on, the last turns it off.
+  // Removing the last Focus filter address turns the column filter off. The
+  // first address does not arm it (Alt on the focus-filter toggle does).
+  /* eslint-disable react-hooks/set-state-in-effect -- the power follows the list length */
   useEffect(() => {
-    const n = focusFilterDevices.length;
-    const prev = sourceFocusFilterCountRef.current;
-    sourceFocusFilterCountRef.current = n;
-    const power = focusPowerAfterCount(prev, n);
-    if (power == null) return;
-     
-    setSourceFocusOn(power);
-     
+    if (focusPowerAfterCount(focusFilterDevices.length) === false) setSourceFocusOn(false);
   }, [focusFilterDevices.length]);
   useEffect(() => {
-    const n = focusFilterGas.length;
-    const prev = targetFocusFilterCountRef.current;
-    targetFocusFilterCountRef.current = n;
-    const power = focusPowerAfterCount(prev, n);
-    if (power == null) return;
-     
-    setTargetFocusOn(power);
-     
+    if (focusPowerAfterCount(focusFilterGas.length) === false) setTargetFocusOn(false);
   }, [focusFilterGas.length]);
+  /* eslint-enable react-hooks/set-state-in-effect */
   const [focusGaSearch, setFocusGaSearch] = useState(initialUiState.focusGaSearch);
   const [focusDeviceSearch, setFocusDeviceSearch] = useState(initialUiState.focusDeviceSearch);
   const [focusGaCompact, setFocusGaCompact] = useState(initialUiState.focusGaCompact);
@@ -680,10 +670,18 @@ function App() {
   );
   // First set on ⇒ master on; last set off ⇒ master off.
   const filterSetsPowerRef = useRef<FilterSet[] | null>(null);
+  // Set by a filter-icon write (row, legend, building…) that added a value:
+  // the click should filter even while the master is off.
+  const masterOnAfterWriteRef = useRef(false);
   useEffect(() => {
     const prev = filterSetsPowerRef.current;
     filterSetsPowerRef.current = filterSets;
     if (prev === null) return;
+    if (masterOnAfterWriteRef.current) {
+      masterOnAfterWriteRef.current = false;
+      setFiltersEnabled(true);
+      return;
+    }
     const nextMaster = masterEnabledFromFilterSetTransition(prev, filterSets);
     if (nextMaster === null) return;
     setFiltersEnabled(nextMaster);
@@ -895,8 +893,10 @@ function App() {
       if (search === syncedSearchRef.current) return;
       // Showing or hiding the filter pane is layout, not a place to go back to.
       const layoutOnly = sameWorkspaceApartFromLayout(search, syncedSearchRef.current);
-      syncedSearchRef.current = search;
-      applyWorkspaceUrl(workspace, first || layoutOnly ? 'replace' : 'push');
+      // Over the URL budget the bar keeps its entry; only record what was written.
+      if (applyWorkspaceUrl(workspace, first || layoutOnly ? 'replace' : 'push')) {
+        syncedSearchRef.current = search;
+      }
     }, 500);
     return () => clearTimeout(handle);
   }, [initialView, activeTab, workspaceView, isFilterOpen, activeFilters, filterSets, activeFilterSetId, timeDelta, selectedVisualizationTargets, lastSeenAddresses, lastSeenMode]);
@@ -928,6 +928,10 @@ function App() {
       setSelectedVisualizationTargets(ws.plot);
       setLastSeenAddresses(ws.lastSeenAddresses);
       setLastSeenMode(ws.lastSeenMode);
+      // The Focus last-seen toggles are the base for the next toggle; keep
+      // them in step with the restored panel.
+      if (ws.lastSeenMode === 'pa') setFocusLastSeenDevices(ws.lastSeenAddresses);
+      else setFocusLastSeenGas(ws.lastSeenAddresses);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -936,6 +940,10 @@ function App() {
   // ── Persist UI Session State (#341) ──────────────────────────────────────────
   useEffect(() => {
     const handle = setTimeout(() => {
+      // A shared view link (view=viz/history) seeds the plot, the master switch
+      // and the tab from the link. Like the workspace URL save, keep those out
+      // of the user's own stored state so the next plain start is unchanged.
+      const shared = initialView != null;
       saveUiState({
         quickFilter: {
           open: quickFilterOpen,
@@ -946,13 +954,13 @@ function App() {
         listFollow,
         listAnchorKey,
         infoBarOpen,
-        sendPanelOpen: serverConfigLoaded ? isSendOpen : initialUiState.sendPanelOpen,
+        sendPanelOpen: !shared && serverConfigLoaded ? isSendOpen : initialUiState.sendPanelOpen,
         zoomRange,
         statsSearch,
         buildingSearch,
         lastSeenLimit,
         lastSeenLive,
-        filtersEnabled,
+        filtersEnabled: shared ? initialUiState.filtersEnabled : filtersEnabled,
         focusOpen: isFocusOpen,
         focusTab,
         focusGas,
@@ -967,7 +975,7 @@ function App() {
         focusFilterDevices,
         sourceFocusOn,
         targetFocusOn,
-        focusVisualizedGas: selectedVisualizationTargets,
+        focusVisualizedGas: shared ? initialUiState.focusVisualizedGas : selectedVisualizationTargets,
         visualizedDevices,
         focusLastSeenGas,
         focusLastSeenDevices,
@@ -1009,6 +1017,9 @@ function App() {
     focusLastSeenGas,
     focusLastSeenDevices,
     initialUiState.sendPanelOpen,
+    initialUiState.filtersEnabled,
+    initialUiState.focusVisualizedGas,
+    initialView,
   ]);
 
   // ── Rate Calculation Loop ───────────────────────────────────────────────────
@@ -1021,13 +1032,8 @@ function App() {
   useEffect(() => {
     if (rateMode === 'dt') return;
     const interval = setInterval(() => {
-      const now = Date.now();
-      let windowMs = 5000;
-      if (rateMode === 'm') windowMs = 60_000;
-      if (rateMode === 'h') windowMs = 3_600_000;
-      const count = countArrivalsSince(arrivalWindowRef.current, now - windowMs);
-      if (rateMode === 's') setBusRate(count / (windowMs / 1000));
-      else setBusRate(count);
+      const count = countArrivalsSince(arrivalWindowRef.current, Date.now() - rateWindowMs(rateMode));
+      setBusRate(rateDisplayValue(count, rateMode));
     }, 1000);
     return () => clearInterval(interval);
   }, [rateMode]);
@@ -1193,6 +1199,8 @@ function App() {
     setFilterSets(prev => {
       const { sets, activeId } = writeNamedFilterSetValues(prev, name, key, values, mode);
       pendingActiveFilterSetIdRef.current = activeId;
+      // Idempotent (StrictMode replays updaters): did this write add a value?
+      masterOnAfterWriteRef.current = namedFilterWriteAdds(prev, sets, name, key);
       return ensureSoleFilterSetActive(
         sets.map(s => ({ ...s, filters: clampQfDeltaToMax(withTimeDelta(s.filters, timeDelta)) })),
       );
@@ -1229,7 +1237,7 @@ function App() {
     gesture: ToggleGesture | undefined,
   ): { next: string[]; navigate: boolean } | null => {
     const g = gesture ?? { kind: 'toggle' as const, exclusive: true, navigate: false };
-    if (g.kind === 'none' || g.kind === 'invert') return null;
+    if (g.kind === 'none') return null;
     if (g.kind === 'navigate') return { next: prev, navigate: true };
     const turnOn = g.exclusive
       ? soloExclusiveTurnOn(prev, addresses)
@@ -1242,24 +1250,15 @@ function App() {
     mode: 'ga' | 'pa' = 'ga',
     gesture?: ToggleGesture,
   ) => {
+    // Computed from the current lists, not inside a state updater: updaters
+    // must stay pure (StrictMode replays them).
     const addresses = typeof address === 'string' ? [address] : address;
-    const apply = (prev: string[]) => applyAddressGesture(prev, addresses, gesture);
-    if (mode === 'pa') {
-      setVisualizedDevices(prev => {
-        const step = apply(prev);
-        if (!step) return prev;
-        if (step.navigate) queueMicrotask(() => { goMonitor(); setActivePanel('visualizer'); });
-        return step.next;
-      });
-    } else {
-      setSelectedVisualizationTargets(prev => {
-        const step = apply(prev);
-        if (!step) return prev;
-        if (step.navigate) queueMicrotask(() => { goMonitor(); setActivePanel('visualizer'); });
-        return step.next;
-      });
-    }
-  }, [goMonitor]);
+    const step = applyAddressGesture(mode === 'pa' ? visualizedDevices : selectedVisualizationTargets, addresses, gesture);
+    if (!step) return;
+    if (mode === 'pa') setVisualizedDevices(step.next);
+    else setSelectedVisualizationTargets(step.next);
+    if (step.navigate) { goMonitor(); setActivePanel('visualizer'); }
+  }, [goMonitor, visualizedDevices, selectedVisualizationTargets]);
 
   const handleRowFocus = useCallback((
     address: string | readonly string[],
@@ -1267,15 +1266,12 @@ function App() {
     gesture?: ToggleGesture,
   ) => {
     const addresses = typeof address === 'string' ? [address] : address;
-    const apply = (prev: string[]) => applyAddressGesture(prev, addresses, gesture);
-    const setter = mode === 'pa' ? setFocusDevices : setFocusGas;
-    setter(prev => {
-      const step = apply(prev);
-      if (!step) return prev;
-      if (step.navigate) queueMicrotask(() => { setFocusTab(mode); setIsFocusOpen(true); });
-      return step.next;
-    });
-  }, []);
+    const step = applyAddressGesture(mode === 'pa' ? focusDevices : focusGas, addresses, gesture);
+    if (!step) return;
+    if (mode === 'pa') setFocusDevices(step.next);
+    else setFocusGas(step.next);
+    if (step.navigate) { setFocusTab(mode); setIsFocusOpen(true); }
+  }, [focusDevices, focusGas]);
 
   const handleRowFocusFilter = useCallback((
     address: string | readonly string[],
@@ -1283,24 +1279,20 @@ function App() {
     gesture?: ToggleGesture,
   ) => {
     const addresses = typeof address === 'string' ? [address] : address;
-    const setter = mode === 'pa' ? setFocusFilterDevices : setFocusFilterGas;
-    setter(prev => {
-      const step = applyAddressGesture(prev, addresses, gesture);
-      if (!step) return prev;
-      const armed = (gesture?.kind === 'navigate' ? prev : step.next).length > 0;
-      if (gesture?.kind === 'navigate' || gesture?.kind === 'toggle' && gesture.navigate) {
-        queueMicrotask(() => {
-          goMonitor();
-          setActivePanel('list');
-          if (armed) {
-            if (mode === 'pa') setSourceFocusOn(true);
-            else setTargetFocusOn(true);
-          }
-        });
+    const prev = mode === 'pa' ? focusFilterDevices : focusFilterGas;
+    const step = applyAddressGesture(prev, addresses, gesture);
+    if (!step) return;
+    if (mode === 'pa') setFocusFilterDevices(step.next);
+    else setFocusFilterGas(step.next);
+    if (step.navigate) {
+      goMonitor();
+      setActivePanel('list');
+      if ((gesture?.kind === 'navigate' ? prev : step.next).length > 0) {
+        if (mode === 'pa') setSourceFocusOn(true);
+        else setTargetFocusOn(true);
       }
-      return step.next;
-    });
-  }, [goMonitor]);
+    }
+  }, [goMonitor, focusFilterDevices, focusFilterGas]);
 
   const openSettings = useCallback(() => openWorkspaceSettings(), [openWorkspaceSettings]);
 
@@ -1482,24 +1474,14 @@ function App() {
     gesture?: ToggleGesture,
   ) => {
     const addresses = typeof address === 'string' ? [address] : [...address];
-    const setter = mode === 'ga' ? setFocusLastSeenGas : setFocusLastSeenDevices;
-    setter(prev => {
-      const step = applyAddressGesture(prev, addresses, gesture);
-      if (!step) return prev;
-      if (step.navigate) {
-        queueMicrotask(() => {
-          setLastSeenMode(mode);
-          setLastSeenAddresses(step.next);
-          goMonitor();
-          setActivePanel('lastseen');
-        });
-      } else {
-        setLastSeenMode(mode);
-        setLastSeenAddresses(step.next);
-      }
-      return step.next;
-    });
-  }, [goMonitor]);
+    const step = applyAddressGesture(mode === 'ga' ? focusLastSeenGas : focusLastSeenDevices, addresses, gesture);
+    if (!step) return;
+    if (mode === 'ga') setFocusLastSeenGas(step.next);
+    else setFocusLastSeenDevices(step.next);
+    setLastSeenMode(mode);
+    setLastSeenAddresses(step.next);
+    if (step.navigate) { goMonitor(); setActivePanel('lastseen'); }
+  }, [goMonitor, focusLastSeenGas, focusLastSeenDevices]);
 
   // Legend filter icon: same gestures as the telegram-list filter, on the
   // Visualization set's targets.
@@ -1544,6 +1526,10 @@ function App() {
     handleQuickVisualize,
     handleQuickLastSeen,
   ]);
+
+  // History Search keeps its own tab: its legend toggles never navigate to the
+  // live Monitor.
+  const historyLegendActions = useMemo(() => withoutNavigation(legendActions), [legendActions]);
 
   // Time-Delta-Context window, now edited from the telegram list's DELTA TIME
   // quick-filter cell rather than the filter pane (#309, #371).
@@ -1992,7 +1978,7 @@ function App() {
             onOpenSettings={openWorkspaceSettings}
             projectLoaded={projectStatus?.project_loaded}
             building={building}
-            legendActions={legendActions}
+            legendActions={historyLegendActions}
             selectedVisualizationTargets={selectedVisualizationTargets}
             onVisualizationTargetsChange={setSelectedVisualizationTargets}
             initialView={initialView}

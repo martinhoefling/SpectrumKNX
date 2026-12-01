@@ -17,7 +17,6 @@ import {
   applyToggleMany,
   checkboxGesture,
   checkboxTitle,
-  invertOthers,
   soloExclusiveTurnOn,
   toggleGesture,
   type ToggleGesture,
@@ -149,7 +148,7 @@ const FocusRow = memo(function FocusRow({
   const name = (entry.name ?? '').trim();
   const addrRole = mode === 'ga' ? 'target' : 'source';
   const onFocus = (gesture: ToggleGesture) => actions.focus(address, gesture);
-  // Checkbox: additive toggle / Alt inverts others.
+  // Checkbox: additive toggle.
   const onCheck = (gesture: ToggleGesture) =>
     onFocus(gesture.kind === 'toggle' ? { ...gesture, exclusive: false } : gesture);
   const onQuickFilter = (gesture: ToggleGesture) => actions.quickFilter(address, gesture);
@@ -460,8 +459,8 @@ export const FocusList: React.FC<FocusListProps> = ({
     }
   };
 
-  // Visible leaf addresses (after search / Compact / Verdichten) — Alt-invert domain
-  // and Shift-click selection range.
+  // Visible leaf addresses (after search / Compact / Verdichten): the
+  // Shift-click selection range.
   const shownAddresses = useMemo(
     () => [...pinned, ...rest].map(entry => entry.address),
     [pinned, rest],
@@ -510,14 +509,6 @@ export const FocusList: React.FC<FocusListProps> = ({
   ) => {
     if (gesture.kind === 'none') return;
     const targets = targetsFor(address);
-    if (gesture.kind === 'invert') {
-      const next = invertOthers(current, shownAddressesRef.current, targets);
-      if (anchor && (next.length !== current.length || next.some((item, index) => item !== current[index]))) {
-        rememberAnchor(address);
-      }
-      apply(next);
-      return;
-    }
     if (gesture.kind === 'toggle') {
       let turnOn = !current.includes(address);
       if (gesture.exclusive) turnOn = soloExclusiveTurnOn(current, targets);
@@ -547,7 +538,7 @@ export const FocusList: React.FC<FocusListProps> = ({
   const handlers: FocusRowActions = {
     focus: (address, gesture) => commit(address, focused, onFocusedChange, gesture, onNavigateFocus, true),
     quickFilter: (address, gesture) => {
-      if (gesture.kind === 'none' || gesture.kind === 'invert') return;
+      if (gesture.kind === 'none') return;
       const targets = targetsFor(address);
       if (gesture.kind === 'navigate') {
         if (onFocusFilterNavigate) onFocusFilterNavigate(quickFilter.length > 0);
