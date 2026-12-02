@@ -278,7 +278,7 @@ interface FilterPanelProps {
    */
   onFocusFilterNavigate?: (mode: 'ga' | 'pa', armed: boolean) => void;
   onNavigateVisualizer?: () => void;
-  onNavigateLastSeen?: (mode: 'ga' | 'pa') => void;
+  onNavigateLastSeen?: () => void;
   /**
    * Whether an ETS project is loaded. Source/target/DPT options are derived from
    * the project, so when it's absent (e.g. Home Assistant companion mode without
@@ -2306,7 +2306,7 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
     if (kind === 'focus') onNavigateFocus?.(mode);
     else if (kind === 'focusFilter') onFocusFilterNavigate?.(mode, armed);
     else if (kind === 'visualize') onNavigateVisualizer?.();
-    else onNavigateLastSeen?.(mode);
+    else onNavigateLastSeen?.();
   };
 
   const runLeafToggle = (

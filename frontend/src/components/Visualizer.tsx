@@ -400,7 +400,7 @@ function collectPlotRuleSpans(
     pushRuleBox(next, viewport, hostTop, viewTop, viewBottom);
     let node: HTMLElement | null = viewport;
     while (node && node !== root) {
-      let prev = node.previousElementSibling;
+      let prev: Element | null = node.previousElementSibling;
       while (prev instanceof HTMLElement && prev.getBoundingClientRect().height < 1) {
         prev = prev.previousElementSibling;
       }

@@ -55,7 +55,6 @@ import {
 } from '../utils/chartMarkedDots';
 import type { MarkColorIndexMap } from '../utils/markColors';
 import {
-  CHART_RESIZE_HANDLE_CSS,
   clampChartSpan,
   readChartHeight,
   resolveChartViewport,
@@ -853,9 +852,8 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
         flex: pinTimeAxis ? '0 0 auto' : undefined,
         height: (!embedded && !flowBand) ? (pinTimeAxis ? lanesHeight : contentHeight) : undefined,
         minHeight: (!embedded && !flowBand) ? (pinTimeAxis ? lanesHeight : contentHeight) : undefined,
-        overflow: pinTimeAxis ? 'hidden' : undefined,
         minWidth: 0,
-        overflow: bandMode != null ? 'hidden' : undefined,
+        overflow: pinTimeAxis || bandMode != null ? 'hidden' : undefined,
         display: flowBand ? 'flex' : undefined,
         flexDirection: flowBand && (legendPlace === 'right' || legendPlace === 'in-right') ? 'row-reverse' : undefined,
         alignItems: 'flex-start',
@@ -1099,7 +1097,6 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
         ) : undefined}
       />
       {!collapsed && body}
-      <style>{CHART_RESIZE_HANDLE_CSS}</style>
     </div>
   );
 };

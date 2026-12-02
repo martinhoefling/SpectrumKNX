@@ -57,7 +57,6 @@ export interface VisuViewState {
   plot: string[];
   visualizedDevices: string[];
   zoomRange: [number, number] | null;
-  targetSearch: string;
 }
 
 export interface MonitorView {
@@ -150,7 +149,7 @@ export function defaultListViewState(columnConfig?: Partial<ListColumnConfig>): 
 }
 
 export function defaultVisuViewState(plot?: string[]): VisuViewState {
-  return { plot: [...(plot ?? [])], visualizedDevices: [], zoomRange: null, targetSearch: '' };
+  return { plot: [...(plot ?? [])], visualizedDevices: [], zoomRange: null };
 }
 
 export interface SeedMonitorCatalogOpts {
@@ -445,7 +444,6 @@ function sanitizeVisuState(v: unknown): VisuViewState {
     plot: strArray(v.plot),
     visualizedDevices: strArray(v.visualizedDevices),
     zoomRange,
-    targetSearch: typeof v.targetSearch === 'string' ? v.targetSearch : '',
   };
 }
 

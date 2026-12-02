@@ -56,7 +56,6 @@ import {
 } from '../utils/chartMarkedDots';
 import type { MarkColorIndexMap } from '../utils/markColors';
 import {
-  CHART_RESIZE_HANDLE_CSS,
   clampChartSpan,
   readChartHeight,
   resolveChartViewport,
@@ -896,9 +895,8 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
         minHeight: (!embedded && !flowBand) ? (pinTimeAxis ? lanesHeight : contentHeight) : undefined,
         // The legend starts one row-gap down so it lines up with the bars, and
         // that gap must not lengthen the scrollport once every GA is in view.
-        overflow: pinTimeAxis ? 'hidden' : undefined,
         minWidth: 0,
-        overflow: bandMode != null ? 'hidden' : undefined,
+        overflow: pinTimeAxis || bandMode != null ? 'hidden' : undefined,
         display: flowBand ? 'flex' : undefined,
         flexDirection: flowBand && (legendPlace === 'right' || legendPlace === 'in-right') ? 'row-reverse' : undefined,
         alignItems: 'flex-start',
@@ -1206,7 +1204,6 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
         ) : undefined}
       />
       {!collapsed && body}
-      <style>{CHART_RESIZE_HANDLE_CSS}</style>
     </div>
   );
 };

@@ -137,8 +137,9 @@ export function initMonitorCatalog(input: InitMonitorCatalogInput): MonitorCatal
   for (const view of catalog.views) {
     if (view.type !== 'list' || !view.list) continue;
     if (getPref(listPrefKey(view.id, 'visibleColumns')) === null) continue;
-    const { visible } = readListColumnConfig(view.id, []);
-    catalog = patchListView(catalog, view.id, l => ({ ...l, columnConfig: { ...l.columnConfig, visible } }));
+    // Full columnConfig from namespaced prefs is the catalog SoT seed (A1).
+    const columnConfig = readListColumnConfig(view.id, view.list.columnConfig.order);
+    catalog = patchListView(catalog, view.id, l => ({ ...l, columnConfig }));
   }
 
   const ws = input.workspace;

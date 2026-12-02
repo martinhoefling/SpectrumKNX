@@ -46,7 +46,6 @@ import {
 } from '../utils/chartCollapsed';
 import { CHART_HEIGHT_HANDLE_TITLE, useChartHeightFit } from '../utils/chartHeightFit';
 import {
-  CHART_RESIZE_HANDLE_CSS,
   DEFAULT_CHART_HEIGHT,
   clampChartSpan,
   readChartHeight,
@@ -1472,7 +1471,7 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
             height: 'auto' as const,
             maxHeight: Math.max(0, viewportHeight - PLOT_TOP - xAxisSize),
             overflowY: (series.length * legendPitch > viewportHeight - PLOT_TOP - xAxisSize + 1
-              ? 'auto' : 'hidden') as const,
+              ? 'auto' as const : 'hidden' as const),
           } : null),
         };
         return (
@@ -1669,7 +1668,6 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
         }}
       >
         {body}
-        <style>{CHART_RESIZE_HANDLE_CSS}</style>
       </div>
     );
   }
@@ -1699,7 +1697,6 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
         trailing={headerTrailing}
       />
       {!collapsed && body}
-      <style>{CHART_RESIZE_HANDLE_CSS}</style>
     </div>
   );
 };

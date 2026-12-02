@@ -45,7 +45,7 @@ export function monitorCenterMinWidthPx(input: {
  */
 export function longestExtraEarWidthPx(
   names: readonly string[],
-  overlapPx = DEFAULT_EAR_OVERLAP_PX,
+  _overlapPx = DEFAULT_EAR_OVERLAP_PX,
 ): number {
   let max = 0;
   for (const name of names) {

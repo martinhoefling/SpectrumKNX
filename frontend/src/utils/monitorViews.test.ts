@@ -41,7 +41,7 @@ describe('defaults', () => {
 
   test('default visu state', () => {
     expect(defaultVisuViewState(['1/1/1'])).toEqual({
-      plot: ['1/1/1'], visualizedDevices: [], zoomRange: null, targetSearch: '',
+      plot: ['1/1/1'], visualizedDevices: [], zoomRange: null,
     });
   });
 });
@@ -420,7 +420,7 @@ describe('sanitizeMonitorCatalog', () => {
         },
       }, {
         id: 'v', type: 'visualizer', name: 'V',
-        visu: { plot: ['p', 1], zoomRange: [1, 'x'], targetSearch: 7 },
+        visu: { plot: ['p', 1], zoomRange: [1, 'x'] },
       }],
     });
     const l = findView(c, 'x')!.list!;
@@ -439,7 +439,7 @@ describe('sanitizeMonitorCatalog', () => {
     const v = findView(c, 'v')!.visu!;
     expect(v.plot).toEqual(['p']);
     expect(v.zoomRange).toBeNull();
-    expect(v.targetSearch).toBe('');
+    expect(v.visualizedDevices).toEqual([]);
   });
 
   test('always has at least one additional list', () => {

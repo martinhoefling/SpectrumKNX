@@ -376,6 +376,18 @@ interface TelegramTableProps {
    */
   columnPrefNamespace?: string;
   /**
+   * When the table writes order / widths / fix / line-order / repeat-blank,
+   * also report the patch so the host can keep catalog SoT in sync (A1).
+   * Prefs are still written here; the host mirrors into `columnConfig`.
+   */
+  onColumnLayoutChange?: (patch: {
+    order?: string[];
+    widths?: Record<string, number>;
+    lineOrder?: unknown;
+    repeatBlank?: string[];
+    fixColumn?: string | null;
+  }) => void;
+  /**
    * Ideal center width so every column fits at its current width (rail +
    * columns). Overlay scrollbars do not add gutter. Used by the monitor row
    * layout — column widths themselves are never changed on window resize.
@@ -1439,7 +1451,7 @@ const RowCells = React.memo(function RowCells({
                   const step = rowToggle(e, actions, rowKey, 'target', t.target_address);
                   if (step) actions.quickFilter('targets', step.values, step.gesture);
                 }}
-                title="Toggle target filter (Telegram List)"
+                title={targetToggleTitle(targetName)}
               >
                 {ICON_FILTER}
                 {ICON_CANCEL}
@@ -1762,6 +1774,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   viewDeleteControl,
   onFilterStatusSeamTopChange,
   columnPrefNamespace,
+  onColumnLayoutChange,
   onSheetMinWidthChange,
 }) => {
   // Column layout prefs live under `list.<namespace>.*` when a namespace is
@@ -1818,14 +1831,16 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   const persistFixColumn = useCallback((next: string | null) => {
     setFixColumn(next);
     setPref(fixColumnPrefKey, JSON.stringify(next));
-  }, [fixColumnPrefKey]);
+    onColumnLayoutChange?.({ fixColumn: next });
+  }, [fixColumnPrefKey, onColumnLayoutChange]);
   const toggleLineOrder = useCallback((id: LineOrderCol) => {
     setLineOrders(prev => {
       const next = { ...prev, [id]: prev[id] === 'swapped' ? 'natural' : 'swapped' };
       setPref(lineOrderPrefKey, JSON.stringify(next));
+      onColumnLayoutChange?.({ lineOrder: next });
       return next;
     });
-  }, [lineOrderPrefKey]);
+  }, [lineOrderPrefKey, onColumnLayoutChange]);
   // TIME / VALUE facets are display-only (no quick-filter coupling) but shared
   // by the whole column: one assignment, every row follows it.
   const [timeFacets, setTimeFacets] = useState<DateTimeFacet[]>(() => [...DATE_TIME_FACETS]);
@@ -1849,11 +1864,12 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
       setColumnOrder(prev => {
         const next = moveColumn(prev, draggingColumn, target, side);
         writeColumnOrderPref(next, orderPrefKey);
+        onColumnLayoutChange?.({ order: next });
         return next;
       });
     }
     endColumnDrag();
-  }, [draggingColumn, endColumnDrag, orderPrefKey]);
+  }, [draggingColumn, endColumnDrag, orderPrefKey, onColumnLayoutChange]);
 
   const widthFor = useCallback(
     (id: ColId) => columnWidths[id] ?? COLUMNS.find(c => c.id === id)!.defaultWidth,
@@ -1862,7 +1878,8 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
 
   const persistWidths = useCallback((widths: Record<string, number>) => {
     setPref(widthsPrefKey, JSON.stringify(widths));
-  }, [widthsPrefKey]);
+    onColumnLayoutChange?.({ widths });
+  }, [widthsPrefKey, onColumnLayoutChange]);
 
   const handleResizeStart = useCallback((e: React.MouseEvent, col: ColumnDef) => {
     e.preventDefault();
@@ -2733,10 +2750,12 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
-      setPref(repeatBlankPrefKey, JSON.stringify([...next]));
+      const list = [...next];
+      setPref(repeatBlankPrefKey, JSON.stringify(list));
+      onColumnLayoutChange?.({ repeatBlank: list });
       return next;
     });
-  }, [repeatBlankPrefKey]);
+  }, [repeatBlankPrefKey, onColumnLayoutChange]);
 
   // Alt-click only toggles the display mode — sorting stays on a plain click.
   const applyAltColumnHeader = useCallback((col: ColumnDef) => {

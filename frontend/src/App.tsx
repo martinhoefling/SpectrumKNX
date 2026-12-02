@@ -42,7 +42,10 @@ import {
   HISTORY_LIST_ID,
   copyListColumnPrefs,
   listPrefKey,
+  readListColumnConfig,
+  writeListColumnConfig,
 } from './utils/listColumnPrefs';
+import type { ListColumnConfig } from './utils/monitorViews';
 import {
   initMonitorCatalog,
   patchListView,
@@ -65,6 +68,7 @@ import {
   listAnchorOfView,
   switchActiveView,
 } from './utils/viewSwitch';
+import { PERSIST_DEBOUNCE_MS } from './utils/persistDebounce';
 import {
   EMPTY_LIST_SELECTION_MAP,
   LIST_SELECTION_ACCESSORS,
@@ -83,7 +87,7 @@ import { countArrivalsSince, createArrivalWindow, lastArrival, pushArrival } fro
 import { filtersVisibleRows } from './utils/selectVisibleTelegrams';
 import { markReasonsForList } from './utils/markReasons';
 import { applyToggleMany, flashLoss, lossGesture, soloExclusiveTurnOn, type ToggleGesture } from './utils/toggleClick';
-import { Play, Pause, Download, Trash2, LineChart, ChevronLeft, ChevronRight, AlertTriangle, Sun, Moon, Monitor, Sparkles, List, Search, Send } from 'lucide-react';
+import { Play, Pause, Download, Trash2, ChevronLeft, ChevronRight, AlertTriangle, Sun, Moon, Monitor, Sparkles, Search, Send } from 'lucide-react';
 import { getPref, setPref } from './utils/prefs';
 import { getLabel, getFileName } from './utils/labels';
 import { useTheme } from './hooks/useTheme';
@@ -1035,7 +1039,7 @@ function App() {
       if (applyWorkspaceUrl(workspace, first || layoutOnly ? 'replace' : 'push')) {
         syncedSearchRef.current = search;
       }
-    }, 500);
+    }, PERSIST_DEBOUNCE_MS);
     return () => clearTimeout(handle);
   }, [initialView, activeTab, workspaceView, activeView.id, isFilterOpen, activeFilters, filterSets, activeFilterSetId, timeDelta, selectedVisualizationTargets]);
 
@@ -1136,7 +1140,7 @@ function App() {
         focusLastSeenDevices: [],
         monitorCatalog,
       });
-    }, 500);
+    }, PERSIST_DEBOUNCE_MS);
     return () => clearTimeout(handle);
   }, [
     catalog,
@@ -1279,18 +1283,29 @@ function App() {
   }, [isPaused, setCachePaused]);
 
   const toggleColumn = useCallback((col: string) => {
-    const current = findView(catalogRef.current, listCtxId)?.list?.columnConfig.visible ?? defaultVisibleColumns();
-    const next = { ...current, [col]: !current[col] };
-    setPref(listPrefKey(listCtxId, 'visibleColumns'), JSON.stringify(next));
-    patchList(listCtxId, l => ({ ...l, columnConfig: { ...l.columnConfig, visible: next } }));
+    patchList(listCtxId, l => {
+      const visible = { ...l.columnConfig.visible, [col]: !l.columnConfig.visible[col] };
+      const columnConfig = { ...l.columnConfig, visible };
+      writeListColumnConfig(listCtxId, columnConfig);
+      return { ...l, columnConfig };
+    });
   }, [listCtxId, patchList]);
   const toggleHistoryColumn = useCallback((col: string) => {
     setHistoryVisibleColumns(prev => {
-      const next = { ...prev, [col]: !prev[col] };
-      setPref(listPrefKey(HISTORY_LIST_ID, 'visibleColumns'), JSON.stringify(next));
-      return next;
+      const visible = { ...prev, [col]: !prev[col] };
+      const cfg = readListColumnConfig(HISTORY_LIST_ID, []);
+      writeListColumnConfig(HISTORY_LIST_ID, { ...cfg, visible });
+      return visible;
     });
   }, []);
+  /** Mirror TT layout prefs into the catalog SoT (A1). */
+  const handleColumnLayoutChange = useCallback((patch: Partial<ListColumnConfig>) => {
+    patchList(listCtxId, l => {
+      const columnConfig = { ...l.columnConfig, ...patch };
+      writeListColumnConfig(listCtxId, columnConfig);
+      return { ...l, columnConfig };
+    });
+  }, [listCtxId, patchList]);
 
   // ── Per-list selection (M5) ─────────────────────────────────────────────────
   // Mouse selection and Δt flags of each list view, by list id. The shown
@@ -2143,10 +2158,6 @@ function App() {
   const navigateToTarget = useCallback(() => {
     openView(catalogRef.current.activeTargetId);
   }, [openView]);
-  const navigateTargetMode = useCallback((mode: 'ga' | 'pa') => {
-    void mode;
-    navigateToTarget();
-  }, [navigateToTarget]);
   const navigateToList = useCallback(() => {
     openView(listCtxId);
   }, [openView, listCtxId]);
@@ -2454,6 +2465,9 @@ function App() {
       mo.disconnect();
       window.removeEventListener('resize', recompute);
     };
+    // Layout-structure deps only: live traffic (counts, rate, pause) changes the
+    // pill's text width, which the ResizeObserver on the pill already catches
+    // without tearing down observers (~1 Hz churn under bus traffic).
   }, [
     isMonitorOpen,
     wsChromeOverlayEl,
@@ -2466,15 +2480,6 @@ function App() {
     catalog.activeViewId,
     writeEnabled,
     sendDockOpen,
-    listIsFiltered,
-    liveTelegrams.length,
-    filteredLiveTelegrams.length,
-    rateMode,
-    busRate,
-    isHistoryLoading,
-    historyLoadError,
-    bufferFull,
-    pauseMode,
   ]);
 
   // FLIP wander: header home ↔ under brand (host switch would otherwise jump).
@@ -3383,7 +3388,7 @@ function App() {
                     onLastSeenChange={handleLeafTargetChange}
                     onNavigateFocus={navigateFocus}
                     onNavigateVisualizer={navigateToVisualizer}
-                    onNavigateLastSeen={navigateTargetMode}
+                    onNavigateLastSeen={navigateToTarget}
                     projectLoaded={projectStatus?.project_loaded}
                     building={building}
                     onUploadProject={openSettings}
@@ -3611,6 +3616,7 @@ function App() {
                     <TelegramTable
                     key={listCtxId}
                     columnPrefNamespace={listCtxId}
+                    onColumnLayoutChange={handleColumnLayoutChange}
                     headerLeading={listHeaderLeading}
                     headerTrailing={listHeaderTrailing}
                     viewDeleteControl={viewDeleteControl}
