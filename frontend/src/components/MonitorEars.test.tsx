@@ -435,6 +435,56 @@ describe('MonitorEars', () => {
     expect(screen.getByRole('button', { name: 'More views' })).toBeInTheDocument();
   });
 
+  test('name click renames only when the extra ear is already active', async () => {
+    let catalog = catalogWithExtras(1);
+    const extra = catalog.views.find(v => !v.fixed && !v.protected)!;
+    expect(extra).toBeTruthy();
+    const onSelect = vi.fn((id: string) => {
+      catalog = { ...catalog, activeViewId: id };
+    });
+
+    const { container, rerender } = render(
+      <MonitorEars
+        catalog={catalog}
+        onSelect={onSelect}
+        onAdd={vi.fn()}
+        onRename={vi.fn()}
+        onSetTarget={vi.fn()}
+      />,
+    );
+    stubStripWidths(container, 800);
+    window.dispatchEvent(new Event('resize'));
+    await flushPack();
+
+    const name = container.querySelector(
+      `[data-tt-ear="extra"] .tt-panel-tab-name`,
+    ) as HTMLElement;
+    expect(name).toBeTruthy();
+    expect(name.textContent).toBe(extra!.name);
+
+    // Inactive: name click activates, does not open rename.
+    fireEvent.click(name);
+    expect(onSelect).toHaveBeenCalledWith(extra!.id);
+    expect(screen.queryByRole('textbox', { name: `Rename ${extra!.name}` })).toBeNull();
+
+    rerender(
+      <MonitorEars
+        catalog={catalog}
+        onSelect={onSelect}
+        onAdd={vi.fn()}
+        onRename={vi.fn()}
+        onSetTarget={vi.fn()}
+      />,
+    );
+
+    const activeName = container.querySelector(
+      `[data-tt-ear="extra"][aria-selected="true"] .tt-panel-tab-name`,
+    ) as HTMLElement;
+    expect(activeName).toBeTruthy();
+    fireEvent.click(activeName);
+    expect(await screen.findByRole('textbox', { name: `Rename ${extra!.name}` })).toBeInTheDocument();
+  });
+
   test('all extras including Last Seen drag-reorder', async () => {
     const catalog = catalogWithExtras(2);
     const extras = catalog.views.filter(v => !v.fixed);

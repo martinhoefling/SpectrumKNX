@@ -637,7 +637,12 @@ export function MonitorEars({
             className="tt-panel-tab-name"
             onClick={e => {
               e.stopPropagation();
-              selectEar(view.id);
+              // Inactive extra: activate only. Rename starts on a second click
+              // once already active (double-click on inactive can come later).
+              if (!isActive) {
+                selectEar(view.id);
+                return;
+              }
               setDraft(view.name);
               setRenamingId(view.id);
             }}
