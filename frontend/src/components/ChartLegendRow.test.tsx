@@ -100,6 +100,37 @@ describe('ChartLegendRow actions', () => {
     expect(port.scrollTop).toBe(50);
   });
 
+  test('a wheel over the hover strip pages the visu stack when the legend is spent', () => {
+    const actions: LegendListActions = {
+      filterTargets: [],
+      visualizedGas: ['1/1/1'],
+      onFilter: vi.fn(),
+      onVisualize: vi.fn(),
+    };
+    const page = document.createElement('div');
+    page.setAttribute('data-testid', 'visualization-chart-area');
+    page.style.overflowY = 'auto';
+    Object.defineProperty(page, 'scrollHeight', { configurable: true, value: 800 });
+    Object.defineProperty(page, 'clientHeight', { configurable: true, value: 200 });
+    document.body.appendChild(page);
+
+    const { container } = render(
+      <div data-chart-scroll="" style={{ overflowY: 'auto', height: 40 }}>
+        <ChartLegendRow address="1/1/1" name="1/1/1" color="#fff" value="1" actions={actions} />
+      </div>,
+    );
+    const port = container.firstElementChild as HTMLElement;
+    Object.defineProperty(port, 'scrollHeight', { configurable: true, value: 100 });
+    Object.defineProperty(port, 'clientHeight', { configurable: true, value: 40 });
+    port.scrollTop = 60; // already at the end
+    fireEvent.mouseEnter(screen.getByText('1/1/1').closest('[data-legend-row]')!);
+    const flyout = flyoutIn() as HTMLElement;
+    flyout.dispatchEvent(new WheelEvent('wheel', { deltaY: 40, bubbles: true, cancelable: true }));
+    expect(port.scrollTop).toBe(60);
+    expect(page.scrollTop).toBe(40);
+    page.remove();
+  });
+
   test('alt-click on the name selects the row and does not filter', () => {
     const onFilter = vi.fn();
     render(<Rows onFilter={onFilter} onVisualize={vi.fn()} />);

@@ -95,6 +95,7 @@ import { columnFirstLine, type ColumnFirstLineContext } from '../utils/columnFir
 import { moveColumn, readColumnOrderPref, writeColumnOrderPref } from '../utils/columnOrder';
 import { listPrefKey } from '../utils/listColumnPrefs';
 import { applyFitKeepTotalWidth, fitTelegramColumnWidthPx } from '../utils/fitTelegramColumnWidth';
+import { applyWheelScrollY, wheelDeltaToPx } from '../utils/wheelScroll';
 import {
   addrActionIconCount,
   addrActionsFitInColumn,
@@ -4853,13 +4854,16 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     const onWheel = (e: WheelEvent) => {
       const scroller = parentRef.current;
       if (!scroller) return;
-      e.preventDefault();
-      e.stopPropagation();
-      handleScrollGestureRef.current(wheelAxisPx(e.deltaY, e.deltaMode, scroller.clientHeight), true);
-      scroller.scrollBy({
-        top: wheelAxisPx(e.deltaY, e.deltaMode, scroller.clientHeight),
-        left: wheelAxisPx(e.deltaX, e.deltaMode, scroller.clientWidth),
-      });
+      const dy = wheelDeltaToPx(e.deltaY, e.deltaMode, scroller.clientHeight, WHEEL_LINE_PX);
+      const dx = wheelDeltaToPx(e.deltaX, e.deltaMode, scroller.clientWidth, WHEEL_LINE_PX);
+      handleScrollGestureRef.current(dy, true);
+      // High-res wheels: bank sub-pixel Y; X stays native scrollBy (rare on pills).
+      const y = applyWheelScrollY(scroller, dy);
+      if (dx !== 0) scroller.scrollBy({ left: dx });
+      if (y.consumed || dx !== 0) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
     };
     node.addEventListener('wheel', onWheel, { passive: false });
     return () => node.removeEventListener('wheel', onWheel);

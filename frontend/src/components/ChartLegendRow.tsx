@@ -13,6 +13,7 @@ import {
 import { toggleTitle as actionToggleTitle, invokeToggle } from '../utils/toggleClick';
 import { KeepInWindow } from '../hooks/useFitInWindow';
 import { LEGEND_BUTTON_STRIP } from '../utils/chartGutter';
+import { applyScrollY, canScrollY, wheelDeltaYPx } from '../utils/vizWheelChain';
 
 interface ChartLegendRowProps {
   address: string;
@@ -89,12 +90,6 @@ function scrollableAncestor(from: HTMLElement): HTMLElement | null {
     node = node.parentElement;
   }
   return null;
-}
-
-function wheelPixels(e: WheelEvent, port: HTMLElement): number {
-  if (e.deltaMode === WheelEvent.DOM_DELTA_LINE) return e.deltaY * 16;
-  if (e.deltaMode === WheelEvent.DOM_DELTA_PAGE) return e.deltaY * port.clientHeight;
-  return e.deltaY;
 }
 
 function legendRowAtPointer(): Element | null {
@@ -316,7 +311,8 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
   }, [reportRail, dockable, address, rowWidth, neededPx, active]);
 
   // The hover strip is portaled out of the clipped name, so the wheel never
-  // reaches the legend scrollport. Forward it from the row.
+  // reaches the legend scrollport (or the visu capture listener). Forward it
+  // from the tip: legend first, then the visualization page scrollport.
   useEffect(() => {
     const el = tipRef.current;
     const row = localRef.current;
@@ -324,10 +320,15 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
     const onWheel = (e: WheelEvent) => {
       if (e.deltaY === 0) return;
       const port = scrollableAncestor(row);
-      if (!port) return;
-      const prev = port.scrollTop;
-      port.scrollTop += wheelPixels(e, port);
-      if (port.scrollTop !== prev) e.preventDefault();
+      if (port && canScrollY(port, e.deltaY)) {
+        if (applyScrollY(port, wheelDeltaYPx(e, port.clientHeight)) !== 0) {
+          e.preventDefault();
+          return;
+        }
+      }
+      const page = document.querySelector<HTMLElement>('[data-testid="visualization-chart-area"]');
+      if (!page || !canScrollY(page, e.deltaY)) return;
+      if (applyScrollY(page, wheelDeltaYPx(e, page.clientHeight)) !== 0) e.preventDefault();
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);

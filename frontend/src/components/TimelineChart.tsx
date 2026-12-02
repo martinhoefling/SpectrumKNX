@@ -23,6 +23,7 @@ import {
 } from './ChartHoverTimePill';
 import { PinnedTimeAxis } from './PinnedTimeAxis';
 import { OverflowScrollport } from './FloatingScrollArea';
+import { applyWheelScrollY } from '../utils/wheelScroll';
 import { allocateChartSeriesColors, seriesColorWash } from '../utils/seriesColors';
 import { useTargetColors } from '../utils/targetColors';
 import { spansMultipleDays, formatAxisTime, formatFullTime } from '../utils/timeFormat';
@@ -1118,8 +1119,8 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
           onWheel={(e) => {
             const el = lanesScrollRef.current;
             if (!el || el.scrollHeight <= el.clientHeight + 1) return;
-            el.scrollTop += e.deltaY;
-            e.preventDefault();
+            // Residual bank so Surface Dial / precision deltas are not lost.
+            if (applyWheelScrollY(el, e.deltaY).consumed) e.preventDefault();
           }}
         />
       )}

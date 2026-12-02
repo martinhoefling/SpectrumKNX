@@ -62,6 +62,7 @@ import {
 } from '../utils/chartGutter';
 import { hiddenAddressesInChart, seriesHiddenRevision, subscribeSeriesHidden } from '../utils/legendVisibility';
 import { CLICK_SLOP, RIGHT_VALUE_BAND } from '../utils/chartPointer';
+import { applyVizWheelChain } from '../utils/vizWheelChain';
 import { useHeaderActionsSlot } from './HeaderActionsSlot';
 import { ExportIcon } from './ExportIcon';
 import { DateTimeInline } from './TelegramWhenJump';
@@ -651,6 +652,26 @@ export const Visualizer: React.FC<VisualizerProps> = ({
       root.removeEventListener('scroll', schedule);
     };
   }, [embed, chartKeyList, foldSync, collapsedRev]);
+
+  // Legend-first wheel: GA list under the pointer → page → next chart's list
+  // as the stack moves (mouse stays put).
+  useEffect(() => {
+    if (bare) return;
+    const root = chartWrapperRef.current;
+    if (!root) return;
+    const onWheel = (e: WheelEvent) => {
+      // Keep tiny high-res Y deltas (Surface Dial / precision pads); only skip
+      // pure horizontal pans and browser zoom.
+      if (e.ctrlKey || e.deltaY === 0) return;
+      const result = applyVizWheelChain(root, e);
+      if (result === 'none') return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    root.addEventListener('wheel', onWheel, { passive: false, capture: true });
+    return () => root.removeEventListener('wheel', onWheel, { capture: true });
+  }, [bare, chartKeyList, foldSync]);
+
   const toggleLock = (g: DisplayBucket) => {
     const unit = g.bucket.unit;
     const scopeAddrs = new Set(
