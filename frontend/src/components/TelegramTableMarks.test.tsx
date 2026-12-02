@@ -140,16 +140,19 @@ test('wheel over the marks pill scrolls the port and does not activate a button'
   expect(railMarked(container).filter(Boolean)).toHaveLength(2);
 
   const port = container.querySelector('.custom-scrollbar') as HTMLElement;
-  const scrollBy = vi.fn();
-  port.scrollBy = scrollBy;
+  // Five short rows sit inside the default 800px viewport; give the port room
+  // so pill-wheel Y (applyWheelScrollY) can actually move.
+  Object.defineProperty(port, 'clientHeight', { configurable: true, value: 200 });
+  Object.defineProperty(port, 'scrollHeight', { configurable: true, value: 800 });
+  port.scrollTop = 100;
+  fireEvent.scroll(port);
   const pill = container.querySelector('.marks-pill') as HTMLElement;
   fireEvent.wheel(pill, { deltaY: 80, deltaX: 0 });
-  expect(scrollBy).toHaveBeenCalledWith({ top: 80, left: 0 });
+  expect(port.scrollTop).toBe(180);
   expect(railMarked(container).filter(Boolean)).toHaveLength(2);
 
-  scrollBy.mockClear();
   fireEvent.wheel(screen.getByTitle('Alt clears all marks'), { deltaY: -30, deltaX: 0 });
-  expect(scrollBy).toHaveBeenCalledWith({ top: -30, left: 0 });
+  expect(port.scrollTop).toBe(150);
   expect(railMarked(container).filter(Boolean)).toHaveLength(2);
   expect(screen.getByTitle('Alt clears all marks')).toBeInTheDocument();
 });

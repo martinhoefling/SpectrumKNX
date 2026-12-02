@@ -712,7 +712,7 @@ test('wheel over the newer pill scrolls the port and flushes only toward newer',
     port.scrollTop = 0;
     fireEvent.scroll(port);
     onPauseFlush.mockClear();
-    // jsdom does not implement Element.scrollBy; the browser does.
+    // jsdom does not implement Element.scrollBy; X still uses it, Y uses scrollTop.
     const scrollBy = vi.fn();
     port.scrollBy = scrollBy;
     const pill = screen.getByRole('button', { name: '5 newer telegrams' });
@@ -720,20 +720,24 @@ test('wheel over the newer pill scrolls the port and flushes only toward newer',
     // Away from the live edge: the list moves, the backlog stays put.
     expect(fireEvent.wheel(pill, { deltaY: 40, deltaX: 0 })).toBe(false);
     expect(onPauseFlush).not.toHaveBeenCalled();
-    expect(scrollBy).toHaveBeenCalledWith({ top: 40, left: 0 });
+    expect(port.scrollTop).toBe(40);
+    expect(scrollBy).not.toHaveBeenCalled();
 
-    // Toward newer: same flush as a wheel on the port, then the pixel delta.
-    scrollBy.mockClear();
+    // Toward newer: same flush as a wheel on the port, then Y moves toward the start.
     fireEvent.wheel(pill, { deltaY: -40, deltaX: 0 });
     expect(onPauseFlush).toHaveBeenCalledTimes(1);
     expect(onListFollowChange).not.toHaveBeenCalledWith(true);
-    expect(scrollBy).toHaveBeenCalledWith({ top: -40, left: 0 });
+    expect(port.scrollTop).toBe(0);
+
+    // At the live edge, further toward-newer Y is not consumed (nowhere to go).
+    expect(fireEvent.wheel(pill, { deltaY: -10, deltaX: 0 })).not.toBe(false);
 
     scrollBy.mockClear();
     fireEvent.wheel(pill, { deltaY: 2, deltaX: -1, deltaMode: 1 });
-    expect(scrollBy).toHaveBeenCalledWith({ top: 32, left: -16 });
+    expect(port.scrollTop).toBe(32);
+    expect(scrollBy).toHaveBeenCalledWith({ left: -16 });
     fireEvent.wheel(pill, { deltaY: 1, deltaX: 0, deltaMode: 2 });
-    expect(scrollBy).toHaveBeenCalledWith({ top: ROW * 2, left: 0 });
+    expect(port.scrollTop).toBe(32 + ROW * 2);
   } finally {
     scrollBlockSize = 800;
   }
