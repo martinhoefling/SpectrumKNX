@@ -10,7 +10,7 @@ import { ChartCollapseHeader } from './ChartCollapseHeader';
 import { ChartLockButton } from './ChartLockButton';
 import { ChartGroupSelect } from './ChartGroupSelect';
 import { ChartGroupedShell } from './ChartGroupedShell';
-import { ChartLegendRow } from './ChartLegendRow';
+import { ChartLegendRow, legendBarHeight } from './ChartLegendRow';
 import { ChartBusValue } from './ChartBusValue';
 import { useChartSections } from '../hooks/useChartSections';
 import type { ChartGroupBy, ChartGroupIndex } from '../utils/chartGrouping';
@@ -43,7 +43,14 @@ import {
   readChartCollapsed,
   writeChartCollapsed,
 } from '../utils/chartCollapsed';
-import { clampChartHeight, readChartHeight, writeChartHeight } from '../utils/chartHeight';
+import { CHART_HEIGHT_HANDLE_TITLE, useChartHeightFit } from '../utils/chartHeightFit';
+import {
+  CHART_RESIZE_HANDLE_CSS,
+  DEFAULT_CHART_HEIGHT,
+  clampChartHeight,
+  readChartHeight,
+  writeChartHeight,
+} from '../utils/chartHeight';
 import { observeContentBox } from '../utils/observeContentBox';
 import { floorDataIdx } from '../utils/chartCursor';
 import { getChartLive, isChartScaleLive, subscribeChartScale } from '../utils/chartLiveScale';
@@ -101,6 +108,8 @@ interface MixedChartProps {
   /** Locked against further GAs of this metric (#349). */
   locked?: boolean;
   onToggleLock?: () => void;
+  /** Header control to the right of the lock (chart share). */
+  headerExtra?: React.ReactNode;
   /** Ctrl+fold: apply the new folded state to peer charts in the same outer group. */
   onFoldPeers?: (collapsed: boolean, deep?: boolean) => void;
   /** Bumped when a peer Ctrl-folds; re-read fold prefs. */
@@ -212,6 +221,7 @@ export const MixedChart: React.FC<MixedChartProps> = (props) => {
         onGroupByChange={onGroupByChange}
         locked={locked}
         onToggleLock={onToggleLock}
+        headerExtra={props.headerExtra}
         onFoldPeers={onFoldPeers}
         foldSync={foldSync}
         sections={sections}
@@ -247,7 +257,7 @@ export const MixedChart: React.FC<MixedChartProps> = (props) => {
 
 const MixedChartPlot: React.FC<MixedChartProps> = ({
   bucket, minTime, maxTime, stepped, showDots, showVlines = true, autoFollow = false, onZoomRangeChange, onResumeLive,
-  groupLabel, locked, onToggleLock, onFoldPeers, foldSync, groupBy = 'none', onGroupByChange,
+  groupLabel, locked, onToggleLock, headerExtra, onFoldPeers, foldSync, groupBy = 'none', onGroupByChange,
   onTimeClick, onMarkedDotClick, leftGutter: sharedGutter, heightKey,
   collapseKey,
   embedded = false,
@@ -337,23 +347,47 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
     [seriesAddresses, colorOf, strokeOf],
   );
 
-  // Chart height (#185): draggable at the bottom edge, remembered per chart.
-  const defaultHeight = isBinary ? Math.max(150, series.length * 50) : 300;
+  // Chart height (#185). Binary lanes keep a fixed plot and scroll.
+  // Metrics stretch the y-scale to the card, so the time axis stays on the
+  // resize handle, including while the handle is dragged.
+  const defaultHeight = DEFAULT_CHART_HEIGHT;
   const [userHeight, setUserHeight] = useState<number | null>(() => (heightKey ? readChartHeight(heightKey) : null));
-  // A shared card grows with the legend. The window scrolls only when that
-  // card is taller than the viewport — the legend itself has no scrollbar.
-  const legendFit = PLOT_TOP + series.length * 44 + PLOT_BOTTOM
+  // One legend row plus the binary lane gap. Without the value line the
+  // stack is shorter, so a card that grew to fit the legend can shrink.
+  const legendPitch = legendBarHeight(legendValue) + 4;
+  const legendFit = PLOT_TOP + series.length * legendPitch + PLOT_BOTTOM
     + (showTimeAxis && bandMode !== 'right' ? X_AXIS_SIZE : 0) + 8;
-  // A shared chart fills its iframe, so the y-scale grows and shrinks with it.
-  const height = embedded
-    ? (frameHeight > 0 ? frameHeight : Math.max(defaultHeight, legendFit))
-    : (userHeight ?? defaultHeight);
+  const cardHeight = userHeight ?? defaultHeight;
+  const embeddedHeight = frameHeight > 0 ? frameHeight : Math.max(defaultHeight, legendFit);
+  const plotFillsCard = !embedded && !isBinary;
+  const height = embedded ? embeddedHeight : plotFillsCard ? cardHeight : defaultHeight;
+  const contentHeight = embedded
+    ? embeddedHeight
+    : plotFillsCard
+      ? cardHeight
+      : Math.max(defaultHeight, legendFit);
+  const viewportHeight = embedded ? contentHeight : cardHeight;
+  const fitContentRef = useRef(legendFit);
+  fitContentRef.current = plotFillsCard ? legendFit : contentHeight;
+  const viewportHeightRef = useRef(viewportHeight);
+  viewportHeightRef.current = viewportHeight;
+  const onFitHeight = useChartHeightFit({
+    enabled: !embedded && !collapsed,
+    heightKey,
+    current: () => viewportHeightRef.current,
+    content: () => fitContentRef.current,
+    apply: (next) => {
+      const height = clampChartHeight(next);
+      setUserHeight(height);
+      if (heightKey) writeChartHeight(heightKey, height);
+    },
+  });
   const dragRef = useRef<{ startY: number; startHeight: number } | null>(null);
   const [resizing, setResizing] = useState(false);
   const handleResizeStart = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.currentTarget.setPointerCapture?.(e.pointerId);
-    dragRef.current = { startY: e.clientY, startHeight: height };
+    dragRef.current = { startY: e.clientY, startHeight: viewportHeight };
     setResizing(true);
   };
   const handleResizeMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -366,10 +400,6 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
     dragRef.current = null;
     setResizing(false);
     if (heightKey && userHeight !== null) writeChartHeight(heightKey, userHeight);
-  };
-  const handleResizeReset = () => {
-    setUserHeight(null);
-    if (heightKey) writeChartHeight(heightKey, null);
   };
   // The tick labels take the right part of the gutter, the legend what is left of it.
   const axisWidth = useMemo(
@@ -831,10 +861,11 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
     if (plotRef.current) latestRef.current.writeLegend(plotRef.current);
   });
 
-  const syncYFacetOverlay = (u: uPlot) => {
+  const syncYFacetOverlay = (u: uPlot, force = false) => {
     // Brush-drag setScale already redraws the canvas. Rebuilding the HTML
-    // tick overlay each frame re-renders the whole card.
-    if (isChartScaleLive()) return;
+    // tick overlay each frame re-renders the whole card. A card-height change
+    // still has to move the ticks with the stretched scale.
+    if (!force && isChartScaleLive()) return;
     if (isBinary || !u.axes?.[1] || !u.over) {
       setYFacetOverlay(null);
       return;
@@ -887,6 +918,18 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
   const syncYFacetOverlayRef = useRef(syncYFacetOverlay);
    
   syncYFacetOverlayRef.current = syncYFacetOverlay;
+
+  // uplot-react applies the new canvas size in an effect, after paint.
+  // Size it here so the y-scale and the time axis meet the card before paint,
+  // including each frame of a resize-handle drag.
+  useLayoutEffect(() => {
+    const u = plotRef.current;
+    if (!u || !plotFillsCard) return;
+    if (u.width !== plotBoxWidth || u.height !== height) {
+      u.setSize({ width: plotBoxWidth, height });
+    }
+    syncYFacetOverlayRef.current(u, true);
+  }, [height, plotBoxWidth, plotFillsCard]);
 
   // Side segments of the horizontal crosshair. The plot segment is a DOM line
   // uPlot moves with the pointer. Painting the extensions on the canvas waits
@@ -1361,24 +1404,36 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
   const legendBackdrop = legendBg
     ? { background: 'color-mix(in srgb, var(--bg-inset) 88%, transparent)', borderRadius: 4 }
     : null;
-  const headerTrailing = (!embedded && (onGroupByChange || onToggleLock)) ? (
+  const headerTrailing = (!embedded && (onGroupByChange || onToggleLock || headerExtra)) ? (
     <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
       {onGroupByChange && <ChartGroupSelect value={groupBy} onChange={onGroupByChange} />}
       {onToggleLock && <ChartLockButton locked={!!locked} onToggle={onToggleLock} />}
+      {headerExtra}
     </div>
   ) : undefined;
 
   const body = (
         <>
       <ChartHoverTimeStrip hover={hoverTime} />
+      <div data-chart-viewport="" style={{
+        position: 'relative',
+        width: '100%',
+        minWidth: 0,
+        height: embedded ? undefined : viewportHeight,
+        flexShrink: embedded ? undefined : 0,
+        overflowY: (!embedded && !plotFillsCard && contentHeight > viewportHeight) ? 'auto' : undefined,
+        ...(embedded ? { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' as const } : null),
+      }}>
       <div style={{
         position: 'relative', width: '100%', minWidth: 0,
+        height: embedded ? undefined : contentHeight,
+        minHeight: embedded ? undefined : contentHeight,
         ...(embedded ? { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' as const } : null),
       }}>
       {/* Fixed legend (#349) in the gutter, left of the y-axis tick labels:
           stays put while hovering, unlike uPlot's native legend, and shows
           each GA's value at the hovered x-position. The dot shows or hides
-          the series. Scrolls when the GAs outgrow the plot's height. */}
+          the series. Metrics keep the plot full-height; a longer legend scrolls. */}
       {showLegend && <div
         ref={legendSelection.rootRef}
         tabIndex={embedded ? undefined : -1}
@@ -1391,13 +1446,15 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
           ? 'max-content'
           : Math.max(0, ((legendPlace === 'left' || legendPlace === 'right') ? legendWidth : legendListWidth) - 4),
         maxWidth: embedded ? '100%' : undefined,
-        maxHeight: embedded ? undefined : Math.max(0, height - PLOT_TOP - PLOT_BOTTOM - xAxisSize),
-        overflowY: embedded ? 'visible' : 'auto',
         display: 'flex',
         flexDirection: 'column',
         gap: '0.15rem',
         zIndex: legendOver ? 13 : 10,
         outline: 'none',
+        ...(plotFillsCard ? {
+          maxHeight: Math.max(0, viewportHeight - PLOT_TOP - xAxisSize),
+          overflowY: 'auto' as const,
+        } : null),
         ...(legendPlace === 'right'
           ? { right: embedded ? 0 : 4 }
           : legendPlace === 'over-left'
@@ -1556,57 +1613,25 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
            <div style={{ position: 'absolute', top: 0, bottom: 0, right: bandPad + fit.rightLegend, width: 1, background: 'var(--border-subtle)', pointerEvents: 'none' }} />
          )}
 
-         {/* Drag the bottom edge to change the chart's height (#185). A shared chart fills the iframe. */}
+      </div>
+      </div>
+      </div>
+         {/* Viewport resize — outside the scrollport so the handle stays put. */}
          {!embedded && <div
            className={`chart-resize-handle${resizing ? ' dragging' : ''}${sectionSep ? ' section-sep' : ''}`}
            role="separator"
            aria-orientation="horizontal"
            aria-label="Chart height"
-           title="Drag to change the chart height · double-click to reset"
+           data-chart-height-key={onFitHeight.key}
+           title={CHART_HEIGHT_HANDLE_TITLE}
            onPointerDown={handleResizeStart}
            onPointerMove={handleResizeMove}
            onPointerUp={handleResizeEnd}
            onPointerCancel={handleResizeEnd}
-          onDoubleClick={handleResizeReset}
+          onDoubleClick={onFitHeight.onDoubleClick}
         />}
-      </div>
-      </div>
         </>
   );
-
-  const resizeHandleCss = `
-          .chart-resize-handle {
-            position: absolute;
-            left: 0;
-            bottom: 0;
-            width: 100%;
-            height: 7px;
-            cursor: row-resize;
-            z-index: 11;
-            user-select: none;
-            touch-action: none;
-          }
-          .chart-resize-handle::after {
-            content: '';
-            position: absolute;
-            left: 0;
-            bottom: 0;
-            width: 100%;
-            height: 2px;
-            background: var(--accent-primary);
-            opacity: 0;
-            transition: opacity 0.15s, background 0.15s;
-          }
-          .chart-resize-handle.section-sep::after {
-            background: var(--border-color);
-            opacity: 1;
-          }
-          .chart-resize-handle:hover::after,
-          .chart-resize-handle.dragging::after {
-            background: var(--accent-primary);
-            opacity: 0.7;
-          }
-        `;
 
   if (embedded) {
     return (
@@ -1622,14 +1647,19 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
         }}
       >
         {body}
-        <style>{resizeHandleCss}</style>
+        <style>{CHART_RESIZE_HANDLE_CSS}</style>
       </div>
     );
   }
 
   return (
     <div
-      style={{ marginBottom: collapsed ? '0.35rem' : '0.5rem', background: 'var(--bg-inset)', border: '1px solid var(--border-color)' }}
+      style={{
+        marginBottom: collapsed ? '0.35rem' : '0.5rem',
+        background: 'var(--bg-inset)',
+        border: '1px solid var(--border-color)',
+        position: 'relative',
+      }}
       onMouseEnter={() => { pointerOverRef.current = true; }}
       onMouseLeave={() => {
         pointerOverRef.current = false;
@@ -1647,7 +1677,7 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
         trailing={headerTrailing}
       />
       {!collapsed && body}
-      <style>{resizeHandleCss}</style>
+      <style>{CHART_RESIZE_HANDLE_CSS}</style>
     </div>
   );
 };

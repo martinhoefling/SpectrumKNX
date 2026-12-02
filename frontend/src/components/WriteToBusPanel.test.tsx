@@ -126,10 +126,10 @@ test('status shell keeps its height when cleared and aligns count, time, and eve
 test('midPaneMinWidth is the same sum for every row and drops the value track', () => {
   const tracks = [90, 100, 20, 30, 40, 50, 60, 70, 80, 10, 11, 12, 13];
   expect(midPaneMinWidth(tracks, true)).toBe(
-    'calc(100px + 20px + 30px + 40px + 50px + 60px + 70px + 6 * 0.45rem)',
+    'calc(100px + 20px + 30px + 40px + 50px + 60px + 70px + 6 * 0.25rem)',
   );
   expect(midPaneMinWidth(tracks, false)).toBe(
-    'calc(100px + 20px + 30px + 40px + 50px + 60px + 5 * 0.45rem)',
+    'calc(100px + 20px + 30px + 40px + 50px + 60px + 5 * 0.25rem)',
   );
   expect(midPaneMinWidth(null, true)).toBeNull();
 });
@@ -2455,7 +2455,7 @@ test('only the mid pane has a horizontal scrollbar host (GA and status stay pinn
   const outer = container.querySelector('.wtb-h-scroll') as HTMLElement;
   expect(outer).toBeTruthy();
   expect(outer.style.overflowX).toBe('hidden');
-  expect(outer.style.padding).toBe('0.45rem 0px 0px 0.85rem');
+  expect(outer.style.padding).toBe('0.45rem 0px 0px');
   expect(container.querySelector('.wtb-mid-h-scroll')).toBeTruthy();
   expect(container.querySelector('.wtb-mid-clip')).toBeTruthy();
   expect(container.querySelector('.wtb-rows-grid')).toBeTruthy();

@@ -1406,6 +1406,7 @@ function SendToGaPopoverPanel({
                       : undefined
                   }
                   iconSize={13}
+                  style={{ gap: '0.15rem' }}
                 />
               </button>
             );

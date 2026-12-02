@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback, type Dispatch, type SetStateAction } from 'react';
 import { createPortal } from 'react-dom';
 import { useWebSocket, type Telegram, type ConnectionStateEvent } from './hooks/useWebSocket';
 import { parseViewUrl } from './utils/viewUrl';
@@ -20,8 +20,42 @@ import {
   saveUiState,
   DEFAULT_UI_STATE,
 } from './utils/uiState';
+import {
+  FIXED_LIST_ID,
+  FIXED_VISU_ID,
+  addView,
+  canDeleteView,
+  defaultVisibleColumns,
+  deleteView,
+  findView,
+  renameView,
+  reorderExtraView,
+  setActiveTarget,
+  type ListViewState,
+  type MonitorCatalog,
+  type MonitorViewType,
+  type QuickFilterViewState,
+  type ReorderSide,
+  type VisuViewState,
+} from './utils/monitorViews';
+import {
+  HISTORY_LIST_ID,
+  copyListColumnPrefs,
+  listPrefKey,
+} from './utils/listColumnPrefs';
+import {
+  initMonitorCatalog,
+  patchListView,
+  patchVisuView,
+  readHistoryVisibleColumns,
+  setTargetAddresses,
+  targetAddressLists,
+} from './utils/monitorCatalogState';
+import type { QuickPatterns, QuickFilterColumnEnabled } from './utils/quickFilter';
+import { MonitorTargetNameContext } from './components/monitorTargetContext';
 import { DeviceStatusOverlay } from './components/DeviceStatusOverlay';
 import { TelegramTable, type SortConfig, type SortKey, type ListGotoRequest } from './components/TelegramTable';
+import { ViewDeleteButton } from './components/ViewDeleteButton';
 import { anchorKey } from './utils/anchorKey';
 import { findPreviousVisibleVisualizationTelegrams } from './utils/visualizationNavigation';
 import { resolvePlottedTargets } from './utils/plottedTargets';
@@ -31,9 +65,8 @@ import { createEdgeFilterCache, deriveLiveTelegramView, filterWithEdgeCache, typ
 import { countArrivalsSince, createArrivalWindow, lastArrival, pushArrival } from './utils/arrivalWindow';
 import { filtersVisibleRows } from './utils/selectVisibleTelegrams';
 import { markReasonsForList } from './utils/markReasons';
-import { focusPowerAfterCount } from './utils/focusPower';
 import { applyToggleMany, flashLoss, lossGesture, soloExclusiveTurnOn, type ToggleGesture } from './utils/toggleClick';
-import { Play, Pause, Download, Trash2, LineChart, ChevronLeft, ChevronRight, AlertTriangle, Sun, Moon, Monitor, Sparkles, Clock, List, Search, Send } from 'lucide-react';
+import { Play, Pause, Download, Trash2, LineChart, ChevronLeft, ChevronRight, AlertTriangle, Sun, Moon, Monitor, Sparkles, List, Search, Send } from 'lucide-react';
 import { getPref, setPref } from './utils/prefs';
 import { getLabel, getFileName } from './utils/labels';
 import { useTheme } from './hooks/useTheme';
@@ -59,12 +92,33 @@ import { HistorySearch } from './components/HistorySearch';
 import { Visualizer } from './components/Visualizer';
 import { FilterPanel, FilterMasterToggle, FILTER_ENABLE_CONTROL_PX, FILTER_SET_NAME_TEXT_INSET, type FilterPanelHandle } from './components/FilterPanel';
 import { FocusPanel } from './components/FocusPanel';
-import { ResizablePane, PANE_HEADER_H, filterPaneSeamColor } from './components/ResizablePane';
+import { MonitorEars } from './components/MonitorEars';
+import { ResizablePane, PANE_HEADER_H, PANE_SEAM_Z, filterPaneSeamColor } from './components/ResizablePane';
+import {
+  measureMountedHeaderFloorPx,
+} from './utils/monitorCenterMinWidth';
+import {
+  resizeMonitorRow,
+  type MonitorRowLayout,
+} from './utils/monitorRowLayout';
+import { isPaneDragging, onPaneDragEnd } from './utils/paneDragLock';
+import { bufferPillShouldElevate } from './utils/earStripOverflow';
+import {
+  DEFAULT_PANE_WIDTH_PX,
+  MAX_PANE_WIDTH,
+  MIN_PANE_WIDTH,
+  clampPaneWidth,
+} from './utils/paneWidth';
+import {
+  panesToAutoClose,
+  workspaceBrandSlotMinPx,
+  workspaceChromeMinWidthPx,
+  workspaceContentMinWidthPx,
+} from './utils/workspaceChromeMinWidth';
 import { HeaderActionsSlotContext } from './components/HeaderActionsSlot';
 import { TABLE_ICON_RAIL_WIDTH } from './components/TelegramTable';
 import { ProjectUploadWizard } from './components/ProjectUploadWizard';
 import { KeysUploadWizard } from './components/KeysUploadWizard';
-import { LastSeenOverlay } from './components/LastSeenOverlay';
 import { StatisticsOverlay } from './components/StatisticsOverlay';
 import { BuildingOverlay, type DeviceNode } from './components/BuildingOverlay';
 import { DatabaseOverlay } from './components/DatabaseOverlay';
@@ -121,7 +175,6 @@ import {
   namedFilterWriteAdds,
   TELEGRAM_LIST_FILTER_SET_NAME,
   BUILDING_STRUCTURE_FILTER_SET_NAME,
-  LAST_SEEN_FILTER_SET_NAME,
   VISUALIZATION_FILTER_SET_NAME,
   findFilterSetByName,
   writeNamedFilterSetValues,
@@ -160,16 +213,6 @@ const CLOSED_FILTER_PANE_INTERVAL_MS = 30_000;
  */
 const EMPTY_FILTER_OPTIONS: FilterOptions = { sources: [], targets: [], types: [], dpts: [], ga_group_names: {}, pa_line_names: {} };
 
-// List / Visualization / Last Seen stay as ears inside a monitor tab.
-// Settings, Building, Statistics and Send are workspace tabs.
-type MainPanel = 'list' | 'visualizer' | 'lastseen';
-
-const LIST_PANEL_TABS: { id: MainPanel; label: string; icon: typeof List }[] = [
-  { id: 'list', label: 'Telegram List', icon: List },
-  { id: 'visualizer', label: 'Visualization', icon: LineChart },
-  { id: 'lastseen', label: 'Last Seen Values', icon: Clock },
-];
-
 /** Send panel above the monitor header. The row collapses to nothing; the panel portals in. */
 const SendDock = ({
   open,
@@ -196,29 +239,6 @@ const SendDock = ({
   </div>
 );
 
-const ListPanelTabs = ({ active, onChange }: { active: MainPanel; onChange: (p: MainPanel) => void }) => (
-  <div role="tablist" aria-label="Telegram view" className="tt-panel-tabs" data-tt-panel-tabs="">
-    {LIST_PANEL_TABS.map(({ id, label, icon: Icon }, index) => {
-      const isActive = id === active;
-      return (
-        <button
-          key={id}
-          type="button"
-          role="tab"
-          aria-selected={isActive}
-          aria-label={label}
-          title={label}
-          className="tt-panel-tab"
-          style={{ ['--tt-tab-z' as string]: LIST_PANEL_TABS.length - index }}
-          onClick={() => onChange(id)}
-        >
-          <Icon size={16} strokeWidth={2.25} aria-hidden />
-        </button>
-      );
-    })}
-  </div>
-);
-
 /** Stable empty mark-reason map for selectVisible when marks are not tracked here. */
 /**
  * Settings-screen timestamp: locale date + time. ETS records its own
@@ -231,6 +251,78 @@ const formatSettingsDate = (value?: string | null): string | null => {
   return Number.isNaN(d.getTime()) ? value : d.toLocaleString();
 };
 
+// ── Working-context accessors ──────────────────────────────────────────────
+// The catalog owns every per-view value; App reads the shown list / visu and
+// writes it back through these (value reader + immutable patcher per field).
+interface ViewAccessor<S, T> {
+  get: (s: S) => T;
+  set: (s: S, v: T) => S;
+}
+const listField = <T,>(
+  get: (l: ListViewState) => T,
+  set: (l: ListViewState, v: T) => ListViewState,
+): ViewAccessor<ListViewState, T> => ({ get, set });
+const quickField = <K extends keyof QuickFilterViewState>(key: K): ViewAccessor<ListViewState, QuickFilterViewState[K]> => ({
+  get: l => l.quickFilter[key],
+  set: (l, v) => (Object.is(l.quickFilter[key], v) ? l : { ...l, quickFilter: { ...l.quickFilter, [key]: v } }),
+});
+const boolListField = (prop: 'listFollow' | 'sourceFocusOn' | 'targetFocusOn'): ViewAccessor<ListViewState, boolean> => listField(
+  l => l[prop],
+  (l, v) => (l[prop] === v ? l : { ...l, [prop]: v }),
+);
+const arrayListField = (prop: 'focusFilterGas' | 'focusFilterDevices'): ViewAccessor<ListViewState, string[]> => listField(
+  l => l[prop],
+  (l, v) => (l[prop] === v ? l : { ...l, [prop]: v }),
+);
+const LIST_ACCESSORS = {
+  quickOpen: quickField('open'),
+  quickEnabled: quickField('enabled'),
+  quickPatterns: quickField('patterns') as unknown as ViewAccessor<ListViewState, QuickPatterns>,
+  quickColumnEnabled: quickField('columnEnabled') as unknown as ViewAccessor<ListViewState, QuickFilterColumnEnabled>,
+  follow: boolListField('listFollow'),
+  focusFilterGas: arrayListField('focusFilterGas'),
+  focusFilterDevices: arrayListField('focusFilterDevices'),
+  sourceFocusOn: boolListField('sourceFocusOn'),
+  targetFocusOn: boolListField('targetFocusOn'),
+  sort: {
+    get: (l: ListViewState) => l.sort ?? readSortConfigPref(),
+    set: (l: ListViewState, sort: SortConfig) => (l.sort === sort ? l : { ...l, sort }),
+  } satisfies ViewAccessor<ListViewState, SortConfig>,
+};
+const visuField = <K extends keyof VisuViewState>(key: K): ViewAccessor<VisuViewState, VisuViewState[K]> => ({
+  get: v => v[key],
+  set: (v, x) => (Object.is(v[key], x) ? v : { ...v, [key]: x }),
+});
+const VISU_ACCESSORS = {
+  plot: visuField('plot'),
+  visualizedDevices: visuField('visualizedDevices'),
+  zoom: visuField('zoomRange'),
+};
+
+function useViewSetter<S, T>(
+  patch: (id: string, fn: (s: S) => S) => void,
+  id: string,
+  acc: ViewAccessor<S, T>,
+): Dispatch<SetStateAction<T>> {
+  return useCallback((value: SetStateAction<T>) => {
+    patch(id, s => {
+      const prev = acc.get(s);
+      const next = typeof value === 'function' ? (value as (p: T) => T)(prev) : value;
+      return Object.is(prev, next) ? s : acc.set(s, next);
+    });
+  }, [patch, id, acc]);
+}
+const useListSetter = <T,>(
+  patch: (id: string, fn: (l: ListViewState) => ListViewState) => void,
+  id: string,
+  acc: ViewAccessor<ListViewState, T>,
+) => useViewSetter(patch, id, acc);
+const useVisuSetter = <T,>(
+  patch: (id: string, fn: (v: VisuViewState) => VisuViewState) => void,
+  id: string,
+  acc: ViewAccessor<VisuViewState, T>,
+) => useViewSetter(patch, id, acc);
+
 function App() {
   const [theme, setTheme] = useTheme();
   // A view shared via URL (#150) starts on the History tab with its filters applied.
@@ -242,11 +334,48 @@ function App() {
     initialView ? null : isEmbedded() ? loadWorkspace() : parseMonitorSearch(window.location.search),
   );
   const [initialUiState] = useState(() => loadUiState() ?? DEFAULT_UI_STATE);
-  const [quickFilterOpen, setQuickFilterOpen] = useState(initialUiState.quickFilter.open);
-  const [quickFilterEnabled, setQuickFilterEnabled] = useState(initialUiState.quickFilter.enabled);
-  const [quickPatterns, setQuickPatterns] = useState(initialUiState.quickFilter.patterns);
-  const [quickColumnEnabled, setQuickColumnEnabled] = useState(initialUiState.quickFilter.columnEnabled);
-  const [listFollow, setListFollow] = useState(initialUiState.listFollow);
+  // Multi-view monitor catalog: the fixed list / visualization, the protected
+  // "Last Seen Values" list and any added ears. It owns the per-list working
+  // state (quick filter, Focus-Filter, follow, columns) and per-visu state
+  // (plot, zoom); the list / visu being shown is the "context" those App-level
+  // values below read and write (the fixed list when a visualization is shown).
+  const [catalog, setCatalog] = useState<MonitorCatalog>(() => initMonitorCatalog({
+    catalog: initialUiState.monitorCatalog,
+    workspace: initialWorkspace,
+    sharedPlot: initialView?.plot ?? null,
+    shared: initialView != null,
+    embedded: isEmbedded(),
+  }));
+  const catalogRef = useRef(catalog);
+  useEffect(() => { catalogRef.current = catalog; });
+  const activeView = findView(catalog, catalog.activeViewId) ?? findView(catalog, FIXED_LIST_ID)!;
+  const isVisualizerOpen = activeView.type === 'visualizer';
+  const listCtxId = activeView.type === 'list' ? activeView.id : FIXED_LIST_ID;
+  const listCtx = findView(catalog, listCtxId)!.list!;
+  const visuCtxId = isVisualizerOpen ? activeView.id : FIXED_VISU_ID;
+  const visuCtx = findView(catalog, visuCtxId)!.visu!;
+  const fixedVisu = findView(catalog, FIXED_VISU_ID)!.visu!;
+  const targetView = findView(catalog, catalog.activeTargetId);
+  const targetName = targetView?.name ?? 'Target';
+  const targetLists = targetAddressLists(catalog);
+  const patchList = useCallback(
+    (id: string, fn: (l: ListViewState) => ListViewState) => setCatalog(c => patchListView(c, id, fn)),
+    [],
+  );
+  const patchVisu = useCallback(
+    (id: string, fn: (v: VisuViewState) => VisuViewState) => setCatalog(c => patchVisuView(c, id, fn)),
+    [],
+  );
+  const quickFilterOpen = listCtx.quickFilter.open;
+  const quickFilterEnabled = listCtx.quickFilter.enabled;
+  const quickPatterns = listCtx.quickFilter.patterns as QuickPatterns;
+  const quickColumnEnabled = listCtx.quickFilter.columnEnabled as QuickFilterColumnEnabled;
+  const listFollow = listCtx.listFollow;
+  const setQuickFilterOpen = useListSetter(patchList, listCtxId, LIST_ACCESSORS.quickOpen);
+  const setQuickFilterEnabled = useListSetter(patchList, listCtxId, LIST_ACCESSORS.quickEnabled);
+  const setQuickPatterns = useListSetter(patchList, listCtxId, LIST_ACCESSORS.quickPatterns);
+  const setQuickColumnEnabled = useListSetter(patchList, listCtxId, LIST_ACCESSORS.quickColumnEnabled);
+  const setListFollow = useListSetter(patchList, listCtxId, LIST_ACCESSORS.follow);
   // Where the list anchors when it mounts, and what is saved with the session.
   // The list reports its anchor row with every scroll step; nothing on screen
   // depends on it, so the report waits here until the scrolling has stopped
@@ -295,11 +424,10 @@ function App() {
     };
   }, []);
   const [infoBarOpen, setInfoBarOpen] = useState(initialUiState.infoBarOpen);
-  const [zoomRange, setZoomRange] = useState<[number, number] | null>(initialUiState.zoomRange);
+  const zoomRange = visuCtx.zoomRange;
+  const setZoomRange = useVisuSetter(patchVisu, visuCtxId, VISU_ACCESSORS.zoom);
   const [statsSearch, setStatsSearch] = useState(initialUiState.statsSearch);
   const [buildingSearch, setBuildingSearch] = useState(initialUiState.buildingSearch);
-  const [lastSeenLimit, setLastSeenLimit] = useState(initialUiState.lastSeenLimit);
-  const [lastSeenLive, setLastSeenLive] = useState(initialUiState.lastSeenLive);
   // Master enable/disable of the filter set (#370): when off the list shows all
   // telegrams while activeFilters is preserved.
   const [filtersEnabled, setFiltersEnabled] = useState(
@@ -324,43 +452,27 @@ function App() {
   // Focus-panel filter toggles + column-header Focus-filter power (lifted so
   // Visu↔list remounts keep on / armed). First address turns power on; last
   // turns it off. The table applies the same rule only when these props are absent.
-  const [focusFilterGas, setFocusFilterGas] = useState<string[]>(initialUiState.focusFilterGas);
-  const [focusFilterDevices, setFocusFilterDevices] = useState<string[]>(initialUiState.focusFilterDevices);
-  const [sourceFocusOn, setSourceFocusOn] = useState(initialUiState.sourceFocusOn);
-  const [targetFocusOn, setTargetFocusOn] = useState(initialUiState.targetFocusOn);
-  // Removing the last Focus filter address turns the column filter off. The
-  // first address does not arm it (Alt on the focus-filter toggle does).
-  /* eslint-disable react-hooks/set-state-in-effect -- the power follows the list length */
-  useEffect(() => {
-    if (focusPowerAfterCount(focusFilterDevices.length) === false) setSourceFocusOn(false);
-  }, [focusFilterDevices.length]);
-  useEffect(() => {
-    if (focusPowerAfterCount(focusFilterGas.length) === false) setTargetFocusOn(false);
-  }, [focusFilterGas.length]);
-  /* eslint-enable react-hooks/set-state-in-effect */
+  const focusFilterGas = listCtx.focusFilterGas;
+  const focusFilterDevices = listCtx.focusFilterDevices;
+  const sourceFocusOn = listCtx.sourceFocusOn;
+  const targetFocusOn = listCtx.targetFocusOn;
+  // Removing the last Focus filter address turns that column's power off
+  // (`patchListView` normalizes it); the first address does not arm it.
+  const setFocusFilterGas = useListSetter(patchList, listCtxId, LIST_ACCESSORS.focusFilterGas);
+  const setFocusFilterDevices = useListSetter(patchList, listCtxId, LIST_ACCESSORS.focusFilterDevices);
+  const setSourceFocusOn = useListSetter(patchList, listCtxId, LIST_ACCESSORS.sourceFocusOn);
+  const setTargetFocusOn = useListSetter(patchList, listCtxId, LIST_ACCESSORS.targetFocusOn);
   const [focusGaSearch, setFocusGaSearch] = useState(initialUiState.focusGaSearch);
   const [focusDeviceSearch, setFocusDeviceSearch] = useState(initialUiState.focusDeviceSearch);
   const [focusGaCompact, setFocusGaCompact] = useState(initialUiState.focusGaCompact);
   const [focusDeviceCompact, setFocusDeviceCompact] = useState(initialUiState.focusDeviceCompact);
   const [focusGaVerdichten, setFocusGaVerdichten] = useState(initialUiState.focusGaVerdichten);
   const [focusDeviceVerdichten, setFocusDeviceVerdichten] = useState(initialUiState.focusDeviceVerdichten);
-  // The active main panel within Group Monitor (#374). Replaces the former
-  // isVisualizerOpen/isLastSeenOpen/isStatisticsOpen/isBuildingOpen booleans with
-  // one selector so exactly one panel is active and every close returns to 'list'.
-  const [activePanel, setActivePanel] = useState<MainPanel>(
-    initialWorkspace?.view === 'visualizer' || initialWorkspace?.view === 'lastseen'
-      ? initialWorkspace.view
-      : 'list',
-  );
-  const isVisualizerOpen = activePanel === 'visualizer';
-  const isLastSeenOpen = activePanel === 'lastseen';
   const fixedTab = workspaceSel.kind === 'fixed' ? workspaceSel.id : null;
   const isMonitorOpen = workspaceSel.kind === 'monitor';
   const isStatisticsOpen = fixedTab === 'statistics';
   const isBuildingOpen = fixedTab === 'building';
   const isSettingsOpen = fixedTab === 'settings';
-  const [lastSeenAddresses, setLastSeenAddresses] = useState<string[]>(initialWorkspace?.lastSeenAddresses ?? []);
-  const [lastSeenMode, setLastSeenMode] = useState<'ga' | 'pa'>(initialWorkspace?.lastSeenMode ?? 'ga');
   const [statusDevice, setStatusDevice] = useState<DeviceNode | null>(null);
   // The newest telegram is not App state: a telegram on the bus must not
   // render the application. Panels that follow the bus read it from the feed.
@@ -419,9 +531,29 @@ function App() {
   const [workspaceSendEl, setWorkspaceSendEl] = useState<HTMLDivElement | null>(null);
   const [monitorSendEl, setMonitorSendEl] = useState<HTMLDivElement | null>(null);
   const [hiddenSendEl, setHiddenSendEl] = useState<HTMLDivElement | null>(null);
-  const sendPortalEl = isSendOpen
+  // Changing createPortal's container remounts children (React docs) and would
+  // wipe in-memory send rows. Keep one stable mount node and reparent it.
+  const sendPortalMountRef = useRef<HTMLDivElement | null>(null);
+  if (sendPortalMountRef.current == null) {
+    const mount = document.createElement('div');
+    mount.dataset.sendPortalMount = '';
+    mount.style.display = 'flex';
+    mount.style.flexDirection = 'column';
+    mount.style.flex = '1';
+    mount.style.minHeight = '0';
+    mount.style.minWidth = '0';
+    mount.style.width = '100%';
+    mount.style.height = '100%';
+    sendPortalMountRef.current = mount;
+  }
+  const sendHostEl = isSendOpen
     ? workspaceSendEl
     : ((isMonitorOpen && monitorSendEl) || hiddenSendEl);
+  useLayoutEffect(() => {
+    const mount = sendPortalMountRef.current;
+    if (!mount || !sendHostEl) return;
+    if (mount.parentElement !== sendHostEl) sendHostEl.appendChild(mount);
+  }, [sendHostEl]);
   useEffect(() => {
     // write_enabled is unknown until the config arrives. Leaving Send before
     // that would persist the tab as closed.
@@ -436,18 +568,9 @@ function App() {
 
   // ── Settings & Persistence ──────────────────────────────────────────────────
   const [loadLimit, setLoadLimit] = useState(Number(getPref('loadLimit') || 100000));
-  const [visibleColumns, setVisibleColumns] = useState<{ [key: string]: boolean }>(() => {
-    try {
-      const cookie = getPref('visibleColumns');
-      if (cookie) return JSON.parse(cookie);
-    } catch {
-      // Ignore cookie parsing errors
-    }
-    return {
-      time: true, delta: true, source: true, sourceName: true,
-      target: true, targetName: true, type: true, dpt: true, data: true, value: true,
-    };
-  });
+  // Column visibility is per list (`list.<id>.visibleColumns`); History has its own.
+  const visibleColumns = listCtx.columnConfig.visible;
+  const [historyVisibleColumns, setHistoryVisibleColumns] = useState<Record<string, boolean>>(readHistoryVisibleColumns);
   const [rateMode, cycleRateMode] = useRateMode();
   // Restore the browser telegram cache (and fill the gap from the backend) on
   // startup. On by default; when off the view starts empty and shows only live
@@ -455,23 +578,13 @@ function App() {
   const [restoreOnStartup, setRestoreOnStartup] = useState(() => getPref('restoreOnStartup') !== 'false');
 
   const [isHistoryLoaderOpen, setIsHistoryLoaderOpen] = useState(false);
-  const [selectedVisualizationTargets, setSelectedVisualizationTargets] = useState<string[]>(() => {
-    if (initialView?.plot?.length) return initialView.plot;
-    if (initialWorkspace?.plot?.length) return initialWorkspace.plot;
-    return initialUiState.focusVisualizedGas;
-  });
+  // The Visualize toggles (rows, Focus, Filter, History legend) are bound to the
+  // fixed Visualization; other visualization ears keep their own plot.
+  const selectedVisualizationTargets = fixedVisu.plot;
+  const setSelectedVisualizationTargets = useVisuSetter(patchVisu, FIXED_VISU_ID, VISU_ACCESSORS.plot);
   /** Devices whose Focus-Sources visualize toggle is on. */
-  const [visualizedDevices, setVisualizedDevices] = useState<string[]>(initialUiState.visualizedDevices);
-  const [focusLastSeenGas, setFocusLastSeenGas] = useState<string[]>(() => {
-    if (initialUiState.focusLastSeenGas.length > 0) return initialUiState.focusLastSeenGas;
-    if (initialWorkspace?.lastSeenMode === 'ga') return initialWorkspace.lastSeenAddresses;
-    return [];
-  });
-  const [focusLastSeenDevices, setFocusLastSeenDevices] = useState<string[]>(() => {
-    if (initialUiState.focusLastSeenDevices.length > 0) return initialUiState.focusLastSeenDevices;
-    if (initialWorkspace?.lastSeenMode === 'pa') return initialWorkspace.lastSeenAddresses;
-    return [];
-  });
+  const visualizedDevices = fixedVisu.visualizedDevices;
+  const setVisualizedDevices = useVisuSetter(patchVisu, FIXED_VISU_ID, VISU_ACCESSORS.visualizedDevices);
 
   // ── Live State ──────────────────────────────────────────────────────────────
   // Buffer + IndexedDB cache + coverage bookkeeping (#246): cached telegrams
@@ -614,11 +727,11 @@ function App() {
 
   // Applied sets for matching (OR): each through enabledFilters, empty dropped.
   const appliedSets = useMemo(() => appliedFilterSets(filterSets), [filterSets]);
-  // Visualization / Last Seen follow the side-panel match set (not QF / Δt).
+  // Visualization follows the side-panel match set (not QF / Δt).
   const spFilterActive = filtersEnabled && appliedSets.length > 0;
   // The list already steps its own match. These walks exist for the charts and
-  // Last Seen, so a live list with filters on does not scan the buffer too.
-  const sideConsumesSpMatch = isVisualizerOpen || isLastSeenOpen;
+  // visualization, so a live list with filters on does not scan the buffer too.
+  const sideConsumesSpMatch = isVisualizerOpen;
   const spMatchedAddresses = useMemo(
     () => (sideConsumesSpMatch && spFilterActive
       ? addressesFromSpMatchingTelegrams(liveTelegrams, appliedSets)
@@ -645,23 +758,17 @@ function App() {
     return filterWithEdgeCache(visuCacheRef.current, liveTelegrams, held.fn);
   }, [isVisualizerOpen, spFilterActive, liveTelegrams, appliedSets]);
   /* eslint-enable react-hooks/refs */
-  // Explicit GA toggles + GAs of visualized sources; clipped to SP-matched GAs.
+  // Explicit GA toggles + GAs of visualized sources of the shown visualization
+  // (its own plot); clipped to SP-matched GAs.
   const plottedTargets = useMemo(
     () => resolvePlottedTargets({
-      visualizedDevices,
-      visualizedGas: selectedVisualizationTargets,
+      visualizedDevices: visuCtx.visualizedDevices,
+      visualizedGas: visuCtx.plot,
       telegrams: visuTelegrams,
       allowedGas: spMatchedAddresses?.targets,
     }),
-    [visualizedDevices, selectedVisualizationTargets, visuTelegrams, spMatchedAddresses],
+    [visuCtx.visualizedDevices, visuCtx.plot, visuTelegrams, spMatchedAddresses],
   );
-  const lastSeenFilteredAddresses = useMemo(() => {
-    if (!spMatchedAddresses) return lastSeenAddresses;
-    const allowed = new Set(
-      lastSeenMode === 'ga' ? spMatchedAddresses.targets : spMatchedAddresses.sources,
-    );
-    return lastSeenAddresses.filter(address => allowed.has(address));
-  }, [spMatchedAddresses, lastSeenAddresses, lastSeenMode]);
   // SP Time-Delta checkbox stays interactive with a window set; whether the
   // window actually expands rows still needs an applied SP filter (master on).
   const contextPossibleIfFiltersOn = useMemo(
@@ -839,9 +946,8 @@ function App() {
   // ── Persist settings ────────────────────────────────────────────────────────
   useEffect(() => {
     setPref('loadLimit', loadLimit.toString());
-    setPref('visibleColumns', JSON.stringify(visibleColumns));
     setPref('restoreOnStartup', String(restoreOnStartup));
-  }, [loadLimit, visibleColumns, restoreOnStartup]);
+  }, [loadLimit, restoreOnStartup]);
 
   // ── Persist workspace (#211) ────────────────────────────────────────────────
   // What the address bar currently says, in normalised form, and how the next
@@ -859,9 +965,9 @@ function App() {
       ? 'building'
       : isStatisticsOpen
         ? 'statistics'
-        : activePanel === 'list'
-          ? 'none'
-          : activePanel;
+        : activeView.id === FIXED_VISU_ID
+          ? 'visualizer'
+          : 'none';
   useEffect(() => {
     // A shared viz link owns the URL for this session; don't overwrite it or
     // persist its transient state as the workspace.
@@ -869,14 +975,17 @@ function App() {
     const workspace: WorkspaceState = {
       tab: activeTab,
       view: workspaceView,
+      activeViewId: activeView.id,
       filterOpen: isFilterOpen,
       filters: activeFilters,
       filterSets,
       activeFilterSetId,
       timeDelta,
       plot: selectedVisualizationTargets,
-      lastSeenAddresses,
-      lastSeenMode,
+      // Legacy `ls` / `lsm`: migrated into the protected list's Focus-Filter
+      // on load, no longer part of the workspace.
+      lastSeenAddresses: [],
+      lastSeenMode: 'ga',
     };
     const handle = setTimeout(() => {
       if (isEmbedded()) {
@@ -899,7 +1008,7 @@ function App() {
       }
     }, 500);
     return () => clearTimeout(handle);
-  }, [initialView, activeTab, workspaceView, isFilterOpen, activeFilters, filterSets, activeFilterSetId, timeDelta, selectedVisualizationTargets, lastSeenAddresses, lastSeenMode]);
+  }, [initialView, activeTab, workspaceView, activeView.id, isFilterOpen, activeFilters, filterSets, activeFilterSetId, timeDelta, selectedVisualizationTargets]);
 
   // ── Browser Back / Forward ───────────────────────────────────────────
   // The address bar is the source of truth for the entry navigated to: parse
@@ -918,7 +1027,11 @@ function App() {
       else if (ws.view === 'statistics') setWorkspaceSel({ kind: 'fixed', id: 'statistics' });
       else {
         goMonitor();
-        setActivePanel(ws.view === 'visualizer' || ws.view === 'lastseen' ? ws.view : 'list');
+        // A view id that is not in this browser's catalog falls back to the list.
+        setCatalog(c => {
+          const id = findView(c, ws.activeViewId) ? ws.activeViewId : FIXED_LIST_ID;
+          return id === c.activeViewId ? c : { ...c, activeViewId: id };
+        });
       }
       if (ws.view !== 'building') setStatusDevice(null);
       setIsFilterOpen(ws.filterOpen);
@@ -926,16 +1039,10 @@ function App() {
       setActiveFilterSetId(ws.activeFilterSetId);
       setTimeDelta(ws.timeDelta ?? timeDeltaFromFilters(ws.filters));
       setSelectedVisualizationTargets(ws.plot);
-      setLastSeenAddresses(ws.lastSeenAddresses);
-      setLastSeenMode(ws.lastSeenMode);
-      // The Focus last-seen toggles are the base for the next toggle; keep
-      // them in step with the restored panel.
-      if (ws.lastSeenMode === 'pa') setFocusLastSeenDevices(ws.lastSeenAddresses);
-      else setFocusLastSeenGas(ws.lastSeenAddresses);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [initialView, goMonitor, openWorkspaceSettings]);
+  }, [initialView, goMonitor, openWorkspaceSettings, setSelectedVisualizationTargets]);
 
   // ── Persist UI Session State (#341) ──────────────────────────────────────────
   useEffect(() => {
@@ -944,22 +1051,35 @@ function App() {
       // and the tab from the link. Like the workspace URL save, keep those out
       // of the user's own stored state so the next plain start is unchanged.
       const shared = initialView != null;
+      // The shown list's scroll anchor lives in App state; fold it into the
+      // catalog so each list restores its own excerpt.
+      let monitorCatalog = patchListView(catalog, listCtxId, l => (
+        l.listAnchorKey === listAnchorKey ? l : { ...l, listAnchorKey }
+      ));
+      if (shared) {
+        const keep = findView(initialUiState.monitorCatalog, FIXED_VISU_ID)?.visu?.plot ?? [];
+        monitorCatalog = patchVisuView(monitorCatalog, FIXED_VISU_ID, v => ({ ...v, plot: keep }));
+      }
+      // The top-level fields mirror the fixed list / visualization (the
+      // catalog is authoritative; they keep older payload readers working).
+      const mirrorList = findView(monitorCatalog, FIXED_LIST_ID)?.list ?? listCtx;
+      const mirrorVisu = findView(monitorCatalog, FIXED_VISU_ID)?.visu ?? fixedVisu;
       saveUiState({
         quickFilter: {
-          open: quickFilterOpen,
-          enabled: quickFilterEnabled,
-          patterns: quickPatterns,
-          columnEnabled: quickColumnEnabled,
+          open: mirrorList.quickFilter.open,
+          enabled: mirrorList.quickFilter.enabled,
+          patterns: mirrorList.quickFilter.patterns as QuickPatterns,
+          columnEnabled: mirrorList.quickFilter.columnEnabled as QuickFilterColumnEnabled,
         },
-        listFollow,
-        listAnchorKey,
+        listFollow: mirrorList.listFollow,
+        listAnchorKey: mirrorList.listAnchorKey,
         infoBarOpen,
         sendPanelOpen: !shared && serverConfigLoaded ? isSendOpen : initialUiState.sendPanelOpen,
-        zoomRange,
+        zoomRange: mirrorVisu.zoomRange,
         statsSearch,
         buildingSearch,
-        lastSeenLimit,
-        lastSeenLive,
+        lastSeenLimit: initialUiState.lastSeenLimit,
+        lastSeenLive: initialUiState.lastSeenLive,
         filtersEnabled: shared ? initialUiState.filtersEnabled : filtersEnabled,
         focusOpen: isFocusOpen,
         focusTab,
@@ -971,32 +1091,30 @@ function App() {
         focusDeviceCompact,
         focusGaVerdichten,
         focusDeviceVerdichten,
-        focusFilterGas,
-        focusFilterDevices,
-        sourceFocusOn,
-        targetFocusOn,
-        focusVisualizedGas: shared ? initialUiState.focusVisualizedGas : selectedVisualizationTargets,
-        visualizedDevices,
-        focusLastSeenGas,
-        focusLastSeenDevices,
+        focusFilterGas: mirrorList.focusFilterGas,
+        focusFilterDevices: mirrorList.focusFilterDevices,
+        sourceFocusOn: mirrorList.sourceFocusOn,
+        targetFocusOn: mirrorList.targetFocusOn,
+        focusVisualizedGas: mirrorVisu.plot,
+        visualizedDevices: mirrorVisu.visualizedDevices,
+        // Migrated into the protected list's Focus-Filter (catalog).
+        focusLastSeenGas: [],
+        focusLastSeenDevices: [],
+        monitorCatalog,
       });
     }, 500);
     return () => clearTimeout(handle);
   }, [
-    quickFilterOpen,
-    quickFilterEnabled,
-    quickPatterns,
-    quickColumnEnabled,
-    listFollow,
+    catalog,
+    listCtxId,
+    listCtx,
+    fixedVisu,
     listAnchorKey,
     infoBarOpen,
     isSendOpen,
     serverConfigLoaded,
-    zoomRange,
     statsSearch,
     buildingSearch,
-    lastSeenLimit,
-    lastSeenLive,
     filtersEnabled,
     isFocusOpen,
     focusTab,
@@ -1008,17 +1126,11 @@ function App() {
     focusDeviceCompact,
     focusGaVerdichten,
     focusDeviceVerdichten,
-    focusFilterGas,
-    focusFilterDevices,
-    sourceFocusOn,
-    targetFocusOn,
-    selectedVisualizationTargets,
-    visualizedDevices,
-    focusLastSeenGas,
-    focusLastSeenDevices,
     initialUiState.sendPanelOpen,
     initialUiState.filtersEnabled,
-    initialUiState.focusVisualizedGas,
+    initialUiState.monitorCatalog,
+    initialUiState.lastSeenLimit,
+    initialUiState.lastSeenLive,
     initialView,
   ]);
 
@@ -1101,7 +1213,7 @@ function App() {
     setPauseMode('playing');
     setCachePaused(false);
     setListFollow(true);
-  }, [setCachePaused]);
+  }, [setCachePaused, setListFollow]);
 
   // Visualization catch-up (FF on the TimeBrush right handle):
   // Manual: publish the whole pause backlog while staying manually paused
@@ -1118,14 +1230,14 @@ function App() {
       return;
     }
     jumpToLiveResume();
-  }, [pauseMode, flushPauseBacklog, jumpToLiveResume]);
+  }, [pauseMode, flushPauseBacklog, jumpToLiveResume, setListFollow]);
 
   // Couple list live-follow to pause mode in the same turn as follow changes
   // (table scroll unfollow, chart jump, etc.) — avoid syncing via an effect.
   const handleListFollowChange = useCallback((follow: boolean) => {
     setListFollow(follow);
     setPauseMode(prev => pauseModeForListFollow(prev, follow));
-  }, []);
+  }, [setListFollow]);
   // A click in a visualization chart pauses like scrolling the list away does.
   const pauseFollow = useCallback(() => handleListFollowChange(false), [handleListFollowChange]);
 
@@ -1133,8 +1245,121 @@ function App() {
     setCachePaused(isPaused);
   }, [isPaused, setCachePaused]);
 
-  const toggleColumn = (col: string) =>
-    setVisibleColumns(prev => ({ ...prev, [col]: !prev[col] }));
+  const toggleColumn = useCallback((col: string) => {
+    const current = findView(catalogRef.current, listCtxId)?.list?.columnConfig.visible ?? defaultVisibleColumns();
+    const next = { ...current, [col]: !current[col] };
+    setPref(listPrefKey(listCtxId, 'visibleColumns'), JSON.stringify(next));
+    patchList(listCtxId, l => ({ ...l, columnConfig: { ...l.columnConfig, visible: next } }));
+  }, [listCtxId, patchList]);
+  const toggleHistoryColumn = useCallback((col: string) => {
+    setHistoryVisibleColumns(prev => {
+      const next = { ...prev, [col]: !prev[col] };
+      setPref(listPrefKey(HISTORY_LIST_ID, 'visibleColumns'), JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
+  // ── Monitor ears: select / add / rename / delete / target ───────────────────
+  // Shows another ear. The shown list's scroll anchor is folded into the
+  // catalog first so each list restores its own excerpt.
+  const selectView = useCallback((id: string) => {
+    const current = catalogRef.current;
+    const wanted = findView(current, id);
+    if (!wanted || id === current.activeViewId) return;
+    commitListAnchorReport();
+    const anchor = listAnchorReportRef.current.key;
+    const shown = findView(current, current.activeViewId);
+    const prevListId = shown?.type === 'list' ? shown.id : FIXED_LIST_ID;
+    setCatalog(c => {
+      const flushed = patchListView(c, prevListId, l => (l.listAnchorKey === anchor ? l : { ...l, listAnchorKey: anchor }));
+      return flushed.activeViewId === id ? flushed : { ...flushed, activeViewId: id };
+    });
+    if (wanted.type === 'list' && wanted.id !== prevListId) applyListAnchorKey(wanted.list?.listAnchorKey ?? null);
+  }, [commitListAnchorReport, applyListAnchorKey]);
+  /** Opens the monitor on the given ear. */
+  const openView = useCallback((id: string) => {
+    goMonitor();
+    selectView(id);
+  }, [goMonitor, selectView]);
+  const [pendingEarRenameId, setPendingEarRenameId] = useState<string | null>(null);
+  const clearPendingEarRename = useCallback(() => setPendingEarRenameId(null), []);
+  const handleAddView = useCallback((type: MonitorViewType) => {
+    const current = catalogRef.current;
+    const next = addView(current, type);
+    const added = next.views[next.views.length - 1]!;
+    // A new list starts with the fixed list's column layout.
+    if (added.type === 'list') {
+      copyListColumnPrefs(FIXED_LIST_ID, added.id);
+      setPref(listPrefKey(added.id, 'visibleColumns'), JSON.stringify(added.list?.columnConfig.visible ?? defaultVisibleColumns()));
+    }
+    goMonitor();
+    setStatusDevice(null);
+    commitListAnchorReport();
+    const anchor = listAnchorReportRef.current.key;
+    const shown = findView(current, current.activeViewId);
+    const prevListId = shown?.type === 'list' ? shown.id : FIXED_LIST_ID;
+    setCatalog(c => {
+      const flushed = patchListView(c, prevListId, l => (l.listAnchorKey === anchor ? l : { ...l, listAnchorKey: anchor }));
+      return {
+        ...flushed,
+        views: [...flushed.views, added],
+        activeViewId: added.id,
+        activeTargetId: added.id,
+      };
+    });
+    if (added.type === 'list') applyListAnchorKey(null);
+    setPendingEarRenameId(added.id);
+  }, [goMonitor, commitListAnchorReport, applyListAnchorKey]);
+  const handleRenameView = useCallback((id: string, name: string) => {
+    setCatalog(c => renameView(c, id, name) ?? c);
+  }, []);
+  const handleReorderView = useCallback((draggedId: string, anchorId: string, side: ReorderSide) => {
+    setCatalog(c => reorderExtraView(c, draggedId, anchorId, side) ?? c);
+  }, []);
+  const handleSetTarget = useCallback((id: string) => {
+    setCatalog(c => (c.activeTargetId === id ? c : setActiveTarget(c, id) ?? c));
+  }, []);
+  const handleDeleteView = useCallback((id: string) => {
+    const current = catalogRef.current;
+    const view = findView(current, id);
+    const can = canDeleteView(current, id);
+    if (!view || !can.ok) return;
+    const wasShown = current.activeViewId === id;
+    if (wasShown) {
+      commitListAnchorReport();
+    }
+    const next = deleteView(current, id);
+    if (!next) return;
+    setCatalog(next);
+    if (wasShown && view.type === 'list') {
+      const shown = findView(next, next.activeViewId);
+      applyListAnchorKey(shown?.type === 'list' ? (shown.list?.listAnchorKey ?? null) : null);
+    }
+  }, [commitListAnchorReport, applyListAnchorKey]);
+
+  /** Trash only when the active additional view is deletable. Destructive —
+   *  Alt deletes (same loss gesture as buffer/marks clear). */
+  const viewDeleteControl = useMemo(() => {
+    if (activeView.fixed) return null;
+    const can = canDeleteView(catalog, activeView.id);
+    if (!can.ok) return null;
+    return (
+      <ViewDeleteButton
+        type="button"
+        className="tt-view-delete"
+        aria-label={`Delete ${activeView.name}`}
+        title={`Alt deletes ${activeView.name}`}
+        onClick={e => {
+          const gesture = lossGesture(e, 'delete-only');
+          if (gesture === 'flash') { flashLoss(e.currentTarget); return; }
+          if (gesture !== 'delete') return;
+          handleDeleteView(activeView.id);
+        }}
+      >
+        <Trash2 size={14} strokeWidth={2.25} aria-hidden />
+      </ViewDeleteButton>
+    );
+  }, [activeView.fixed, activeView.id, activeView.name, catalog, handleDeleteView]);
 
   // ── Telegram list marks + selection (#310) ─────────────────────────────────
   // Lifted above the conditionally-rendered panels so they survive main-panel
@@ -1149,7 +1374,7 @@ function App() {
   // The table tracks "already applied" in a local ref that resets on remount.
   // Drop a consumed request when leaving Telegram List so selecting that tab
   // again does not re-run the jump.
-  const listViewOpen = isMonitorOpen && activePanel === 'list';
+  const listViewOpen = isMonitorOpen && activeView.type === 'list';
   useEffect(() => {
     if (!listViewOpen) {
       // Commit the pending scroll anchor before the table unmounts loses it,
@@ -1178,17 +1403,20 @@ function App() {
     setIsFocusOpen(true);
   }, []);
 
-  // ── Sorting (#311: multi-level, ctrl/cmd-click adds a level) ─────────────────
-  const [sortConfig, setSortConfig] = useState<SortConfig>(readSortConfigPref);
+  // ── Sorting (#311: multi-level, ctrl/cmd-click adds a level) — per list view
+  const sortConfig = listCtx.sort ?? readSortConfigPref();
+  const setSortConfig = useListSetter(patchList, listCtxId, LIST_ACCESSORS.sort);
   // Handlers handed to the telegram list keep their identity: the list is
   // memoized and would otherwise render with every render of the app.
   const handleSort = useCallback((key: SortKey, opts?: { additive?: boolean }) => {
     setSortConfig(prev => {
       const next = toggleSortLevel(prev, key, !!opts?.additive);
-      writeSortConfigPref(next);
+      // Keep the legacy global pref in step with the fixed list so History
+      // (which still reads that pref) and older builds stay coherent.
+      if (listCtxId === FIXED_LIST_ID) writeSortConfigPref(next);
       return next;
     });
-  }, []);
+  }, [setSortConfig, listCtxId]);
 
   const writeNamedFilter = useCallback((
     name: string,
@@ -1257,8 +1485,8 @@ function App() {
     if (!step) return;
     if (mode === 'pa') setVisualizedDevices(step.next);
     else setSelectedVisualizationTargets(step.next);
-    if (step.navigate) { goMonitor(); setActivePanel('visualizer'); }
-  }, [goMonitor, visualizedDevices, selectedVisualizationTargets]);
+    if (step.navigate) openView(FIXED_VISU_ID);
+  }, [openView, visualizedDevices, selectedVisualizationTargets, setVisualizedDevices, setSelectedVisualizationTargets]);
 
   const handleRowFocus = useCallback((
     address: string | readonly string[],
@@ -1270,7 +1498,9 @@ function App() {
     if (!step) return;
     if (mode === 'pa') setFocusDevices(step.next);
     else setFocusGas(step.next);
-    if (step.navigate) { setFocusTab(mode); setIsFocusOpen(true); }
+    // GA focus → Targets tab; PA focus → Sources. Alt still opens the pane.
+    setFocusTab(mode);
+    if (step.navigate) setIsFocusOpen(true);
   }, [focusDevices, focusGas]);
 
   const handleRowFocusFilter = useCallback((
@@ -1285,14 +1515,13 @@ function App() {
     if (mode === 'pa') setFocusFilterDevices(step.next);
     else setFocusFilterGas(step.next);
     if (step.navigate) {
-      goMonitor();
-      setActivePanel('list');
+      openView(listCtxId);
       if ((gesture?.kind === 'navigate' ? prev : step.next).length > 0) {
         if (mode === 'pa') setSourceFocusOn(true);
         else setTargetFocusOn(true);
       }
     }
-  }, [goMonitor, focusFilterDevices, focusFilterGas]);
+  }, [openView, listCtxId, focusFilterDevices, focusFilterGas, setFocusFilterDevices, setFocusFilterGas, setSourceFocusOn, setTargetFocusOn]);
 
   const openSettings = useCallback(() => openWorkspaceSettings(), [openWorkspaceSettings]);
 
@@ -1300,9 +1529,8 @@ function App() {
   // selection (union, like handleFilterGAs) and open the visualizer (#307).
   const handleVisualizeGAs = useCallback((addresses: string[]) => {
     setSelectedVisualizationTargets(prev => [...new Set([...prev, ...addresses])]);
-    goMonitor();
-    setActivePanel('visualizer');
-  }, [goMonitor]);
+    openView(FIXED_VISU_ID);
+  }, [openView, setSelectedVisualizationTargets]);
 
   // Rail-mark an unmarked row and paint the goto colour. An existing mark keeps
   // its colour. The previous jump row loses its rail mark. The table calls this
@@ -1326,11 +1554,10 @@ function App() {
     // after this jump. The table captures a new anchor once it has centered.
     applyListAnchorKey(null);
     markGoto(key);
-    goMonitor();
-    setActivePanel('list');
+    openView(listCtxId);
     listGotoSeq.current += 1;
     setListGoto({ id: listGotoSeq.current, telegram });
-  }, [handleListFollowChange, applyListAnchorKey, markGoto, goMonitor]);
+  }, [handleListFollowChange, applyListAnchorKey, markGoto, openView, listCtxId]);
 
   // Click a time/dot on a visualization chart: same goto as every other jump
   // (#308). Each visible series contributes its last telegram at or before the
@@ -1468,20 +1695,45 @@ function App() {
     setSendPanelCommand(null);
   }, []);
 
-  const handleQuickLastSeen = useCallback((
+  // "Send to target": toggles the address on the active target ear — a list's
+  // Focus-Filter (GA → target column, device → source column) or a
+  // visualization's plot — and, for Alt / Ctrl-Alt, opens that ear.
+  const handleQuickTarget = useCallback((
     address: string | readonly string[],
     mode: 'ga' | 'pa',
     gesture?: ToggleGesture,
   ) => {
     const addresses = typeof address === 'string' ? [address] : [...address];
-    const step = applyAddressGesture(mode === 'ga' ? focusLastSeenGas : focusLastSeenDevices, addresses, gesture);
-    if (!step) return;
-    if (mode === 'ga') setFocusLastSeenGas(step.next);
-    else setFocusLastSeenDevices(step.next);
-    setLastSeenMode(mode);
-    setLastSeenAddresses(step.next);
-    if (step.navigate) { goMonitor(); setActivePanel('lastseen'); }
-  }, [goMonitor, focusLastSeenGas, focusLastSeenDevices]);
+    if (gesture?.kind === 'none') return;
+    const navigate = gesture?.kind === 'navigate' || (gesture?.kind === 'toggle' && gesture.navigate);
+    if (gesture?.kind !== 'navigate') {
+      // Computed inside the updater from the catalog being replaced (pure).
+      setCatalog(c => {
+        const lists = targetAddressLists(c);
+        const step = applyAddressGesture(mode === 'ga' ? lists.gas : lists.devices, addresses, gesture);
+        return step ? setTargetAddresses(c, mode, step.next) : c;
+      });
+    }
+    if (navigate) openView(catalogRef.current.activeTargetId);
+  }, [openView]);
+
+  // Legend visualize toggle inside an additional visualization: its own plot.
+  const handleVisuLegendVisualize = useCallback((
+    viewId: string,
+    addresses: readonly string[],
+    gesture: ToggleGesture,
+  ) => {
+    if (gesture.kind === 'none') return;
+    if (gesture.kind !== 'navigate') {
+      setCatalog(c => {
+        const visu = findView(c, viewId)?.visu;
+        if (!visu) return c;
+        const step = applyAddressGesture(visu.plot, addresses, gesture);
+        return step ? patchVisuView(c, viewId, v => ({ ...v, plot: step.next })) : c;
+      });
+    }
+    if (gesture.kind === 'navigate' || gesture.navigate) openView(viewId);
+  }, [openView]);
 
   // Legend filter icon: same gestures as the telegram-list filter, on the
   // Visualization set's targets.
@@ -1499,37 +1751,50 @@ function App() {
     if (gesture?.kind === 'toggle' && gesture.navigate) setIsFilterOpen(true);
   }, [writeNamedFilter]);
 
+  // Legend actions of the shown visualization (its own plot). The History
+  // legend below stays bound to the fixed Visualization.
+  /* eslint-disable react-hooks/refs -- these handlers read the catalog ref only when invoked */
   const legendActions = useMemo(() => ({
     canSend: !!serverConfig?.status?.write_enabled,
     filterTargets: findFilterSetByName(filterSets, VISUALIZATION_FILTER_SET_NAME)?.filters.targets ?? NO_FILTER_TARGETS,
     focusGas,
     focusFilterGas,
-    visualizedGas: selectedVisualizationTargets,
-    lastSeenGas: lastSeenAddresses,
-    lastSeenGa: lastSeenMode === 'ga',
+    visualizedGas: visuCtx.plot,
+    targetGas: targetLists.gas,
+    targetGa: true,
     onFilter: handleLegendFilter,
     onFocus: (addresses: readonly string[], gesture: ToggleGesture) => handleRowFocus(addresses, 'ga', gesture),
     onFocusFilter: (addresses: readonly string[], gesture: ToggleGesture) => handleRowFocusFilter(addresses, 'ga', gesture),
-    onVisualize: (addresses: readonly string[], gesture: ToggleGesture) => handleQuickVisualize(addresses, 'ga', gesture),
-    onLastSeen: (addresses: readonly string[], gesture: ToggleGesture) => handleQuickLastSeen(addresses, 'ga', gesture),
+    onVisualize: (addresses: readonly string[], gesture: ToggleGesture) => (
+      visuCtxId === FIXED_VISU_ID
+        ? handleQuickVisualize(addresses, 'ga', gesture)
+        : handleVisuLegendVisualize(visuCtxId, addresses, gesture)
+    ),
+    onTarget: (addresses: readonly string[], gesture: ToggleGesture) => handleQuickTarget(addresses, 'ga', gesture),
   }), [
     serverConfig?.status?.write_enabled,
     filterSets,
     focusGas,
     focusFilterGas,
-    selectedVisualizationTargets,
-    lastSeenAddresses,
-    lastSeenMode,
+    visuCtx.plot,
+    visuCtxId,
+    targetLists.gas,
     handleLegendFilter,
     handleRowFocus,
     handleRowFocusFilter,
     handleQuickVisualize,
-    handleQuickLastSeen,
+    handleVisuLegendVisualize,
+    handleQuickTarget,
   ]);
 
   // History Search keeps its own tab: its legend toggles never navigate to the
   // live Monitor.
-  const historyLegendActions = useMemo(() => withoutNavigation(legendActions), [legendActions]);
+  const historyLegendActions = useMemo(() => withoutNavigation({
+    ...legendActions,
+    visualizedGas: selectedVisualizationTargets,
+    onVisualize: (addresses: readonly string[], gesture: ToggleGesture) => handleQuickVisualize(addresses, 'ga', gesture),
+  }), [legendActions, selectedVisualizationTargets, handleQuickVisualize]);
+  /* eslint-enable react-hooks/refs */
 
   // Time-Delta-Context window, now edited from the telegram list's DELTA TIME
   // quick-filter cell rather than the filter pane (#309, #371).
@@ -1628,25 +1893,56 @@ function App() {
   // not turn the seam orange. Top is measured from TelegramTable.
   const seamColor = filterPaneSeamColor(filtersEnabled, appliedSets.length > 0);
   const [listFilterSeamTop, setListFilterSeamTop] = useState(PANE_HEADER_H);
-  const filterPaneSeamTop = activePanel === 'list' ? listFilterSeamTop : PANE_HEADER_H;
-  const selectMainPanel = useCallback((p: MainPanel) => {
+  const filterPaneSeamTop = activeView.type === 'list' ? listFilterSeamTop : PANE_HEADER_H;
+  const selectEar = useCallback((id: string) => {
     setStatusDevice(null);
-    goMonitor();
-    setActivePanel(p);
-  }, [goMonitor]);
+    openView(id);
+  }, [openView]);
+  // Pill stays on the brand's horizontal center in the header. It parks under
+  // the brand when that box would meet additional tabs or the right-hand buttons.
+  const [elevateBufferPill, setElevateBufferPill] = useState(false);
+  const bufferPillRef = useRef<HTMLDivElement | null>(null);
+  const bufferPillWrapRef = useRef<HTMLDivElement | null>(null);
+  /** First rect for FLIP when the pill wanders header ↔ under brand. */
+  const bufferPillFlipFromRef = useRef<DOMRect | null>(null);
+  const onPillInHeader = useCallback((inHeader: boolean) => {
+    const nextElevate = !inHeader;
+    setElevateBufferPill(prev => {
+      if (prev === nextElevate) return prev;
+      const el = bufferPillWrapRef.current ?? bufferPillRef.current;
+      if (el) bufferPillFlipFromRef.current = el.getBoundingClientRect();
+      return nextElevate;
+    });
+  }, []);
 
   // Same metrics as the absolute Filter overlay so Power never jumps when
   // the pane opens or closes (chevron column 18px, gap 0.5rem).
   // Pane open: tab ears sit on the left of the table header.
   // Pane closed: the hidden chevron + Power keep them to the right of the toggle.
   const listHeaderLeading = useMemo(() => (
-    <>
+    <div
+      data-tt-header-leading-content=""
+      style={{
+        display: 'flex',
+        alignItems: 'flex-end',
+        justifyContent: 'flex-start',
+        gap: '0.5rem',
+        width: '100%',
+        minWidth: 0,
+        maxWidth: '100%',
+        // No overflow:hidden — it clips the active ear's seam bridge (::after)
+        // that paints over the header border into the panel.
+        boxSizing: 'border-box',
+      }}
+    >
       {!isFilterOpen && (
         <div
           aria-hidden
+          data-tt-header-filter-spacer=""
           style={{
             visibility: 'hidden', pointerEvents: 'none',
             display: 'flex', alignItems: 'center', gap: '0.5rem',
+            flexShrink: 0,
           }}
         >
           <span style={{ width: 18, height: 18, flexShrink: 0 }} />
@@ -1671,49 +1967,102 @@ function App() {
           <Send size={16} strokeWidth={2.25} aria-hidden />
         </button>
       )}
-      <ListPanelTabs active={activePanel} onChange={selectMainPanel} />
-    </>
-  ), [isFilterOpen, hasFilterSelections, activePanel, selectMainPanel, writeEnabled, sendDockOpen]);
+      <MonitorEars
+        catalog={catalog}
+        onSelect={selectEar}
+        onAdd={handleAddView}
+        onRename={handleRenameView}
+        onSetTarget={handleSetTarget}
+        onDelete={handleDeleteView}
+        onReorder={handleReorderView}
+        pendingRenameId={pendingEarRenameId}
+        onPendingRenameConsumed={clearPendingEarRename}
+      />
+    </div>
+  ), [isFilterOpen, hasFilterSelections, catalog, selectEar, handleAddView, handleRenameView, handleSetTarget, handleDeleteView, handleReorderView, writeEnabled, sendDockOpen, pendingEarRenameId, clearPendingEarRename]);
 
   // Button slot for the active view's actions, then the Focus chrome.
-  // Pane closed: the hidden search mark + chevron keeps the buttons to its left.
+  // Pane closed: Search mark + chevron live in this flex row (never absolute
+  // over Export). Pane open: only the actions slot remains; the chevron moves
+  // to the absolute Focus header chrome over the side pane.
   const [headerActionsEl, setHeaderActionsEl] = useState<HTMLDivElement | null>(null);
+  const focusToggleActive = focusGas.length > 0 || focusDevices.length > 0;
   const listHeaderTrailing = useMemo(() => (
-    <>
+    <div
+      data-tt-header-trailing-content=""
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'flex-end',
+        gap: '0.5rem',
+        width: 'max-content',
+        // Never compress below Export + Focus icons — ears overflow instead.
+        flexShrink: 0,
+        boxSizing: 'border-box',
+      }}
+    >
       <div ref={setHeaderActionsEl} data-tt-header-actions="" className="tt-header-actions" />
       {!isFocusOpen && (
         <div
-          aria-hidden
+          data-tt-header-focus-chrome=""
           style={{
-            visibility: 'hidden', pointerEvents: 'none',
-            display: 'flex', alignItems: 'center', gap: '0.5rem',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.5rem',
+            flexShrink: 0,
           }}
         >
-          <span style={{ width: FILTER_ENABLE_CONTROL_PX, height: FILTER_ENABLE_CONTROL_PX, flexShrink: 0 }} />
-          <span style={{ width: TABLE_ICON_RAIL_WIDTH, height: 18, flexShrink: 0 }} />
+          <span
+            aria-hidden
+            style={{
+              width: FILTER_ENABLE_CONTROL_PX,
+              height: FILTER_ENABLE_CONTROL_PX,
+              flexShrink: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              boxSizing: 'border-box',
+              borderRadius: '999px',
+              border: '1px solid var(--border-hover)',
+              color: 'var(--text-dim)',
+              pointerEvents: 'none',
+            }}
+          >
+            <Search size={13} strokeWidth={2.5} />
+          </span>
+          <div style={{
+            width: TABLE_ICON_RAIL_WIDTH,
+            flexShrink: 0,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}>
+            <button
+              type="button"
+              className="icon-button"
+              onClick={() => setIsFocusOpen(open => !open)}
+              title="Toggle focus panel"
+              aria-label="Toggle focus panel"
+              style={{
+                color: focusToggleActive
+                  ? 'var(--accent-primary)'
+                  : 'var(--text-dim)',
+              }}
+            >
+              <ChevronLeft size={18} />
+            </button>
+          </div>
         </div>
       )}
-    </>
-  ), [isFocusOpen]);
+    </div>
+  ), [isFocusOpen, focusToggleActive]);
 
   // Stable callbacks for the memoized Focus pane.
-  const handleLastSeenGasChange = useCallback((addresses: string[]) => {
-    setFocusLastSeenGas(addresses);
-    setLastSeenMode(prev => (prev === 'ga' ? prev : 'ga'));
-    setLastSeenAddresses(prev => (
-      prev.length === addresses.length && prev.every((a, i) => a === addresses[i])
-        ? prev
-        : addresses
-    ));
+  const handleTargetGasChange = useCallback((addresses: string[]) => {
+    setCatalog(c => setTargetAddresses(c, 'ga', addresses));
   }, []);
-  const handleLastSeenDevicesChange = useCallback((addresses: string[]) => {
-    setFocusLastSeenDevices(addresses);
-    setLastSeenMode(prev => (prev === 'pa' ? prev : 'pa'));
-    setLastSeenAddresses(prev => (
-      prev.length === addresses.length && prev.every((a, i) => a === addresses[i])
-        ? prev
-        : addresses
-    ));
+  const handleTargetDevicesChange = useCallback((addresses: string[]) => {
+    setCatalog(c => setTargetAddresses(c, 'pa', addresses));
   }, []);
   const handleLeafFocusChange = useCallback((addresses: string[], mode: 'ga' | 'pa') => {
     if (mode === 'ga') setFocusGas(addresses);
@@ -1722,48 +2071,38 @@ function App() {
   const handleLeafFocusFilterChange = useCallback((addresses: string[], mode: 'ga' | 'pa') => {
     if (mode === 'ga') setFocusFilterGas(addresses);
     else setFocusFilterDevices(addresses);
-  }, []);
+  }, [setFocusFilterGas, setFocusFilterDevices]);
   const handleLeafVisualizedChange = useCallback((addresses: string[], mode: 'ga' | 'pa') => {
     if (mode === 'ga') setSelectedVisualizationTargets(addresses);
     else setVisualizedDevices(addresses);
-  }, []);
-  const handleLeafLastSeenChange = useCallback((addresses: string[], mode: 'ga' | 'pa') => {
-    if (mode === 'ga') setFocusLastSeenGas(addresses);
-    else setFocusLastSeenDevices(addresses);
-    setLastSeenMode(prev => (prev === mode ? prev : mode));
-    setLastSeenAddresses(prev => (
-      prev.length === addresses.length && prev.every((a, i) => a === addresses[i])
-        ? prev
-        : addresses
-    ));
+  }, [setSelectedVisualizationTargets, setVisualizedDevices]);
+  const handleLeafTargetChange = useCallback((addresses: string[], mode: 'ga' | 'pa') => {
+    setCatalog(c => setTargetAddresses(c, mode, addresses));
   }, []);
   const navigateFocus = useCallback((mode: 'ga' | 'pa') => {
     setFocusTab(mode);
     setIsFocusOpen(true);
   }, []);
-  const navigateLastSeen = useCallback((mode: 'ga' | 'pa') => {
-    setLastSeenMode(mode);
-    goMonitor();
-    setActivePanel('lastseen');
-  }, [goMonitor]);
+  /** Opens the active target ear (the list / visualization the target toggles feed). */
+  const navigateToTarget = useCallback(() => {
+    openView(catalogRef.current.activeTargetId);
+  }, [openView]);
+  const navigateTargetMode = useCallback((mode: 'ga' | 'pa') => {
+    void mode;
+    navigateToTarget();
+  }, [navigateToTarget]);
   const navigateToList = useCallback(() => {
-    goMonitor();
-    setActivePanel('list');
-  }, [goMonitor]);
+    openView(listCtxId);
+  }, [openView, listCtxId]);
   const navigateFocusFilter = useCallback((mode: 'ga' | 'pa', armed: boolean) => {
     navigateToList();
     if (!armed) return;
     if (mode === 'pa') setSourceFocusOn(true);
     else setTargetFocusOn(true);
-  }, [navigateToList]);
+  }, [navigateToList, setSourceFocusOn, setTargetFocusOn]);
   const navigateToVisualizer = useCallback(() => {
-    goMonitor();
-    setActivePanel('visualizer');
-  }, [goMonitor]);
-  const navigateToLastSeen = useCallback(() => {
-    goMonitor();
-    setActivePanel('lastseen');
-  }, [goMonitor]);
+    openView(FIXED_VISU_ID);
+  }, [openView]);
   const openFocusPane = useCallback(() => setIsFocusOpen(true), []);
 
   // The buffer holds at most `loadLimit` (newest) telegrams; once it is at
@@ -1772,9 +2111,51 @@ function App() {
 
   // Buffer controls + fill sit in the list header band with Filter (not the
   // global chrome). WebSocket status is the LED on the Settings tab.
+  // The pill stays aligned under the Spectrum KNX brand. It moves up under
+  // the title when right-hand header buttons would cover it, or additional
+  // tabs would meet it on the left.
+  const [focusPaneMinWidth, setFocusPaneMinWidth] = useState(0);
+  const focusPaneMinByTabRef = useRef({ ga: 0, pa: 0 });
+  const handleFocusContentMinWidth = useCallback((px: number) => {
+    const tab = focusTab === 'pa' ? 'pa' : 'ga';
+    focusPaneMinByTabRef.current[tab] = px;
+    const next = Math.max(focusPaneMinByTabRef.current.ga, focusPaneMinByTabRef.current.pa);
+    setFocusPaneMinWidth(prev => (prev === next ? prev : next));
+  }, [focusTab]);
+  const [filterPaneMinWidth, setFilterPaneMinWidth] = useState(0);
+  const handleFilterContentMinWidth = useCallback((px: number) => {
+    // Always track the content floor (checkbox + address + icons + badge).
+    setFilterPaneMinWidth(prev => (prev === px ? prev : Math.max(prev, px)));
+  }, []);
+  const [bufferPillTop, setBufferPillTop] = useState(0);
+  const [bufferPillLeft, setBufferPillLeft] = useState(0);
+  const [bufferPillReady, setBufferPillReady] = useState(false);
+  const [monitorCenterMinWidth, setMonitorCenterMinWidth] = useState(0);
+  const monitorCenterMinWidthRef = useRef(0);
+  monitorCenterMinWidthRef.current = monitorCenterMinWidth;
+  const [tableSheetMinWidth, setTableSheetMinWidth] = useState(0);
+  const [monitorRowLayout, setMonitorRowLayout] = useState<MonitorRowLayout | null>(null);
+  const monitorRowLayoutRef = useRef<MonitorRowLayout | null>(null);
+  monitorRowLayoutRef.current = monitorRowLayout;
+  const readPanePreferred = useCallback((prefKey: string, floor: number) => {
+    const n = Number(getPref(prefKey));
+    if (Number.isFinite(n) && n >= floor) return Math.min(n, MAX_PANE_WIDTH);
+    return Math.max(floor, DEFAULT_PANE_WIDTH_PX);
+  }, []);
+  const filterPrefWidthRef = useRef(DEFAULT_PANE_WIDTH_PX);
+  const focusPrefWidthRef = useRef(DEFAULT_PANE_WIDTH_PX);
+  const [wsChromeOverlayEl, setWsChromeOverlayEl] = useState<HTMLDivElement | null>(null);
+  const [wsBrandPillHostEl, setWsBrandPillHostEl] = useState<HTMLDivElement | null>(null);
+  const monitorRowRef = useRef<HTMLDivElement | null>(null);
+  const bufferPillWidthRef = useRef(180);
+  const elevateBufferPillRef = useRef(false);
+  elevateBufferPillRef.current = elevateBufferPill;
+
   const bufferStatusPill = (
     <div
+      ref={bufferPillRef}
       data-buffer-status-pill=""
+      data-elevated={elevateBufferPill ? 'true' : undefined}
       style={{
         display: 'flex',
         alignItems: 'center',
@@ -1788,10 +2169,11 @@ function App() {
         lineHeight: 1,
         color: 'var(--text-dim)',
         maxWidth: '100%',
-        flexWrap: 'wrap',
+        flexWrap: 'nowrap',
+        whiteSpace: 'nowrap',
       }}
     >
-      <span style={{ display: 'flex', alignItems: 'center', gap: '0.15rem' }}>
+      <span style={{ display: 'flex', alignItems: 'center', gap: '0.15rem', flexShrink: 0 }}>
         {/* Buffer-related actions live with the count (#284): clear + load history */}
         <button
           className="icon-button"
@@ -1893,10 +2275,452 @@ function App() {
           color: 'var(--accent-primary)',
           fontWeight: 400,
           fontSize: '0.75rem',
+          flexShrink: 0,
         }}
       />
     </div>
   );
+
+  // Status pill: horizontally locked to the brand center (no gap-width math).
+  // Stays in the monitor header until that box would be covered by the
+  // right-hand buttons or would meet additional tabs. Then it parks under
+  // the brand. Chevron is independent: extras pack to the buttons, not around
+  // the pill.
+  useLayoutEffect(() => {
+    if (!isMonitorOpen || !wsChromeOverlayEl) {
+      setElevateBufferPill(false);
+      setBufferPillReady(false);
+      return;
+    }
+    const recompute = () => {
+      const pill = bufferPillRef.current;
+      const row = monitorRowRef.current;
+      const overlay = wsChromeOverlayEl;
+      if (!pill || !row || !overlay) return;
+      const liveW = Math.max(pill.scrollWidth, pill.offsetWidth, 1);
+      // While parked under the brand the pill can be squeezed — keep the
+      // header-sized width so it does not bounce back into a slot it won't fit.
+      const pillW = elevateBufferPillRef.current
+        ? Math.max(bufferPillWidthRef.current, liveW)
+        : liveW;
+      bufferPillWidthRef.current = pillW;
+      const overlayBox = overlay.getBoundingClientRect();
+      const rowBox = row.getBoundingClientRect();
+      const brand = document.querySelector('[data-ws-brand]');
+      const brandBox = brand instanceof HTMLElement
+        ? brand.getBoundingClientRect()
+        : null;
+      const brandCenterX = brandBox
+        ? brandBox.left + brandBox.width / 2
+        : (rowBox.left + rowBox.right) / 2;
+      const trailing = row.querySelector('[data-tt-header-trailing]');
+      const trailingLeft = trailing instanceof HTMLElement
+        ? trailing.getBoundingClientRect().left
+        : null;
+      // Additional tabs, plus the +/chevron glued to their right. Fixed ears
+      // alone do not push the pill out.
+      let extrasRight: number | null = null;
+      const extraEars = row.querySelectorAll('[data-tt-ear="extra"], [data-tt-ear="core"]');
+      if (extraEars.length > 0) {
+        const consider = (el: Element) => {
+          if (!(el instanceof HTMLElement)) return;
+          const right = el.getBoundingClientRect().right;
+          extrasRight = extrasRight == null ? right : Math.max(extrasRight, right);
+        };
+        extraEars.forEach(consider);
+        const add = row.querySelector('[data-tt-ear="add"]');
+        if (add) consider(add);
+      }
+      const elevate = bufferPillShouldElevate({
+        pillLeft: brandCenterX - pillW / 2,
+        pillRight: brandCenterX + pillW / 2,
+        trailingLeft,
+        extrasRight,
+        gapPx: 8,
+        hysteresisPx: elevateBufferPillRef.current ? 16 : 0,
+      });
+      onPillInHeader(!elevate);
+      // Elevated host centers via CSS on the brand; only home needs coords.
+      if (elevate) {
+        setBufferPillReady(true);
+        return;
+      }
+      const pillH = Math.max(pill.offsetHeight, 1);
+      const homeTop = rowBox.top - overlayBox.top + (PANE_HEADER_H - pillH) / 2;
+      const nextTop = Math.round(homeTop);
+      const nextLeft = Math.round(brandCenterX - overlayBox.left);
+      setBufferPillTop(prev => (prev === nextTop ? prev : nextTop));
+      setBufferPillLeft(prev => (prev === nextLeft ? prev : nextLeft));
+      setBufferPillReady(true);
+    };
+    recompute();
+    const row = monitorRowRef.current;
+    const ro = new ResizeObserver(recompute);
+    const watchRow = () => {
+      if (!row) return;
+      row.querySelectorAll(
+        '[data-tt-panel-tabs], [data-tt-header-leading], [data-tt-header-trailing], [data-tt-header-trailing-content], [data-tt-header-filter-chrome], [data-tt-header-focus-chrome], [data-tt-ear="extra"], [data-tt-ear="core"], [data-tt-ear="add"], .tt-send-dock',
+      ).forEach(el => ro.observe(el));
+    };
+    ro.observe(wsChromeOverlayEl);
+    if (row) ro.observe(row);
+    watchRow();
+    const tabs = row?.querySelector('[data-tt-panel-tabs]');
+    const mo = new MutationObserver(() => {
+      watchRow();
+      recompute();
+    });
+    if (tabs) mo.observe(tabs, { childList: true, subtree: true, characterData: true });
+    const brand = document.querySelector('[data-ws-brand]');
+    if (brand) ro.observe(brand);
+    const brandSlot = document.querySelector('[data-ws-brand-slot]');
+    if (brandSlot) ro.observe(brandSlot);
+    ro.observe(bufferPillRef.current!);
+    window.addEventListener('resize', recompute);
+    return () => {
+      ro.disconnect();
+      mo.disconnect();
+      window.removeEventListener('resize', recompute);
+    };
+  }, [
+    isMonitorOpen,
+    wsChromeOverlayEl,
+    wsBrandPillHostEl,
+    elevateBufferPill,
+    onPillInHeader,
+    isFilterOpen,
+    isFocusOpen,
+    catalog.views.length,
+    catalog.activeViewId,
+    writeEnabled,
+    sendDockOpen,
+    listIsFiltered,
+    liveTelegrams.length,
+    filteredLiveTelegrams.length,
+    rateMode,
+    busRate,
+    isHistoryLoading,
+    historyLoadError,
+    bufferFull,
+    pauseMode,
+  ]);
+
+  // FLIP wander: header home ↔ under brand (host switch would otherwise jump).
+  useLayoutEffect(() => {
+    const from = bufferPillFlipFromRef.current;
+    const el = bufferPillWrapRef.current;
+    bufferPillFlipFromRef.current = null;
+    if (!from || !el) return;
+    if (typeof window !== 'undefined'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      return;
+    }
+    const to = el.getBoundingClientRect();
+    const dx = from.left - to.left;
+    const dy = from.top - to.top;
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+
+    const resting = elevateBufferPill ? 'none' : 'translateX(-50%)';
+    const inverted = elevateBufferPill
+      ? `translate(${dx}px, ${dy}px)`
+      : `translate(calc(-50% + ${dx}px), ${dy}px)`;
+    el.style.transition = 'none';
+    el.style.transform = inverted;
+    void el.offsetWidth;
+    const clear = () => {
+      // Restore the resting transform. Clearing it would drop React's
+      // translateX(-50%) until the next render, so the pill sits half a
+      // width off the brand after the wander.
+      el.style.transition = '';
+      el.style.transform = resting;
+      el.removeEventListener('transitionend', onEnd);
+    };
+    const onEnd = (e: TransitionEvent) => {
+      if (e.target !== el || e.propertyName !== 'transform') return;
+      clear();
+    };
+    el.addEventListener('transitionend', onEnd);
+    requestAnimationFrame(() => {
+      el.style.transition = 'transform 0.32s cubic-bezier(0.4, 0, 0.2, 1)';
+      el.style.transform = resting;
+    });
+    const fallback = window.setTimeout(clear, 400);
+    return () => {
+      window.clearTimeout(fallback);
+      el.removeEventListener('transitionend', onEnd);
+    };
+  }, [elevateBufferPill, wsBrandPillHostEl, wsChromeOverlayEl]);
+
+  // Window floor: main tabs + brand, or the monitor header when that is wider.
+  // Header floor is measured from the elements through the chevron and from
+  // the first button on the right (visu/list actions through the focus
+  // chrome). The status pill does not expand it. When the viewport is too
+  // narrow for open panes, auto-close Filter first, then Focus.
+  useLayoutEffect(() => {
+    const apply = () => {
+      if (isPaneDragging()) return;
+      const tabs = document.querySelector('.ws-tabs-main');
+      const brand = document.querySelector('[data-ws-brand]');
+      const wsRoot = document.querySelector('[data-workspace-control]');
+      const tabsPx = tabs instanceof HTMLElement
+        ? Math.max(tabs.scrollWidth, tabs.offsetWidth)
+        : 0;
+      const brandPx = brand instanceof HTMLElement
+        ? Math.max(brand.scrollWidth, brand.offsetWidth)
+        : 0;
+      const brandSlotMin = workspaceBrandSlotMinPx({ brandPx });
+      const chromeMin = workspaceChromeMinWidthPx({ tabsPx, brandPx });
+      let headerFloor = 0;
+      if (isMonitorOpen) {
+        const header = document.querySelector('[data-tt-header]');
+        if (header instanceof HTMLElement) {
+          headerFloor = measureMountedHeaderFloorPx(header);
+        }
+      }
+      const contentMin = workspaceContentMinWidthPx({
+        chromeMinPx: chromeMin,
+        headerFloorPx: headerFloor,
+      });
+      const filterFloor = Math.max(MIN_PANE_WIDTH, filterPaneMinWidth);
+      const focusFloor = Math.max(MIN_PANE_WIDTH, focusPaneMinWidth);
+
+      // Soft floor = content + open pane mins. If the viewport is below that,
+      // close Filter first, then Focus. Hard CSS min stays at contentMin so
+      // the window can shrink and trigger those closes, but not so far that
+      // the chevron meets the right-hand buttons.
+      if (isMonitorOpen) {
+        const { closeFilter, closeFocus } = panesToAutoClose({
+          windowPx: window.innerWidth,
+          chromeMinPx: contentMin,
+          filterOpen: isFilterOpen,
+          focusOpen: isFocusOpen,
+          filterMinPx: filterFloor,
+          focusMinPx: focusFloor,
+        });
+        if (closeFilter) setIsFilterOpen(false);
+        if (closeFocus) setIsFocusOpen(false);
+      }
+
+      if (wsRoot instanceof HTMLElement) {
+        wsRoot.style.setProperty('--ws-chrome-brand-slot-min', `${brandSlotMin}px`);
+        wsRoot.style.minWidth = `${contentMin}px`;
+      }
+      document.documentElement.style.minWidth = `${contentMin}px`;
+      document.body.style.minWidth = `${contentMin}px`;
+    };
+    apply();
+    const ro = new ResizeObserver(apply);
+    const tabs = document.querySelector('.ws-tabs-main');
+    const brand = document.querySelector('[data-ws-brand]');
+    if (tabs) ro.observe(tabs);
+    if (brand) ro.observe(brand);
+    const header = document.querySelector('[data-tt-header]');
+    if (header instanceof HTMLElement) {
+      ro.observe(header);
+      header.querySelectorAll(
+        '[data-tt-header-leading-content], [data-tt-header-trailing-content], [data-tt-header-actions], [data-tt-ear="add"], [data-tt-panel-tabs]',
+      ).forEach(el => ro.observe(el));
+    }
+    window.addEventListener('resize', apply);
+    const unsubDrag = onPaneDragEnd(() => apply());
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', apply);
+      unsubDrag();
+      document.documentElement.style.minWidth = '';
+      document.body.style.minWidth = '';
+      const wsRoot = document.querySelector('[data-workspace-control]');
+      if (wsRoot instanceof HTMLElement) {
+        wsRoot.style.removeProperty('--ws-chrome-brand-slot-min');
+        wsRoot.style.minWidth = '';
+      }
+    };
+  }, [
+    isMonitorOpen,
+    isFilterOpen,
+    isFocusOpen,
+    filterPaneMinWidth,
+    focusPaneMinWidth,
+    writeEnabled,
+  ]);
+
+  // Monitor row: center stays size-stable on shrink (sides shrink equally to
+  // their mins); on grow the center takes space up to the column ideal, then
+  // sides grow equally. Paused during side-pane drag to avoid flicker.
+  const centerIdealRef = useRef(0);
+  useLayoutEffect(() => {
+    if (!isMonitorOpen) {
+      setMonitorCenterMinWidth(0);
+      setMonitorRowLayout(null);
+      monitorRowLayoutRef.current = null;
+      centerIdealRef.current = 0;
+      return;
+    }
+    const filterFloor = Math.max(MIN_PANE_WIDTH, filterPaneMinWidth);
+    const focusFloor = Math.max(MIN_PANE_WIDTH, focusPaneMinWidth);
+    filterPrefWidthRef.current = readPanePreferred('filter-pane-width', filterFloor);
+    focusPrefWidthRef.current = readPanePreferred('focus-pane-width', focusFloor);
+
+    let raf = 0;
+    const recomputeNow = () => {
+      if (isPaneDragging()) return;
+      const row = monitorRowRef.current;
+      if (!row) return;
+      const header = row.querySelector('[data-tt-header]');
+      // Floor is the mounted chevron strip plus the cluster from the first
+      // right-hand button. The open gap between them can still shrink.
+      const centerEl = row.querySelector('[data-tt-monitor-center]');
+      let paddingInline = 0;
+      if (centerEl instanceof HTMLElement) {
+        const cs = getComputedStyle(centerEl);
+        paddingInline = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+      }
+      const headerFloor = header instanceof HTMLElement
+        ? measureMountedHeaderFloorPx(header)
+        : 0;
+      const centerMin = Math.ceil(headerFloor + paddingInline);
+      setMonitorCenterMinWidth(prev => (prev === centerMin ? prev : centerMin));
+
+      const rowW = row.getBoundingClientRect().width;
+      if (rowW < 1) return;
+
+      const centerIdeal = Math.max(
+        centerMin,
+        isVisualizerOpen ? centerMin : tableSheetMinWidth,
+      );
+      const prevIdeal = centerIdealRef.current;
+      const prev = monitorRowLayoutRef.current;
+      const seed: MonitorRowLayout = {
+        center: prev?.center ?? centerIdeal,
+        filter: showFilterPane
+          ? (prev?.filter ?? filterPrefWidthRef.current)
+          : null,
+        focus: showFocusPane
+          ? (prev?.focus ?? focusPrefWidthRef.current)
+          : null,
+      };
+      if (showFilterPane && prev?.filter == null) seed.filter = filterPrefWidthRef.current;
+      if (showFocusPane && prev?.focus == null) seed.focus = focusPrefWidthRef.current;
+
+      const next = resizeMonitorRow({
+        rowWidth: rowW,
+        prev: seed,
+        centerMin,
+        centerIdeal,
+        prevCenterIdeal: prevIdeal,
+        filterMin: filterFloor,
+        focusMin: focusFloor,
+        maxSide: MAX_PANE_WIDTH,
+      });
+      centerIdealRef.current = centerIdeal;
+      monitorRowLayoutRef.current = next;
+      setMonitorRowLayout(prevLayout => (
+        prevLayout
+        && prevLayout.center === next.center
+        && prevLayout.filter === next.filter
+        && prevLayout.focus === next.focus
+          ? prevLayout
+          : next
+      ));
+    };
+    const schedule = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        recomputeNow();
+      });
+    };
+    recomputeNow();
+    const row = monitorRowRef.current;
+    if (!row) return;
+    // Observe the row + header chrome only — never the center column (its
+    // width changes during side-pane drag and would feedback-loop).
+    const ro = new ResizeObserver(schedule);
+    ro.observe(row);
+    row.querySelectorAll(
+      '[data-tt-header-leading-content], [data-tt-header-trailing-content], [data-tt-panel-tabs]',
+    ).forEach(el => ro.observe(el));
+    window.addEventListener('resize', schedule);
+    // After drag: only bump sides up to content mins — do not steal toward ideal.
+    const unsubDrag = onPaneDragEnd(() => {
+      const layout = monitorRowLayoutRef.current;
+      if (!layout) {
+        schedule();
+        return;
+      }
+      let filter = layout.filter;
+      let focus = layout.focus;
+      let changed = false;
+      if (filter != null && filter < filterFloor) {
+        filter = filterFloor;
+        changed = true;
+      }
+      if (focus != null && focus < focusFloor) {
+        focus = focusFloor;
+        changed = true;
+      }
+      if (!changed) return;
+      const rowEl = monitorRowRef.current;
+      const rowW = rowEl?.getBoundingClientRect().width ?? 0;
+      const center = Math.max(
+        monitorCenterMinWidthRef.current,
+        rowW - (filter ?? 0) - (focus ?? 0),
+      );
+      const next = { center, filter, focus };
+      monitorRowLayoutRef.current = next;
+      setMonitorRowLayout(next);
+    });
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      ro.disconnect();
+      window.removeEventListener('resize', schedule);
+      unsubDrag();
+    };
+  }, [
+    isMonitorOpen,
+    showFilterPane,
+    showFocusPane,
+    filterPaneMinWidth,
+    focusPaneMinWidth,
+    tableSheetMinWidth,
+    catalog.views,
+    catalog.activeTargetId,
+    writeEnabled,
+    sendDockOpen,
+    isVisualizerOpen,
+    readPanePreferred,
+  ]);
+
+  const applySideWidth = useCallback((side: 'filter' | 'focus', px: number) => {
+    const row = monitorRowRef.current;
+    const prev = monitorRowLayoutRef.current;
+    if (!row || !prev) return;
+    const rowW = row.getBoundingClientRect().width;
+    const filterFloor = Math.max(MIN_PANE_WIDTH, filterPaneMinWidth);
+    const focusFloor = Math.max(MIN_PANE_WIDTH, focusPaneMinWidth);
+    const other = side === 'filter' ? (prev.focus ?? 0) : (prev.filter ?? 0);
+    const floor = side === 'filter' ? filterFloor : focusFloor;
+    let nextSide = clampPaneWidth(px, window.innerWidth, floor);
+    let center = rowW - nextSide - other;
+    if (center < monitorCenterMinWidth) {
+      nextSide = Math.max(floor, rowW - other - monitorCenterMinWidth);
+      center = rowW - nextSide - other;
+    }
+    const next: MonitorRowLayout = {
+      center: Math.max(monitorCenterMinWidth, center),
+      filter: side === 'filter' ? nextSide : prev.filter,
+      focus: side === 'focus' ? nextSide : prev.focus,
+    };
+    monitorRowLayoutRef.current = next;
+    setMonitorRowLayout(next);
+  }, [filterPaneMinWidth, focusPaneMinWidth, monitorCenterMinWidth]);
+
+  const commitSideWidth = useCallback((side: 'filter' | 'focus', px: number) => {
+    const key = side === 'filter' ? 'filter-pane-width' : 'focus-pane-width';
+    if (side === 'filter') filterPrefWidthRef.current = px;
+    else focusPrefWidthRef.current = px;
+    setPref(key, String(px));
+  }, []);
 
   // Replace the app with a login screen when authentication is required. Early
   // so an unauthenticated visitor triggers no data fetching or WebSocket work
@@ -1907,12 +2731,13 @@ function App() {
 
   return (
     <TelegramFeedContext.Provider value={telegramFeed}>
+    <MonitorTargetNameContext.Provider value={targetName}>
     <DptCatalogProvider value={filterOptions.dpts}>
     <GaReadPhaseProvider index={gaReadResponseIndex}>
-    <div className="container dashboard-grid" style={{ padding: 0, gap: '1.5rem', minWidth: 0 }}>
+    <div className="container dashboard-grid" style={{ padding: 0, gap: 0, minWidth: 0 }}>
 
       {/* ── Main area (Full Width) ─── */}
-      <main style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden', flex: 1, borderRadius: '12px' }} className="glass">
+      <main style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden', flex: 1, borderRadius: 0 }} className="glass">
 
         {legacyTimestamps && <LegacyTimestampBanner />}
 
@@ -1920,6 +2745,9 @@ function App() {
           active={workspaceSel}
           showSend={writeEnabled}
           wsConnected={isConnected}
+          chromeOverlayRef={setWsChromeOverlayEl}
+          brandPillHostRef={setWsBrandPillHostEl}
+          pillElevated={elevateBufferPill}
           onSelect={(sel) => {
             setWorkspaceSel(sel);
             if (!(sel.kind === 'fixed' && sel.id === 'building')) setStatusDevice(null);
@@ -1931,6 +2759,40 @@ function App() {
             }
           }}
         >
+        {isMonitorOpen && (() => {
+          const pillHost = elevateBufferPill && wsBrandPillHostEl
+            ? wsBrandPillHostEl
+            : wsChromeOverlayEl;
+          if (!pillHost) return null;
+          return createPortal(
+            <div
+              ref={bufferPillWrapRef}
+              data-tt-header-buffer=""
+              data-elevated={elevateBufferPill ? 'true' : undefined}
+              style={elevateBufferPill
+                ? {
+                    position: 'relative',
+                    pointerEvents: 'auto',
+                  }
+                : {
+                    position: 'absolute',
+                    left: bufferPillLeft,
+                    top: bufferPillTop,
+                    transform: 'translateX(-50%)',
+                    transition: bufferPillReady
+                      ? 'top 0.32s cubic-bezier(0.4, 0, 0.2, 1), left 0.32s cubic-bezier(0.4, 0, 0.2, 1)'
+                      : 'none',
+                    opacity: bufferPillReady ? 1 : 0,
+                    pointerEvents: 'auto',
+                    maxWidth: 'min(100vw - 12rem, 28rem)',
+                    zIndex: 1,
+                  }}
+            >
+              {bufferStatusPill}
+            </div>,
+            pillHost,
+          );
+        })()}
         {writeEnabled && (
           <div
             ref={setWorkspaceSendEl}
@@ -1944,7 +2806,7 @@ function App() {
           />
         )}
         {writeEnabled && <div ref={setHiddenSendEl} hidden />}
-        {writeEnabled && sendPortalEl && createPortal(
+        {writeEnabled && createPortal(
           <WriteToBusPanel
             embedded={isSendOpen}
             maxRows={isSendOpen ? undefined : 8}
@@ -1959,12 +2821,13 @@ function App() {
             onLinkedRowStatusesChange={handleLinkedRowStatusesChange}
             onGaJobStatusesChange={handleGaJobStatusesChange}
           />,
-          sendPortalEl,
+          sendPortalMountRef.current,
         )}
         {!isSendOpen && fixedTab === 'history' ? (
           <HistorySearch
-            visibleColumns={visibleColumns}
-            onToggleColumn={toggleColumn}
+            visibleColumns={historyVisibleColumns}
+            onToggleColumn={toggleHistoryColumn}
+            columnPrefNamespace={HISTORY_LIST_ID}
             loadLimit={loadLimit}
             filterOptions={filterOptions}
             activeFilters={activeFilters}
@@ -2260,7 +3123,7 @@ function App() {
               device={statusDevice}
               latestTelegram={latestTelegram}
               onClose={() => setStatusDevice(null)}
-              onLastSeen={handleQuickLastSeen}
+              onLastSeen={handleQuickTarget}
             />
           )}</LatestTelegram>
         ) : !isSendOpen && isBuildingOpen ? (
@@ -2275,7 +3138,7 @@ function App() {
               onFilterGAs={(addresses, exclusive = true) => writeNamedFilter(
                 BUILDING_STRUCTURE_FILTER_SET_NAME, 'targets', addresses, exclusive ? 'exclusive' : 'collect',
               )}
-              onLastSeen={handleQuickLastSeen}
+              onLastSeen={handleQuickTarget}
               onVisualizeGAs={handleVisualizeGAs}
               onDeviceStatus={setStatusDevice}
               onGotoTelegram={handleGotoTelegram}
@@ -2304,15 +3167,21 @@ function App() {
             >
               {/* Full width of the monitor header band (filter + list + focus). */}
               <SendDock open={sendDockOpen && writeEnabled} setSlot={setMonitorSendEl} />
-              <div data-tt-monitor-row="" style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', position: 'relative' }}>
+              <div
+                ref={monitorRowRef}
+                data-tt-monitor-row=""
+                style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'flex', position: 'relative' }}
+              >
 
               {/* Chevron / master Power / "Filter": fixed metrics open and closed so
                   Power and title never shift. Matches FilterPanel header (0.75rem / 18px);
                   "Filter" uses FILTER_SET_NAME_TEXT_INSET so glyphs line up with set names. */}
               {isMonitorOpen && (
-                <div style={{
+                <div
+                  data-tt-header-filter-chrome=""
+                  style={{
                   position: 'absolute', top: 0, left: 0, height: PANE_HEADER_H, zIndex: 2,
-                  padding: '0 0.75rem',
+                  padding: 0,
                   boxSizing: 'border-box',
                   display: 'flex', alignItems: 'center', gap: '0.5rem',
                   pointerEvents: 'none',
@@ -2358,69 +3227,26 @@ function App() {
                 </div>
               )}
 
-              {/* Buffer status pill: same header band as Filter, centered across
-                  the full content row (filter + table), not only the table strip. */}
-              {isMonitorOpen && (
-                <div
-                  data-tt-header-buffer=""
-                  style={{
-                    position: 'absolute',
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    height: PANE_HEADER_H,
-                    zIndex: 1,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    pointerEvents: 'none',
-                  }}
-                >
-                  <div style={{ pointerEvents: 'auto', maxWidth: '100%' }}>
-                    {bufferStatusPill}
-                  </div>
-                </div>
-              )}
+              {/* Buffer status pill lives in the workspace chrome overlay so it
+                  can animate under Spectrum KNX without covering ears/buttons. */}
 
-              {/* The chevron stays fixed at the right while the pane opens or closes.
-                  Closed: same right inset as Write to bus (0.85rem), chevron on the icon rail,
-                  and an inert gray search mark (same slot as the filter Power button) to its
-                  left. Open: FocusPanel header padding (0.75rem); the pane's own header shows
-                  "Focus" ahead of the Sources/Targets tabs. */}
-              {isMonitorOpen && (
-                <div style={{
+              {/* Focus pane open: chevron sits in the Focus header (absolute on the
+                  row). Closed: Search + chevron are in the center trailing flex
+                  (listHeaderTrailing) so they cannot paint over Export. */}
+              {isMonitorOpen && isFocusOpen && (
+                <div
+                  data-tt-header-focus-chrome=""
+                  style={{
                   position: 'absolute', top: 0, right: 0, height: PANE_HEADER_H, zIndex: 2,
-                  padding: isFocusOpen ? '0 0.75rem' : '0 0.85rem 0 0',
+                  padding: 0,
                   boxSizing: 'border-box',
                   display: 'flex', alignItems: 'center', gap: '0.5rem',
                   pointerEvents: 'none',
                 }}>
-                  {!isFocusOpen && (
-                    <span
-                      aria-hidden
-                      style={{
-                        width: FILTER_ENABLE_CONTROL_PX,
-                        height: FILTER_ENABLE_CONTROL_PX,
-                        flexShrink: 0,
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        boxSizing: 'border-box',
-                        borderRadius: '999px',
-                        border: '1px solid var(--border-hover)',
-                        color: 'var(--text-dim)',
-                        pointerEvents: 'none',
-                      }}
-                    >
-                      <Search size={13} strokeWidth={2.5} />
-                    </span>
-                  )}
                   <div style={{
-                    width: isFocusOpen ? undefined : TABLE_ICON_RAIL_WIDTH,
                     flexShrink: 0,
                     display: 'flex',
                     alignItems: 'center',
-                    justifyContent: isFocusOpen ? undefined : 'center',
                     pointerEvents: 'auto',
                   }}>
                     <button
@@ -2430,14 +3256,14 @@ function App() {
                       title="Toggle focus panel"
                       aria-label="Toggle focus panel"
                       style={{
-                        color: (focusGas.length > 0 || focusDevices.length > 0)
+                        color: focusToggleActive
                           ? 'var(--accent-primary)'
                           : 'var(--text-dim)',
                       }}
                     >
                       <ChevronLeft
                         size={18}
-                        style={{ transform: isFocusOpen ? 'scaleX(-1)' : undefined }}
+                        style={{ transform: 'scaleX(-1)' }}
                       />
                     </button>
                   </div>
@@ -2451,6 +3277,10 @@ function App() {
                 prefKey="filter-pane-width"
                 seamTop={filterPaneSeamTop}
                 seamColor={seamColor}
+                minWidthPx={filterPaneMinWidth > 0 ? filterPaneMinWidth : undefined}
+                widthPx={showFilterPane ? (monitorRowLayout?.filter ?? undefined) : undefined}
+                onWidthChange={px => applySideWidth('filter', px)}
+                onWidthCommit={px => commitSideWidth('filter', px)}
               >
                   <FilterPanel
                     ref={filterPanelRef}
@@ -2476,12 +3306,12 @@ function App() {
                     visualizedGas={selectedVisualizationTargets}
                     visualizedDevices={visualizedDevices}
                     onVisualizedChange={handleLeafVisualizedChange}
-                    lastSeenGas={focusLastSeenGas}
-                    lastSeenDevices={focusLastSeenDevices}
-                    onLastSeenChange={handleLeafLastSeenChange}
+                    lastSeenGas={targetLists.gas}
+                    lastSeenDevices={targetLists.devices}
+                    onLastSeenChange={handleLeafTargetChange}
                     onNavigateFocus={navigateFocus}
                     onNavigateVisualizer={navigateToVisualizer}
-                    onNavigateLastSeen={navigateLastSeen}
+                    onNavigateLastSeen={navigateTargetMode}
                     projectLoaded={projectStatus?.project_loaded}
                     building={building}
                     onUploadProject={openSettings}
@@ -2493,23 +3323,59 @@ function App() {
                     contextPossible={contextPossibleIfFiltersOn}
                     onFiltersEnabledChange={setFiltersEnabled}
                     omitHeaderTitle
+                    onContentMinWidthChange={handleFilterContentMinWidth}
                   />
               </ResizablePane>
 
               {/* Content body */}
               <HeaderActionsSlotContext.Provider value={headerActionsEl}>
-              <div style={{ flex: 1, minWidth: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
-                {isVisualizerOpen || isLastSeenOpen ? (
+              <div
+                data-tt-monitor-center=""
+                style={{
+                  // With side panes open the row layout owns all three widths
+                  // (flex-grow would steal space meant for equal side growth).
+                  flex: monitorRowLayout && (showFilterPane || showFocusPane) ? '0 0 auto' : 1,
+                  width: monitorRowLayout && (showFilterPane || showFocusPane)
+                    ? monitorRowLayout.center
+                    : undefined,
+                  // Never force the center wider than the row — a CSS minWidth
+                  // above the parent makes trailing (Export) slide under the
+                  // Focus chrome. Layout math still uses monitorCenterMinWidth.
+                  minWidth: 0,
+                  overflow: 'hidden',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  /* Flush to the pane edges — no left/right inset. */
+                  paddingLeft: 0,
+                  paddingRight: 0,
+                  boxSizing: 'border-box',
+                }}
+              >
+                {isVisualizerOpen ? (
                   <div style={{
                     flex: 1, minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column',
-                    paddingLeft: isFilterOpen ? 0 : '0.85rem',
-                    paddingRight: isFocusOpen ? 0 : '0.85rem',
-                    boxSizing: 'border-box',
                   }}>
                     <div style={{
                       flex: 1, minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column',
                       position: 'relative',
                     }}>
+                    {!isFilterOpen && filterPaneSeamTop > PANE_HEADER_H && (
+                      <div
+                        aria-hidden
+                        data-pane-seam-cap=""
+                        style={{
+                          position: 'absolute',
+                          left: 0,
+                          top: PANE_HEADER_H,
+                          height: filterPaneSeamTop - PANE_HEADER_H,
+                          width: 1,
+                          background: 'var(--border-color)',
+                          transition: 'height 0.15s',
+                          pointerEvents: 'none',
+                          zIndex: PANE_SEAM_Z,
+                        }}
+                      />
+                    )}
                     {!isFilterOpen && (
                       <div
                         aria-hidden
@@ -2524,7 +3390,7 @@ function App() {
                           background: seamColor,
                           transition: 'top 0.15s, background-color 0.15s',
                           pointerEvents: 'none',
-                          zIndex: 1,
+                          zIndex: PANE_SEAM_Z,
                         }}
                       />
                     )}
@@ -2541,14 +3407,14 @@ function App() {
                         minWidth: 0,
                         width: '100%',
                         boxSizing: 'border-box',
-                        borderBottom: '1px solid var(--border-color)',
+                        borderBottom: '1px solid var(--tt-header-rule, var(--border-color))',
                       }}
                     >
                       <div
                         data-tt-header-leading=""
                         style={{
                           flex: '1 1 0',
-                          minWidth: 'min-content',
+                          minWidth: 0,
                           alignSelf: 'stretch',
                           display: 'flex',
                           alignItems: 'flex-end',
@@ -2562,7 +3428,9 @@ function App() {
                       <div
                         data-tt-header-trailing=""
                         style={{
-                          flex: '1 1 0',
+                          // Hug trailing chrome; leftover width goes to ears.
+                          flex: '0 0 auto',
+                          flexShrink: 0,
                           minWidth: 'min-content',
                           display: 'flex',
                           alignItems: 'center',
@@ -2575,8 +3443,8 @@ function App() {
                       </div>
                     </div>
                     <div style={{ flex: 1, minHeight: 0, minWidth: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
-                {isVisualizerOpen ? (
                   <Visualizer
+                    key={visuCtxId}
                     // SP match set only: chart series are GAs that pass the
                     // side-panel filter (visualize toggles ∩ SP targets).
                     telegrams={visuTelegrams}
@@ -2598,33 +3466,8 @@ function App() {
                     pausedTelegrams={pausedTelegrams}
                     filterOptions={filterOptions}
                     building={building}
+                    viewDeleteControl={viewDeleteControl}
                   />
-                ) : (
-                  <LatestTelegram>{latestTelegram => (
-                  <LastSeenOverlay
-                    filterOptions={filterOptions}
-                    initialAddresses={lastSeenFilteredAddresses}
-                    initialMode={lastSeenMode}
-                    writeEnabled={serverConfig?.status?.write_enabled}
-                    sendPanelAddresses={sendPanelAddresses}
-                    activeSendJobAddresses={activeSendJobAddresses}
-                    latestTelegram={latestTelegram}
-                    limit={lastSeenLimit}
-                    onLimitChange={setLastSeenLimit}
-                    autoRefresh={lastSeenLive}
-                    onAutoRefreshChange={setLastSeenLive}
-                    onSelectionChange={(mode, addresses) => handleLeafLastSeenChange(addresses, mode)}
-                    onFilterDevice={(pa, exclusive = true) => writeNamedFilter(
-                      LAST_SEEN_FILTER_SET_NAME, 'sources', [pa], exclusive ? 'exclusive' : 'collect',
-                    )}
-                    onFilterGAs={(addresses, exclusive = true) => writeNamedFilter(
-                      LAST_SEEN_FILTER_SET_NAME, 'targets', addresses, exclusive ? 'exclusive' : 'collect',
-                    )}
-                    onVisualizeGAs={handleVisualizeGAs}
-                    onGotoTelegram={handleGotoTelegram}
-                  />
-                  )}</LatestTelegram>
-                )}
                     </div>
                     </div>
                   </div>
@@ -2635,16 +3478,29 @@ function App() {
                       minHeight: 0,
                       display: 'flex',
                       flexDirection: 'column',
-                      /* Match Write to bus left/right pad when side panes are collapsed. */
-                      paddingLeft: isFilterOpen ? 0 : '0.85rem',
-                      paddingRight: isFocusOpen ? 0 : '0.85rem',
-                      boxSizing: 'border-box',
                     }}
                   >
                     <div style={{
                       flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column',
                       position: 'relative',
                     }}>
+                    {!isFilterOpen && filterPaneSeamTop > PANE_HEADER_H && (
+                      <div
+                        aria-hidden
+                        data-pane-seam-cap=""
+                        style={{
+                          position: 'absolute',
+                          left: 0,
+                          top: PANE_HEADER_H,
+                          height: filterPaneSeamTop - PANE_HEADER_H,
+                          width: 1,
+                          background: 'var(--border-color)',
+                          transition: 'height 0.15s',
+                          pointerEvents: 'none',
+                          zIndex: PANE_SEAM_Z,
+                        }}
+                      />
+                    )}
                     {!isFilterOpen && (
                       <div
                         aria-hidden
@@ -2659,7 +3515,7 @@ function App() {
                           background: seamColor,
                           transition: 'top 0.15s, background-color 0.15s',
                           pointerEvents: 'none',
-                          zIndex: 1,
+                          zIndex: PANE_SEAM_Z,
                         }}
                       />
                     )}
@@ -2675,13 +3531,16 @@ function App() {
                           width: 1,
                           background: 'var(--border-color)',
                           pointerEvents: 'none',
-                          zIndex: 1,
+                          zIndex: PANE_SEAM_Z,
                         }}
                       />
                     )}
                     <TelegramTable
+                    key={listCtxId}
+                    columnPrefNamespace={listCtxId}
                     headerLeading={listHeaderLeading}
                     headerTrailing={listHeaderTrailing}
+                    viewDeleteControl={viewDeleteControl}
                     telegrams={filteredLiveTelegrams}
                     readPhaseTelegrams={ingestedTelegrams}
                     pausedTelegrams={pausedTelegrams}
@@ -2694,15 +3553,15 @@ function App() {
                     filterIconFilters={telegramListFilterIcons}
                     onQuickFilter={handleQuickFilter}
                     onQuickVisualize={handleQuickVisualize}
-                    onQuickLastSeen={handleQuickLastSeen}
+                    onQuickTarget={handleQuickTarget}
                     onRowFocus={handleRowFocus}
                     onRowFocusFilter={handleRowFocusFilter}
                     focusedSources={focusDevices}
                     focusedTargets={focusGas}
                     visualizedSources={visualizedDevices}
                     visualizedTargets={selectedVisualizationTargets}
-                    lastSeenAddresses={lastSeenAddresses}
-                    lastSeenMode={lastSeenMode}
+                    targetSources={targetLists.devices}
+                    targetTargets={targetLists.gas}
                     canSend={serverConfig?.status?.write_enabled}
                     onGotoTelegram={handleGotoTelegram}
                     onAltSend={handleAltSend}
@@ -2770,6 +3629,7 @@ function App() {
                     gotoRequest={listGoto}
                     onGotoMark={markGoto}
                     onFilterStatusSeamTopChange={setListFilterSeamTop}
+                    onSheetMinWidthChange={setTableSheetMinWidth}
                   />
                     </div>
                   </div>
@@ -2777,7 +3637,15 @@ function App() {
               </div>
               </HeaderActionsSlotContext.Provider>
 
-              <ResizablePane open={showFocusPane} prefKey="focus-pane-width" edge="start">
+              <ResizablePane
+                open={showFocusPane}
+                prefKey="focus-pane-width"
+                edge="start"
+                minWidthPx={focusPaneMinWidth > 0 ? focusPaneMinWidth : undefined}
+                widthPx={showFocusPane ? (monitorRowLayout?.focus ?? undefined) : undefined}
+                onWidthChange={px => applySideWidth('focus', px)}
+                onWidthCommit={px => commitSideWidth('focus', px)}
+              >
                 <FocusPanel
                   active={showFocusPane}
                   omitHeaderChevron
@@ -2813,10 +3681,10 @@ function App() {
                   writeEnabled={serverConfig?.status?.write_enabled}
                   sendPanelAddresses={sendPanelAddresses}
                   activeSendJobAddresses={activeSendJobAddresses}
-                  lastSeenGas={focusLastSeenGas}
-                  lastSeenDevices={focusLastSeenDevices}
-                  onLastSeenGasChange={handleLastSeenGasChange}
-                  onLastSeenDevicesChange={handleLastSeenDevicesChange}
+                  lastSeenGas={targetLists.gas}
+                  lastSeenDevices={targetLists.devices}
+                  onLastSeenGasChange={handleTargetGasChange}
+                  onLastSeenDevicesChange={handleTargetDevicesChange}
                   visualizedGas={selectedVisualizationTargets}
                   onVisualizedGasChange={setSelectedVisualizationTargets}
                   visualizedDevices={visualizedDevices}
@@ -2829,8 +3697,9 @@ function App() {
                     else setTargetFocusOn(true);
                   }}
                   onNavigateVisualizer={navigateToVisualizer}
-                  onNavigateLastSeen={navigateToLastSeen}
+                  onNavigateLastSeen={navigateToTarget}
                   onNavigateFocus={openFocusPane}
+                  onContentMinWidthChange={handleFocusContentMinWidth}
                 />
               </ResizablePane>
               </div>
@@ -2918,12 +3787,13 @@ function App() {
           border: 1px solid var(--border-color);
           border-top: none;
           border-radius: 0 0 7px 7px;
-          background:
-            linear-gradient(
-              color-mix(in srgb, var(--bg-dark) 88%, var(--text-main) 12%),
-              color-mix(in srgb, var(--bg-dark) 88%, var(--text-main) 12%)
-            ),
+          /* Same opaque stack as the active panel tab (.tt-panel-tab[aria-selected]). */
+          --tt-tab-surface:
+            linear-gradient(var(--bg-tag), var(--bg-tag)),
+            linear-gradient(var(--bg-panel), var(--bg-panel)),
+            linear-gradient(var(--bg-panel), var(--bg-panel)),
             var(--bg-dark);
+          background: var(--tt-tab-surface);
           color: var(--text-dim);
           cursor: pointer;
           flex-shrink: 0;
@@ -2931,7 +3801,7 @@ function App() {
         }
         .tt-send-dock:hover { color: var(--text-main); }
         /* Closed ear: workspace tabs cover the first pixel. The next pixel
-           is the header surface, so the top edge matches the dark background. */
+           is the header surface — independent of the ear's body fill. */
         .tt-send-dock:not([aria-expanded="true"])::before {
           content: '';
           position: absolute;
@@ -2946,33 +3816,59 @@ function App() {
         }
         .tt-send-dock[aria-expanded="true"] {
           color: var(--accent-primary);
-          /* Same fill as .wtb-panel-host. The ear paints over the row's top
-             line, so that edge does not cut across the tab. */
-          background:
-            linear-gradient(var(--bg-panel), var(--bg-panel)),
-            var(--bg-dark);
+          /* Body stays on the active-tab surface; open state only changes
+             color / top seam (ear paints over the row's top line). */
           border-top-color: transparent;
         }
         [data-tt-workspace][data-send-dock-open="true"] [data-tt-monitor-row] {
           box-shadow: inset 0 1px 0 var(--border-color);
         }
+        /* Header rule sits behind the ears; active ear covers it so tab→panel
+           reads as one surface (no visible bottom edge on the selected ear). */
+        [data-tt-header]:has([data-tt-panel-tabs]) {
+          --tt-header-rule: transparent;
+          position: relative;
+        }
+        [data-tt-header]:has([data-tt-panel-tabs])::after {
+          content: '';
+          position: absolute;
+          left: 0;
+          right: 0;
+          bottom: 0;
+          height: 1px;
+          background: var(--border-color);
+          pointer-events: none;
+          z-index: 0;
+        }
         .tt-panel-tabs {
+          position: relative;
+          z-index: 1;
           display: flex;
           align-items: flex-end;
-          flex-shrink: 0;
+          /* basis 0: take only remaining leading space so pack sees a real
+             clientWidth; auto-basis grew with every ear and never overflowed. */
+          flex: 1 1 0%;
+          min-width: 0;
+          max-width: 100%;
           height: 100%;
         }
+        /* Inactive ears: opaque stand-in for the tt-header / status-pill band
+           (glass panel once). Active ear matches content chrome (column header,
+           QI, visu TimeBrush): --bg-tag on glass. Exactly one ear is active. */
         .tt-panel-tab {
           position: relative;
           display: flex;
           align-items: center;
           justify-content: center;
           box-sizing: border-box;
-          height: 28px;
-          margin: 0 0 -1px;
+          /* Never flex-shrink: compressed ears lie to pack (allFit stays true). */
+          flex: 0 0 auto;
+          /* Grow upward inside the unchanged tt-header band (flex-end). */
+          height: 30px;
+          margin: 0;
           padding: 0 0.85rem;
           border: 1px solid var(--border-color);
-          border-bottom-color: transparent;
+          border-bottom-width: 0;
           border-radius: 7px 7px 0 0;
           background:
             linear-gradient(var(--bg-panel), var(--bg-panel)),
@@ -2982,14 +3878,18 @@ function App() {
           z-index: var(--tt-tab-z, 0);
         }
         .tt-panel-tab + .tt-panel-tab { margin-left: -0.35rem; }
-        .tt-panel-tab:hover { color: var(--text-main); }
+        .tt-panel-tab:not([aria-selected="true"]):hover { color: var(--text-main); }
         .tt-panel-tab[aria-selected="true"] {
-          z-index: 3;
+          /* Above every ear's --tt-tab-z and the header rule; taller, grows upward. */
+          z-index: 20;
+          height: 33px;
+          padding-left: 0.95rem;
+          padding-right: 0.95rem;
           color: var(--accent-primary);
-          /* Opaque equivalent of the column header / QI bar surface: --bg-tag
-             on the glass panel. --bg-panel is listed twice because those bars
-             have their own backdrop-filter inside the .glass main, which
-             paints the panel tint a second time under them. */
+          border-bottom-width: 0;
+          /* Opaque stand-in for --bg-tag + backdrop-filter on the glass panel.
+             --bg-panel is doubled: col header / QI / visu sheet blur the panel
+             tint a second time under --bg-tag. */
           --tt-tab-surface:
             linear-gradient(var(--bg-tag), var(--bg-tag)),
             linear-gradient(var(--bg-panel), var(--bg-panel)),
@@ -2997,15 +3897,290 @@ function App() {
             var(--bg-dark);
           background: var(--tt-tab-surface);
         }
+        /* Opaque bridge over the behind-ears rule into the panel. Do not use
+           semi-transparent --bg-tag here — it reads as a grey hairline. */
         .tt-panel-tab[aria-selected="true"]::after {
           content: '';
           position: absolute;
-          left: 1px;
-          right: 1px;
-          bottom: -2px;
-          height: 3px;
+          left: 0;
+          right: 0;
+          bottom: -1px;
+          height: 2px;
           background: var(--tt-tab-surface);
+          pointer-events: none;
         }
+        .tt-panel-tab-extra[aria-selected="true"] {
+          /* Same band as idle extras — the shared 33px active ear collides with the workspace tabs. */
+          height: 28px;
+          padding-left: 0.55rem;
+          padding-right: 0.55rem;
+          /* Extra ears: selection chrome only — label stays accent solely for the active target. */
+          color: var(--text-main);
+        }
+        /* Non-target extras: name a bit below center, left-aligned.
+           2px shorter than icon ears — same clearance under the workspace tabs. */
+        .tt-panel-tab-extra {
+          height: 28px;
+          align-items: center;
+          justify-content: flex-start;
+          gap: 0;
+          padding: 0 0.45rem 1px;
+        }
+        /* FLIP slide (+ ↔ chevron): keep the moving target above siblings. */
+        .tt-panel-tab-extra[data-tt-ear-flipping] {
+          z-index: 30;
+          pointer-events: none;
+          will-change: transform;
+        }
+        /* Additional ears: drag to reorder (first extra stays undeletable). */
+        .tt-panel-tab-movable { cursor: grab; }
+        .tt-panel-tab-extra.drag-source { opacity: 0.4; }
+        .tt-panel-tab-extra.drop-before {
+          box-shadow: inset 3px 0 0 var(--accent-primary);
+        }
+        .tt-panel-tab-extra.drop-after {
+          box-shadow: inset -3px 0 0 var(--accent-primary);
+        }
+        .tt-panel-tab-extra:not(:has(.tt-panel-tab-target.active)):not(:hover):not(:focus-within) .tt-panel-tab-name,
+        .tt-panel-tab-extra:not(:has(.tt-panel-tab-target.active)):not(:hover):not(:focus-within) .tt-panel-tab-input {
+          transform: translateY(4px);
+        }
+        /* Targeted extras unchanged: name on the bottom edge, crosshair above.
+           Non-target hover/focus-within (rename): same bottom+icon stack. */
+        .tt-panel-tab-extra:has(.tt-panel-tab-target.active),
+        .tt-panel-tab-extra:not(:has(.tt-panel-tab-target.active)):hover,
+        .tt-panel-tab-extra:not(:has(.tt-panel-tab-target.active)):focus-within {
+          align-items: flex-end;
+        }
+        .tt-panel-tab-name {
+          max-width: 8rem;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+          font-size: 0.68rem;
+          font-weight: 400;
+          letter-spacing: -0.01em;
+          line-height: 1;
+          text-align: left;
+        }
+        .tt-panel-tab-extra:has(.tt-panel-tab-target.active) .tt-panel-tab-name,
+        .tt-panel-tab-extra:has(.tt-panel-tab-target.active) .tt-panel-tab-input {
+          color: var(--accent-primary);
+        }
+        .tt-panel-tab-input {
+          min-width: 4ch;
+          max-width: 18rem;
+          height: 16px;
+          box-sizing: border-box;
+          padding: 0 0.25rem;
+          margin-bottom: 0;
+          font: inherit;
+          font-size: 0.68rem;
+          color: var(--text-main);
+          background: var(--bg-dark);
+          border: 1px solid var(--accent-primary);
+          border-radius: 4px;
+          field-sizing: content;
+        }
+        /* Float above the label: top edge, horizontally centered in the ear. */
+        .tt-panel-tab-target {
+          position: absolute;
+          top: 0;
+          left: 50%;
+          transform: translateX(-50%);
+          z-index: 1;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 15px;
+          height: 15px;
+          padding: 0;
+          border: none;
+          border-radius: 3px;
+          background: transparent;
+          color: var(--text-dim);
+          cursor: pointer;
+          opacity: 0;
+          pointer-events: none;
+        }
+        /* Inactive target: dim gray only while the ear is hovered/focused.
+           Active target stays permanently visible and more prominent. */
+        .tt-panel-tab-extra:hover .tt-panel-tab-target:not(.active),
+        .tt-panel-tab-extra:focus-within .tt-panel-tab-target:not(.active) {
+          opacity: 0.4;
+          pointer-events: auto;
+        }
+        .tt-panel-tab-target:not(.active):hover {
+          opacity: 0.65;
+          color: var(--text-dim);
+          background: var(--bg-tag);
+        }
+        .tt-panel-tab-target.active {
+          opacity: 1;
+          pointer-events: auto;
+          width: 17px;
+          height: 17px;
+          color: var(--accent-primary);
+        }
+        .tt-panel-tab-target.active svg {
+          width: 13px;
+          height: 13px;
+          stroke-width: 2.75;
+        }
+        .tt-panel-tab-target.active:hover {
+          color: var(--accent-primary);
+          background: var(--bg-tag);
+        }
+        .tt-panel-tab-add {
+          height: 24px;
+          padding: 0 0.4rem;
+          align-self: flex-end;
+        }
+        /* Plus ↔ chevron morph (mode flip + menu-open tip). */
+        .tt-panel-add-icon {
+          position: relative;
+          display: inline-grid;
+          place-items: center;
+          width: 13px;
+          height: 13px;
+        }
+        .tt-panel-add-icon > svg {
+          grid-area: 1 / 1;
+          transition: opacity 0.2s ease, transform 0.22s ease;
+        }
+        .tt-panel-add-icon-plus {
+          opacity: 1;
+          transform: rotate(0deg) scale(1);
+        }
+        .tt-panel-add-icon-chevron {
+          opacity: 0;
+          transform: rotate(-90deg) scale(0.65);
+        }
+        .tt-panel-tab-add[data-tt-add-mode="chevron"] .tt-panel-add-icon-plus {
+          opacity: 0;
+          transform: rotate(90deg) scale(0.65);
+        }
+        .tt-panel-tab-add[data-tt-add-mode="chevron"] .tt-panel-add-icon-chevron {
+          opacity: 1;
+          transform: rotate(0deg) scale(1);
+        }
+        .tt-panel-tab-add[data-tt-add-mode="chevron"][data-tt-add-open] .tt-panel-add-icon-chevron {
+          transform: rotate(180deg) scale(1);
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .tt-panel-add-icon > svg { transition: none; }
+        }
+        .tt-panel-add-wrap {
+          position: relative;
+          display: flex;
+          align-items: flex-end;
+          flex: 0 0 auto;
+          height: 100%;
+          z-index: var(--tt-tab-z, 0);
+        }
+        .tt-panel-add-wrap .tt-panel-tab { margin-left: -0.35rem; }
+        /* Match SuggestionList / Werthilfe portaled menus. */
+        .tt-panel-add-menu {
+          position: fixed;
+          box-sizing: border-box;
+          display: flex;
+          flex-direction: column;
+          gap: 0;
+          padding: 0.25rem;
+          border: 1px solid var(--border-color);
+          border-radius: 8px;
+          background: var(--bg-panel);
+          backdrop-filter: var(--glass-blur);
+          box-shadow: var(--shadow-lg);
+        }
+        .tt-panel-add-row {
+          display: flex;
+          align-items: center;
+          gap: 0.15rem;
+          width: 100%;
+          min-width: 0;
+        }
+        .tt-panel-add-row .tt-panel-add-option {
+          flex: 1 1 auto;
+          min-width: 0;
+        }
+        .tt-panel-add-option {
+          display: flex;
+          align-items: center;
+          gap: 0.35rem;
+          width: 100%;
+          padding: 0.35rem 0.5rem;
+          border: none;
+          border-radius: 6px;
+          background: transparent;
+          color: var(--text-main);
+          font-size: 0.78rem;
+          font-weight: 400;
+          line-height: 1.2;
+          text-align: left;
+          cursor: pointer;
+          outline: none;
+        }
+        .tt-panel-add-option > span {
+          min-width: 0;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        .tt-panel-add-option:hover,
+        .tt-panel-add-option:focus-visible {
+          background: rgba(99, 102, 241, 0.18);
+          outline: 1px solid var(--accent-primary);
+        }
+        .tt-panel-add-option svg,
+        .tt-panel-add-delete svg {
+          flex-shrink: 0;
+          color: var(--text-dim);
+          background: transparent !important;
+          fill: none;
+        }
+        .tt-panel-add-option:hover svg,
+        .tt-panel-add-option:focus-visible svg { color: var(--accent-primary); }
+        .tt-panel-add-delete {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          flex: 0 0 auto;
+          width: 28px;
+          height: 28px;
+          margin-right: 0.2rem;
+          padding: 0;
+          border: none;
+          border-radius: 4px;
+          background: transparent;
+          color: var(--text-dim);
+          cursor: pointer;
+        }
+        .tt-panel-add-delete:hover,
+        .tt-panel-add-delete:focus-visible {
+          color: var(--text-main);
+          background: transparent;
+        }
+        .tt-panel-add-sep {
+          height: 1px;
+          margin: 0.25rem 0.4rem;
+          background: var(--border-color);
+        }
+        .tt-view-delete {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 28px;
+          height: 28px;
+          padding: 0;
+          border: none;
+          border-radius: 4px;
+          background: transparent;
+          color: var(--text-dim);
+          cursor: pointer;
+          flex-shrink: 0;
+        }
+        .tt-view-delete:hover { color: var(--text-main); background: var(--bg-panel); }
         .tt-header-text,
         .tt-header-action {
           font-size: 0.875rem;
@@ -3021,6 +4196,7 @@ function App() {
           align-items: center;
           gap: 0.35rem;
           flex-shrink: 0;
+          flex-wrap: nowrap;
         }
         .tt-header-action {
           display: flex;
@@ -3034,6 +4210,7 @@ function App() {
           color: var(--text-dim);
           white-space: nowrap;
           cursor: pointer;
+          flex-shrink: 0;
         }
         .tt-header-action:hover { color: var(--text-main); }
         .tt-header-action[aria-pressed="true"] {
@@ -3080,6 +4257,7 @@ function App() {
     </div>
     </GaReadPhaseProvider>
     </DptCatalogProvider>
+    </MonitorTargetNameContext.Provider>
     </TelegramFeedContext.Provider>
   );
 }

@@ -10,6 +10,6 @@ export const CHART_SERIES_WIDTH_HOVER_CSS = 3.25;
  * Hover of an uncoloured GA does not.
  */
 export function eventDotRadiusCss(hasColor: boolean, scenes: boolean): number {
-  if (scenes) return hasColor ? 9 : 8;
+  if (scenes) return hasColor ? 11 : 10;
   return hasColor ? 3 : 2.5;
 }

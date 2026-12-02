@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
-  RefreshCw, Building2, ChevronDown, ChevronRight, Cpu, Layers, Filter, ListFilter, Clock, Activity, Sparkles,
+  RefreshCw, Building2, ChevronDown, ChevronRight, Cpu, Layers, Filter, ListFilter, Crosshair, Activity, Sparkles,
   LineChart,
   ListChecks, ListX, Folder, Briefcase,
 } from 'lucide-react';
@@ -542,12 +542,12 @@ const KoRow: React.FC<{
           </button>
           <button
             style={iconBtnStyle}
-            title={`Show last seen values${gaAddresses.length > 1 ? ` (${gaAddresses.length} GAs)` : ''}`}
+            title={`Toggle target${gaAddresses.length > 1 ? ` (${gaAddresses.length} GAs)` : ''}`}
             onClick={e => { e.stopPropagation(); onLastSeen(gaAddresses, 'ga'); }}
             onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
             onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
           >
-            <Clock size={12} />
+            <Crosshair size={12} />
           </button>
         </>
       )}
@@ -672,12 +672,12 @@ const DeviceRow: React.FC<{
         )}
         <button
           style={iconBtnStyle}
-          title="Show last seen values"
+          title="Toggle target"
           onClick={e => { e.stopPropagation(); onLastSeen(device.address, 'pa'); }}
           onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
           onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
         >
-          <Clock size={12} />
+          <Crosshair size={12} />
         </button>
         {hasChildren && (
           <button
@@ -971,12 +971,12 @@ const FunctionRow: React.FC<{
             </button>
             <button
               style={iconBtnStyle}
-              title={`Show last seen values of all ${allGAs.length} group address${allGAs.length > 1 ? 'es' : ''} of this function`}
+              title={`Toggle target for all ${allGAs.length} group address${allGAs.length > 1 ? 'es' : ''} of this function`}
               onClick={e => { e.stopPropagation(); onLastSeen(allGAs, 'ga'); }}
               onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
               onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
             >
-              <Clock size={12} />
+              <Crosshair size={12} />
             </button>
           </>
         )}
@@ -1292,7 +1292,7 @@ export const BuildingOverlay: React.FC<BuildingOverlayProps> = ({
       <div style={{
         display: 'flex', alignItems: 'center', gap: '0.75rem',
         boxSizing: 'border-box', height: 39,
-        padding: '0.45rem 0.85rem 0.35rem',
+        padding: '0.45rem 0 0.35rem',
         flexShrink: 0, minWidth: 0,
         background: 'linear-gradient(var(--bg-panel), var(--bg-panel)), var(--bg-dark)',
       }}>

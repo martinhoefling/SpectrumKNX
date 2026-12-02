@@ -4,6 +4,8 @@ import React from 'react';
 import App from './App';
 import { makeTelegram } from './test/telegramFactory';
 import { rebuildGaReadResponseIndex } from './utils/groupValueEvents';
+import { FIXED_VISU_ID } from './utils/monitorViews';
+import { patchVisuView } from './utils/monitorCatalogState';
 import { DEFAULT_UI_STATE, UI_STORAGE_KEY, loadUiState, saveUiState } from './utils/uiState';
 
 /**
@@ -367,7 +369,7 @@ test('Back and Forward step through panel changes', async () => {
   fireEvent.click(screen.getByRole('tab', { name: 'Visualization' }));
   await waitFor(() => expect(window.location.search).toContain('panel=visualizer'), { timeout: 2000 });
   fireEvent.click(screen.getByRole('tab', { name: 'Last Seen Values' }));
-  await waitFor(() => expect(window.location.search).toContain('panel=lastseen'), { timeout: 2000 });
+  await waitFor(() => expect(window.location.search).toContain('panel=last-seen-values'), { timeout: 2000 });
   expect(window.history.length).toBe(start + 2);
 
   act(() => window.history.back());
@@ -380,6 +382,56 @@ test('Back and Forward step through panel changes', async () => {
   await waitFor(() => expect(selected()).toBe('Visualization'));
   // Navigating must not have pushed anything itself.
   expect(window.history.length).toBe(start + 2);
+});
+
+test('ears: add, rename, retarget and delete an additional list', async () => {
+  window.history.replaceState(null, '', '/');
+  render(<App />);
+  await screen.findAllByRole('tab');
+  const ears = () => [...document.querySelectorAll('[data-tt-panel-tabs] [role="tab"]')].map(t => t.getAttribute('title'));
+  expect(ears()).toEqual(['Telegram List', 'Visualization', 'Last Seen Values']);
+
+  // Protected: no trash on non-deletable ears.
+  fireEvent.click(screen.getByRole('tab', { name: 'Last Seen Values' }));
+  expect(screen.queryByRole('button', { name: 'Delete Last Seen Values' })).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Add view' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'New Telegram List' }));
+  await waitFor(() => expect(ears()).toHaveLength(4));
+  const added = ears()[3]!;
+  expect(document.querySelector('[data-tt-panel-tabs] [role="tab"][aria-selected="true"]')?.getAttribute('title')).toBe(added);
+
+  // New ear opens with the name field focused.
+  const input = await screen.findByRole('textbox', { name: `Rename ${added}` });
+  expect(input).toHaveFocus();
+  fireEvent.change(input, { target: { value: 'Heating' } });
+  expect(input.style.width).toBe('8ch');
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await waitFor(() => expect(ears()[3]).toBe('Heating'));
+
+  // New ear becomes the active target automatically.
+  expect(screen.getByRole('button', { name: 'Set Heating as target' })).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.getByRole('button', { name: 'Set Last Seen Values as target' })).toHaveAttribute('aria-pressed', 'false');
+
+  // Target icon: plain click retargets without selecting; Alt-click selects.
+  fireEvent.click(screen.getByRole('tab', { name: 'Last Seen Values' }));
+  expect(document.querySelector('[data-tt-panel-tabs] [role="tab"][aria-selected="true"]')?.getAttribute('title')).toBe('Last Seen Values');
+  fireEvent.click(screen.getByRole('button', { name: 'Set Last Seen Values as target' }));
+  expect(screen.getByRole('button', { name: 'Set Last Seen Values as target' })).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.getByRole('button', { name: 'Set Heating as target' })).toHaveAttribute('aria-pressed', 'false');
+  expect(document.querySelector('[data-tt-panel-tabs] [role="tab"][aria-selected="true"]')?.getAttribute('title')).toBe('Last Seen Values');
+  fireEvent.click(screen.getByRole('button', { name: 'Set Heating as target' }), { altKey: true });
+  expect(document.querySelector('[data-tt-panel-tabs] [role="tab"][aria-selected="true"]')?.getAttribute('title')).toBe('Heating');
+  expect(screen.getByRole('button', { name: 'Set Last Seen Values as target' })).toHaveAttribute('aria-pressed', 'true');
+
+  // Destructive: plain click flashes; Alt deletes and falls back left to Last Seen Values.
+  const del = screen.getByRole('button', { name: 'Delete Heating' });
+  fireEvent.click(del);
+  expect(ears()).toContain('Heating');
+  fireEvent.click(del, { altKey: true });
+  await waitFor(() => expect(ears()).toEqual(['Telegram List', 'Visualization', 'Last Seen Values']));
+  expect(document.querySelector('[data-tt-panel-tabs] [role="tab"][aria-selected="true"]')?.getAttribute('title')).toBe('Last Seen Values');
+  expect(screen.getByRole('button', { name: 'Set Last Seen Values as target' })).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('toggling the filter pane updates the URL without a history entry', async () => {
@@ -456,9 +508,69 @@ test('send dock opens above the monitor header and is not another panel tab', as
   expect(dock!.contains(screen.getByText('Write to bus'))).toBe(true);
 });
 
+test('send panel rows survive switching between Send tab and monitor dock', async () => {
+  const fetchMock = vi.mocked(fetch);
+  const original = fetchMock.getMockImplementation();
+  fetchMock.mockImplementation(((url: string) =>
+    Promise.resolve({
+      json: () => Promise.resolve(
+        String(url).includes('/api/server/config')
+          ? { mode: 'server', status: { connected: true, write_enabled: true } }
+          : String(url).includes('/api/database/info')
+            ? {
+              backend: 'sqlite',
+              telegram_count: 0,
+              oldest_timestamp: null,
+              newest_timestamp: null,
+              size_bytes: 0,
+              retention_days: null,
+              supports_size_stats: false,
+              supports_optimize: false,
+              read_only: false,
+            }
+            : {},
+      ),
+    })) as unknown as typeof fetch);
+  onTestFinished(() => {
+    if (original) fetchMock.mockImplementation(original);
+    localStorage.removeItem('spectrumknx-write-panel-rows');
+  });
+
+  render(<App />);
+  const sendTab = await screen.findByRole('tab', { name: 'Send / read telegrams' });
+  fireEvent.click(sendTab);
+  expect(await screen.findByText('Write to bus')).toBeInTheDocument();
+
+  fireEvent.change(screen.getByPlaceholderText('GA'), { target: { value: '1/2/3' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add row at top' }));
+  fireEvent.change(screen.getAllByPlaceholderText('GA')[0], { target: { value: '4/5/6' } });
+  expect(screen.getAllByPlaceholderText('GA')).toHaveLength(2);
+  expect(screen.getAllByPlaceholderText('GA')[0]).toHaveValue('4/5/6');
+  expect(screen.getAllByPlaceholderText('GA')[1]).toHaveValue('1/2/3');
+
+  fireEvent.click(screen.getByRole('tab', { name: 'Monitor' }));
+  const dockBtn = await screen.findByRole('button', { name: 'Send / read telegrams' });
+  fireEvent.click(dockBtn);
+  expect(await screen.findByText('Write to bus')).toBeInTheDocument();
+  expect(screen.getAllByPlaceholderText('GA')).toHaveLength(2);
+  expect(screen.getAllByPlaceholderText('GA')[0]).toHaveValue('4/5/6');
+  expect(screen.getAllByPlaceholderText('GA')[1]).toHaveValue('1/2/3');
+
+  fireEvent.click(sendTab);
+  expect(await screen.findByText('Write to bus')).toBeInTheDocument();
+  expect(screen.getAllByPlaceholderText('GA')).toHaveLength(2);
+  expect(screen.getAllByPlaceholderText('GA')[0]).toHaveValue('4/5/6');
+  expect(screen.getAllByPlaceholderText('GA')[1]).toHaveValue('1/2/3');
+});
+
 test('opening a shared view link leaves the stored plot and master switch alone', async () => {
   const before = localStorage.getItem(UI_STORAGE_KEY);
-  saveUiState({ ...DEFAULT_UI_STATE, filtersEnabled: false, focusVisualizedGas: ['1/1/1'] });
+  saveUiState({
+    ...DEFAULT_UI_STATE,
+    filtersEnabled: false,
+    focusVisualizedGas: ['1/1/1'],
+    monitorCatalog: patchVisuView(DEFAULT_UI_STATE.monitorCatalog, FIXED_VISU_ID, v => ({ ...v, plot: ['1/1/1'] })),
+  });
   window.history.replaceState(null, '', '/?view=viz&rel=1h&plot=2/2/2&tgt=2/2/2');
   onTestFinished(() => {
     window.history.replaceState(null, '', '/');

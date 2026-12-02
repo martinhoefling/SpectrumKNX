@@ -103,7 +103,7 @@ describe('event dot size', () => {
   test('grows only when the GA has a colour', () => {
     expect(eventDotRadiusCss(false, false)).toBe(2.5);
     expect(eventDotRadiusCss(true, false)).toBe(3);
-    expect(eventDotRadiusCss(false, true)).toBe(8);
-    expect(eventDotRadiusCss(true, true)).toBe(9);
+    expect(eventDotRadiusCss(false, true)).toBe(10);
+    expect(eventDotRadiusCss(true, true)).toBe(11);
   });
 });

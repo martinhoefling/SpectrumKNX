@@ -1,10 +1,48 @@
 import { getPref, setPref } from './prefs';
 
-// Height of a metric chart in the visualization, draggable at its bottom edge
-// and remembered per chart (#185).
+// Chart card height in the visualization: same default for metrics, binary
+// timeline, scenes, and event dots; draggable at the bottom edge and
+// remembered per chart (#185).
 
 export const MIN_CHART_HEIGHT = 120;
 export const MAX_CHART_HEIGHT = 1200;
+/** Default vertical size shared by every chart type (metrics, binary, …). */
+export const DEFAULT_CHART_HEIGHT = 300;
+
+/** Bottom-edge drag handle — same look for MixedChart / Timeline / EventDots. */
+export const CHART_RESIZE_HANDLE_CSS = `
+  .chart-resize-handle {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    width: 100%;
+    height: 7px;
+    cursor: row-resize;
+    z-index: 11;
+    user-select: none;
+    touch-action: none;
+  }
+  .chart-resize-handle::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    width: 100%;
+    height: 2px;
+    background: var(--accent-primary);
+    opacity: 0;
+    transition: opacity 0.15s, background 0.15s;
+  }
+  .chart-resize-handle.section-sep::after {
+    background: var(--border-color);
+    opacity: 1;
+  }
+  .chart-resize-handle:hover::after,
+  .chart-resize-handle.dragging::after {
+    background: var(--accent-primary);
+    opacity: 0.7;
+  }
+`;
 
 const CHART_HEIGHTS_PREF = 'chartHeights';
 

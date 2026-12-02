@@ -378,7 +378,7 @@ export const StatisticsOverlay: React.FC<StatisticsOverlayProps> = ({
       <div style={{
         display: 'flex', alignItems: 'center', gap: '0.75rem',
         boxSizing: 'border-box', height: 39,
-        padding: '0.45rem 0.85rem 0.35rem',
+        padding: '0.45rem 0 0.35rem',
         flexShrink: 0, minWidth: 0,
         background: 'linear-gradient(var(--bg-panel), var(--bg-panel)), var(--bg-dark)',
       }}>

@@ -210,7 +210,7 @@ const valueCell: CSSProperties = {
 const sendCellFill = (count: number): CSSProperties => ({
   display: 'grid',
   gridTemplateColumns: `repeat(${Math.max(count, 1)}, minmax(max-content, 1fr))`,
-  gap: '0.3rem',
+  gap: '0.15rem',
   alignItems: 'center',
   width: '100%',
 });
@@ -219,7 +219,7 @@ const sendCellFill = (count: number): CSSProperties => ({
 const sendCellHug: CSSProperties = {
   display: 'flex',
   flexWrap: 'wrap',
-  gap: '0.3rem',
+  gap: '0.15rem',
   alignItems: 'center',
   width: 'max-content',
 };

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, Clock } from 'lucide-react';
+import { ChevronDown, ChevronRight, Crosshair } from 'lucide-react';
 import { SendToGaPopover } from './SendToGaPopover';
 import { TriCheckbox } from './TriCheckbox';
 import { anyHasName, ChevronSpacer, CHEVRON_SIZE, FilterTreeLabel } from './filterTreeLabel';
@@ -140,7 +140,14 @@ const BranchRow: React.FC<{
           onChange={onCheck}
         />
       </div>
-      <div style={{ flex: 1, minWidth: 0, overflow: 'hidden' }} onClick={onToggleOpen}>
+      <div
+        style={{
+          flex: 1, minWidth: 0,
+          // Address branches must not clip PA/GA; name groups may ellipsize.
+          overflow: isAddress ? 'visible' : 'hidden',
+        }}
+        onClick={onToggleOpen}
+      >
         <FilterTreeLabel
           keyText={label}
           descText={sublabel}
@@ -271,7 +278,7 @@ const LeafRow: React.FC<LeafRowProps> = ({
             {onLastSeen && (
               <button
                 onClick={e => { e.stopPropagation(); onLastSeen(); }}
-                title="Show last seen values"
+                title="Toggle target"
                 style={{
                   background: 'transparent', border: 'none', cursor: 'pointer',
                   color: 'var(--text-dim)', padding: '0.15rem', borderRadius: '3px',
@@ -282,7 +289,7 @@ const LeafRow: React.FC<LeafRowProps> = ({
                   pointerEvents: showActions ? 'auto' : 'none',
                 }}
               >
-                <Clock size={12} />
+                <Crosshair size={12} />
               </button>
             )}
             {count !== undefined && (

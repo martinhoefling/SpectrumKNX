@@ -110,6 +110,13 @@ export function GaCombobox({
     else if (o.top < m.top) menu.scrollTop -= m.top - o.top;
   }, [open, activeIndex]);
 
+  // Idle: show the start of long names (left-aligned, clip on the right).
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    if (!input || document.activeElement === input) return;
+    input.scrollLeft = 0;
+  }, [value, display]);
+
   const pick = (o: FilterOption) => {
     markPicked();
     const text = display === 'name' ? (o.name || o.address || '') : (o.address ?? '');
@@ -224,7 +231,7 @@ export function GaCombobox({
           ref={inputRef}
           value={value}
           placeholder={placeholder}
-          title={title}
+          title={title ?? (value || undefined)}
           size={size}
           disabled={disabled}
           onMouseDown={e => {
@@ -258,6 +265,10 @@ export function GaCombobox({
               },
               commitText: () => onCommit?.(value),
             });
+            // After edit, snap back to the start so overflow clips on the right.
+            queueMicrotask(() => {
+              if (inputRef.current) inputRef.current.scrollLeft = 0;
+            });
           }}
           role="combobox"
           aria-expanded={open}
@@ -269,8 +280,12 @@ export function GaCombobox({
           }
           onKeyDown={onKeyDown}
           style={{
-            width: `${size}ch`,
-            flex: 'none',
+            // Fill the glass shell so long names stay visible when the column
+            // has room (e.g. WTB name track `minmax(w, 1fr)`). `size` still
+            // drives intrinsic width for max-content column measurement;
+            // locking width to `Nch` clipped proportional fonts.
+            flex: '1 1 auto',
+            width: '100%',
             minWidth: 0,
             border: 'none',
             outline: 'none',
@@ -279,6 +294,9 @@ export function GaCombobox({
             color: 'inherit',
             font: 'inherit',
             fontFamily: display === 'name' ? 'inherit' : "'JetBrains Mono', monospace",
+            textAlign: 'left',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
           }}
         />
         <FieldClearSlot

@@ -1,59 +1,186 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { X } from 'lucide-react';
+import { FIX_COLUMN_RAIL_ONLY } from '../utils/freezeBoundary';
 import { COLUMN_SETTINGS_DIALOG_W, columnSettingLabel } from './columnSettings';
 
 export function TableColumnSettings({
   visibleColumns,
   onToggle,
+  freezeableColumns,
+  fixColumn,
+  onFixColumnChange,
 }: {
   visibleColumns: { [key: string]: boolean };
   onToggle: (col: string) => void;
+  /** Grid columns that can be the freeze boundary (not name-only flags). */
+  freezeableColumns?: readonly string[];
+  fixColumn?: string | null;
+  onFixColumnChange?: (col: string | null) => void;
 }) {
+  const freezeIds = freezeableColumns ?? [];
+  const showFreeze = freezeIds.length > 0 && onFixColumnChange != null;
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-      {Object.keys(visibleColumns).map(col => {
-        const checked = !!visibleColumns[col];
-        return (
-          <button
-            key={col}
-            type="button"
-            className="setting-item"
-            aria-pressed={checked}
-            onClick={() => onToggle(col)}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.6rem',
-              width: '100%',
-              padding: '0.5rem',
-              background: 'var(--bg-subtle)',
-              border: 'none',
-              borderRadius: 6,
-              color: 'var(--text-main)',
-              cursor: 'pointer',
-              textAlign: 'left',
-            }}
-          >
-            <div
-              className={`checkbox${checked ? ' checked' : ''}`}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+        {Object.keys(visibleColumns).map(col => {
+          const checked = !!visibleColumns[col];
+          return (
+            <button
+              key={col}
+              type="button"
+              className="setting-item"
+              aria-pressed={checked}
+              onClick={() => onToggle(col)}
               style={{
-                width: 14,
-                height: 14,
-                border: `1px solid ${checked ? 'var(--accent-primary)' : 'var(--border-color)'}`,
-                borderRadius: 3,
                 display: 'flex',
                 alignItems: 'center',
-                justifyContent: 'center',
-                flexShrink: 0,
-                background: checked ? 'var(--accent-primary)' : 'transparent',
+                gap: '0.6rem',
+                width: '100%',
+                padding: '0.5rem',
+                background: 'var(--bg-subtle)',
+                border: 'none',
+                borderRadius: 6,
+                color: 'var(--text-main)',
+                cursor: 'pointer',
+                textAlign: 'left',
               }}
             >
-              {checked && <div style={{ width: 8, height: 8, background: 'white', borderRadius: 2 }} />}
-            </div>
-            <span style={{ fontSize: '0.85rem' }}>{columnSettingLabel(col)}</span>
-          </button>
-        );
-      })}
+              <div
+                className={`checkbox${checked ? ' checked' : ''}`}
+                style={{
+                  width: 14,
+                  height: 14,
+                  border: `1px solid ${checked ? 'var(--accent-primary)' : 'var(--border-color)'}`,
+                  borderRadius: 3,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                  background: checked ? 'var(--accent-primary)' : 'transparent',
+                }}
+              >
+                {checked && <div style={{ width: 8, height: 8, background: 'white', borderRadius: 2 }} />}
+              </div>
+              <span style={{ fontSize: '0.85rem' }}>{columnSettingLabel(col)}</span>
+            </button>
+          );
+        })}
+      </div>
+      {showFreeze && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+          <div
+            style={{
+              fontSize: '0.7rem',
+              fontWeight: 700,
+              letterSpacing: '0.05em',
+              textTransform: 'uppercase',
+              color: 'var(--text-dim)',
+              padding: '0.15rem 0.15rem 0',
+            }}
+          >
+            Freeze through
+          </div>
+          <p style={{ margin: 0, fontSize: '0.75rem', color: 'var(--text-dim)', lineHeight: 1.35 }}>
+            Columns left of the mark stay fixed; the rest scroll horizontally.
+            The icon rail is always fixed — a frozen grid column is optional.
+          </p>
+          {([
+            { key: 'rail', id: FIX_COLUMN_RAIL_ONLY as string | null, label: 'Icon rail only' },
+            { key: 'sort', id: null as string | null, label: 'Sort default' },
+          ]).map(opt => {
+            const pressed = opt.id === FIX_COLUMN_RAIL_ONLY
+              ? fixColumn === FIX_COLUMN_RAIL_ONLY
+              : fixColumn == null;
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                className="setting-item"
+                aria-pressed={pressed}
+                onClick={() => onFixColumnChange!(opt.id)}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.6rem',
+                  width: '100%',
+                  padding: '0.5rem',
+                  background: 'var(--bg-subtle)',
+                  border: 'none',
+                  borderRadius: 6,
+                  color: 'var(--text-main)',
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                }}
+              >
+                <span
+                  aria-hidden
+                  style={{
+                    width: 14,
+                    height: 14,
+                    borderRadius: '50%',
+                    border: `1px solid ${pressed ? 'var(--accent-primary)' : 'var(--border-color)'}`,
+                    boxSizing: 'border-box',
+                    flexShrink: 0,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  {pressed && (
+                    <span style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--accent-primary)' }} />
+                  )}
+                </span>
+                <span style={{ fontSize: '0.85rem' }}>{opt.label}</span>
+              </button>
+            );
+          })}
+          {freezeIds.map(col => {
+            const selected = fixColumn === col;
+            return (
+              <button
+                key={col}
+                type="button"
+                className="setting-item"
+                aria-pressed={selected}
+                onClick={() => onFixColumnChange!(col)}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.6rem',
+                  width: '100%',
+                  padding: '0.5rem',
+                  background: 'var(--bg-subtle)',
+                  border: 'none',
+                  borderRadius: 6,
+                  color: 'var(--text-main)',
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                }}
+              >
+                <span
+                  aria-hidden
+                  style={{
+                    width: 14,
+                    height: 14,
+                    borderRadius: '50%',
+                    border: `1px solid ${selected ? 'var(--accent-primary)' : 'var(--border-color)'}`,
+                    boxSizing: 'border-box',
+                    flexShrink: 0,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  {selected && (
+                    <span style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--accent-primary)' }} />
+                  )}
+                </span>
+                <span style={{ fontSize: '0.85rem' }}>{columnSettingLabel(col)}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
@@ -61,6 +188,9 @@ export function TableColumnSettings({
 interface ColumnSettingsDialogProps {
   visibleColumns: { [key: string]: boolean };
   onToggle: (col: string) => void;
+  freezeableColumns?: readonly string[];
+  fixColumn?: string | null;
+  onFixColumnChange?: (col: string | null) => void;
   pos: { left: number; top: number };
   onPosChange: (pos: { left: number; top: number }) => void;
   /** Element the dialog must stay inside (the telegram table). */
@@ -75,6 +205,9 @@ interface ColumnSettingsDialogProps {
 export function ColumnSettingsDialog({
   visibleColumns,
   onToggle,
+  freezeableColumns,
+  fixColumn,
+  onFixColumnChange,
   pos,
   onPosChange,
   boundsEl,
@@ -199,7 +332,13 @@ export function ColumnSettingsDialog({
         </button>
       </div>
       <div style={{ overflowY: 'auto', padding: '0.65rem', minHeight: 0 }}>
-        <TableColumnSettings visibleColumns={visibleColumns} onToggle={onToggle} />
+        <TableColumnSettings
+          visibleColumns={visibleColumns}
+          onToggle={onToggle}
+          freezeableColumns={freezeableColumns}
+          fixColumn={fixColumn}
+          onFixColumnChange={onFixColumnChange}
+        />
       </div>
     </div>
   );

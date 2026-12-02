@@ -18,7 +18,7 @@ import { Visualizer } from './Visualizer';
 import type { LegendListActions } from './legendListActions';
 import { FilterPanel } from './FilterPanel';
 import { GaReadPhaseProvider } from './GaReadPhase';
-import { ResizablePane, PANE_HEADER_H, filterPaneSeamColor } from './ResizablePane';
+import { ResizablePane, PANE_HEADER_H, PANE_SEAM_Z, filterPaneSeamColor } from './ResizablePane';
 import { loadHistoryTelegrams, type LoadedRange } from '../utils/historyLoad';
 import { buildViewUrl, type VizViewState } from '../utils/viewUrl';
 import { useOptionCounts } from '../hooks/useOptionCounts';
@@ -60,6 +60,8 @@ export type LoaderTimeRange = {
 interface HistorySearchProps {
   visibleColumns: { [key: string]: boolean };
   onToggleColumn?: (col: string) => void;
+  /** Column-pref namespace for the embedded table (`list.<ns>.*`); absent → legacy global keys. */
+  columnPrefNamespace?: string;
   loadLimit: number;
   filterOptions: FilterOptions;
   activeFilters: ActiveFilters;
@@ -85,7 +87,7 @@ interface HistorySearchProps {
 }
 
 export const HistorySearch: React.FC<HistorySearchProps> = ({
-  visibleColumns, onToggleColumn, loadLimit, filterOptions, activeFilters, onFiltersChange,
+  visibleColumns, onToggleColumn, columnPrefNamespace, loadLimit, filterOptions, activeFilters, onFiltersChange,
   filterSets: filterSetsProp, activeFilterSetId, onActiveFilterSetIdChange,
   onFilterSetsChange, onAddFilterSet, onRemoveFilterSet,
   onOpenSettings,
@@ -352,7 +354,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       {/* Header / Sub-toolbar */}
       <div style={{
-        padding: '0.45rem 0.85rem 0.35rem',
+        padding: '0.45rem 0 0.35rem',
         boxSizing: 'border-box', height: 39,
         display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem',
         flexShrink: 0, minWidth: 0,
@@ -514,6 +516,23 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
 
         {/* Table/Chart area */}
         <div style={{ flex: 1, overflow: 'hidden', position: 'relative', display: 'flex', flexDirection: 'column' }}>
+          {!isFilterOpen && filterPaneSeamTop > PANE_HEADER_H && (
+            <div
+              aria-hidden
+              data-pane-seam-cap=""
+              style={{
+                position: 'absolute',
+                left: 0,
+                top: PANE_HEADER_H,
+                height: filterPaneSeamTop - PANE_HEADER_H,
+                width: 1,
+                background: 'var(--border-color)',
+                transition: 'height 0.15s',
+                pointerEvents: 'none',
+                zIndex: PANE_SEAM_Z,
+              }}
+            />
+          )}
           {!isFilterOpen && (
             <div
               aria-hidden
@@ -528,7 +547,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
                 background: seamColor,
                 transition: 'top 0.15s, background-color 0.15s',
                 pointerEvents: 'none',
-                zIndex: 1,
+                zIndex: PANE_SEAM_Z,
               }}
             />
           )}
@@ -606,6 +625,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
                 readPhaseTelegrams={sortedTelegrams}
                 visibleColumns={visibleColumns}
                 onToggleColumn={onToggleColumn}
+                columnPrefNamespace={columnPrefNamespace}
                 sortConfig={sortConfig}
                 onSort={handleSort}
                 activeFilters={activeFilters}

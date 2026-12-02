@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useContext } from 'react';
-import { Filter, Clock, LineChart, ChevronUp, ChevronDown } from 'lucide-react';
+import { Filter, Crosshair, LineChart, ChevronUp, ChevronDown } from 'lucide-react';
 import { GaNameWidthContext } from '../utils/gaNameWidth';
 import { useLastSeenValues } from '../hooks/useLastSeenValues';
 import { SendToGaPopover } from './SendToGaPopover';
@@ -245,12 +245,12 @@ export const GaValuesTable: React.FC<GaValuesTableProps> = ({
                     </button>
                     <button
                       style={iconBtnStyle}
-                      title="Show last seen values"
+                      title="Toggle target"
                       onClick={e => { e.stopPropagation(); onLastSeen([entry.address], 'ga'); }}
                       onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
                       onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
                     >
-                      <Clock size={11} />
+                      <Crosshair size={11} />
                     </button>
                   </span>
                 </td>

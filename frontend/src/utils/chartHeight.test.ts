@@ -1,10 +1,23 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { MAX_CHART_HEIGHT, MIN_CHART_HEIGHT, clampChartHeight, readChartHeight, writeChartHeight } from './chartHeight';
+import {
+  DEFAULT_CHART_HEIGHT,
+  MAX_CHART_HEIGHT,
+  MIN_CHART_HEIGHT,
+  clampChartHeight,
+  readChartHeight,
+  writeChartHeight,
+} from './chartHeight';
 import { setPref } from './prefs';
 
 beforeEach(() => localStorage.clear());
 
 describe('chart heights (#185)', () => {
+  it('shares one default height across chart types', () => {
+    expect(DEFAULT_CHART_HEIGHT).toBe(300);
+    expect(DEFAULT_CHART_HEIGHT).toBeGreaterThanOrEqual(MIN_CHART_HEIGHT);
+    expect(DEFAULT_CHART_HEIGHT).toBeLessThanOrEqual(MAX_CHART_HEIGHT);
+  });
+
   it('clamps to the allowed range and rounds', () => {
     expect(clampChartHeight(10)).toBe(MIN_CHART_HEIGHT);
     expect(clampChartHeight(99999)).toBe(MAX_CHART_HEIGHT);

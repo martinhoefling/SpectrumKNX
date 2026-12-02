@@ -67,6 +67,7 @@ export const FilterTreeLabel: React.FC<FilterTreeLabelProps> = ({
         addressStyle={frame}
         afterAddress={afterAddress}
         actions={actions}
+        clipAddress={false}
         style={{ flex: 1 }}
       />
     );
@@ -85,10 +86,10 @@ export const FilterTreeLabel: React.FC<FilterTreeLabelProps> = ({
         width: '100%',
         overflow: 'hidden',
         display: 'grid',
-        // minmax(0, …) so a wide key column never pushes icons/badges off the row.
+        // Address / group key stays fully visible; description may ellipsize.
         gridTemplateColumns: actions
-          ? `minmax(0, ${colCh}ch) minmax(0, 1fr) auto`
-          : `minmax(0, ${colCh}ch) minmax(0, 1fr)`,
+          ? `minmax(max-content, ${colCh}ch) minmax(0, 1fr) auto`
+          : `minmax(max-content, ${colCh}ch) minmax(0, 1fr)`,
         columnGap: '0.35rem',
         alignItems: 'center',
       }}
@@ -97,11 +98,8 @@ export const FilterTreeLabel: React.FC<FilterTreeLabelProps> = ({
         fontSize: '0.8rem',
         fontWeight: 600,
         color: 'var(--text-main)',
-        overflow: 'hidden',
-        textOverflow: 'ellipsis',
         whiteSpace: 'nowrap',
         textAlign: 'left',
-        minWidth: 0,
         ...(frame ?? {}),
       }}>{keyText}</div>
       {descText ? (

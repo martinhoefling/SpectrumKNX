@@ -92,6 +92,8 @@ export interface FocusPanelProps {
   onFocusFilterNavigate?: (armed: boolean) => void;
   onNavigateVisualizer?: () => void;
   onNavigateLastSeen?: () => void;
+  /** Checkbox + widest address + toggles + badge — drives the pane's min width. */
+  onContentMinWidthChange?: (px: number) => void;
 }
 
 /**
@@ -150,6 +152,7 @@ export const FocusPanel = memo(function FocusPanel({
   onFocusFilterNavigate,
   onNavigateVisualizer,
   onNavigateLastSeen,
+  onContentMinWidthChange,
 }: FocusPanelProps) {
   const targetColors = useTargetColors();
   const isGa = focusTab === 'ga';
@@ -363,6 +366,7 @@ export const FocusPanel = memo(function FocusPanel({
         onFocusFilterNavigate={onFocusFilterNavigate}
         onNavigateVisualizer={onNavigateVisualizer}
         onNavigateLastSeen={onNavigateLastSeen}
+        onContentMinWidthChange={onContentMinWidthChange}
       />
     </div>
   );

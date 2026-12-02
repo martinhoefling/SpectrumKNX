@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest';
-import { render } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import type uPlot from 'uplot';
 import { TimelineChart } from './TimelineChart';
 import type { ChartBucket } from '../hooks/useChartData';
@@ -22,9 +22,13 @@ function bucket(rows: number): ChartBucket {
   };
 }
 
-test.each([1, 3, 8])('the lowest of %i bars fits inside the plot area (#536)', (rows) => {
+test.each([1, 3, 8, 20])('the lowest of %i bars fits inside the plot area (#536)', (rows) => {
   render(<TimelineChart bucket={bucket(rows)} minTime={1_000} maxTime={3_000} showDots={false} />);
   const o = captured.options!;
+  // Preferred lane pitch (40+4) + plot top + time axis — resize only clips the viewport.
+  const rowPitch = 44;
+  const expectedContent = 10 + rows * rowPitch + 30;
+  expect(o.height).toBe(expectedContent);
   // uPlot's plot height: full height minus vertical padding and the x axis.
   const [padTop, , padBottom] = o.padding as number[];
   const axisSize = (o.axes![0].size as number | undefined) ?? 50; // uPlot default
@@ -51,4 +55,22 @@ test.each([1, 3, 8])('the lowest of %i bars fits inside the plot area (#536)', (
   expect(rects).toHaveLength(rows * 2);
   const bottom = Math.max(...rects.map(([, y, , h]) => y + h));
   expect(bottom).toBeLessThanOrEqual(plot.top + plot.height);
+});
+
+test('hiding the legend value line shortens each binary bar', () => {
+  render(<TimelineChart bucket={bucket(3)} minTime={1_000} maxTime={3_000} showDots={false} legendValue={false} />);
+  const o = captured.options!;
+  // Name stack (15) + bar slack (4) + lane gap (4).
+  const rowPitch = 23;
+  expect(o.height).toBe(10 + 3 * rowPitch + 30);
+});
+
+test('double-click on the resize handle fits the viewport to the bars and the time axis', () => {
+  render(<TimelineChart bucket={bucket(8)} minTime={1_000} maxTime={3_000} showDots={false} />);
+  const handle = screen.getByRole('separator', { name: 'Chart height' });
+  const viewport = handle.previousElementSibling as HTMLElement;
+  expect(viewport.style.height).toBe('300px');
+  fireEvent.doubleClick(handle);
+  // 8 lanes (40+4) + plot top + time axis.
+  expect(viewport.style.height).toBe('392px');
 });

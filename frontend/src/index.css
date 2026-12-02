@@ -47,7 +47,7 @@
   --dpt-unknown: #64748b;
 
   /* Telegram table cell tokens (--tt-*). Override later for user prefs. */
-  --tt-cell-padding: 0.75rem 1rem;
+  --tt-cell-padding: 0.25rem 0;
   --tt-mono-size: 0.8125rem;
   --tt-time-color: var(--text-main);
   --tt-time-weight: 500;
@@ -210,6 +210,13 @@ code, pre {
   border: 1px solid var(--border-color);
   box-shadow: var(--shadow-lg);
   border-radius: 12px;
+}
+
+/* App shell fills the viewport edge-to-edge (no side inset / rounded frame). */
+.dashboard-grid > main.glass {
+  border-radius: 0;
+  border-left: none;
+  border-right: none;
 }
 
 .glass-card {
@@ -451,6 +458,8 @@ textarea::placeholder {
 .tt-cell {
   padding: var(--tt-cell-padding);
   box-sizing: border-box;
+  /* Cell lines stay left-aligned; overflow ellipsizes on the right only. */
+  text-align: left;
 }
 
 .tt-time {
@@ -608,6 +617,10 @@ textarea::placeholder {
   border-radius: 3px;
   padding: 0 0.15rem;
   margin: 0 -0.15rem;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .tt-facet-toggle:hover,
 .tt-facet-toggle:focus-visible,
@@ -629,7 +642,7 @@ textarea::placeholder {
 .address-actions-inline .quick-focus-btn,
 .address-actions-inline .quick-filter-btn,
 .address-actions-inline .quick-visualize-btn,
-.address-actions-inline .quick-last-seen-btn {
+.address-actions-inline .quick-target-btn {
   background: transparent;
   border: none;
   cursor: pointer;
@@ -648,14 +661,14 @@ textarea::placeholder {
 .address-actions-inline .quick-focus-btn.active,
 .address-actions-inline .quick-filter-btn.active,
 .address-actions-inline .quick-visualize-btn.active,
-.address-actions-inline .quick-last-seen-btn.active {
+.address-actions-inline .quick-target-btn.active {
   opacity: 1;
   color: var(--accent-primary);
 }
 .address-actions-inline .quick-focus-btn:hover,
 .address-actions-inline .quick-filter-btn:hover,
 .address-actions-inline .quick-visualize-btn:hover,
-.address-actions-inline .quick-last-seen-btn:hover {
+.address-actions-inline .quick-target-btn:hover {
   opacity: 1 !important;
   background: var(--bg-hover);
   color: var(--accent-primary);
@@ -666,7 +679,7 @@ textarea::placeholder {
 .legend-ga-actions .quick-focus-btn,
 .legend-ga-actions .quick-filter-btn,
 .legend-ga-actions .quick-visualize-btn,
-.legend-ga-actions .quick-last-seen-btn,
+.legend-ga-actions .quick-target-btn,
 .legend-ga-actions .quick-send-btn {
   background: transparent;
   border: none;
@@ -687,14 +700,14 @@ textarea::placeholder {
 .legend-ga-actions .quick-focus-btn.active,
 .legend-ga-actions .quick-filter-btn.active,
 .legend-ga-actions .quick-visualize-btn.active,
-.legend-ga-actions .quick-last-seen-btn.active {
+.legend-ga-actions .quick-target-btn.active {
   opacity: 1;
   color: var(--accent-primary);
 }
 .legend-ga-actions .quick-focus-btn:hover,
 .legend-ga-actions .quick-filter-btn:hover,
 .legend-ga-actions .quick-visualize-btn:hover,
-.legend-ga-actions .quick-last-seen-btn:hover,
+.legend-ga-actions .quick-target-btn:hover,
 .legend-ga-actions .quick-send-btn:hover,
 .legend-ga-actions .quick-send-btn[data-send-popover-open] {
   opacity: 1 !important;
@@ -976,36 +989,44 @@ button[data-bus-pulse="Outgoing"] {
 }
 
 /*
- * Native scrollbars — same tokens / look as TelegramTable `.list-sb-thumb`
- * (overlay). Do NOT set `scrollbar-color` globally: in Chromium it overrides
- * `::-webkit-scrollbar-thumb:hover` and kills the hover match with the TT bar.
+ * Scrollbars float over content and never reserve layout gutter (width/height
+ * measurements stay stable). Native bars are hidden; visible thumbs come from
+ * TelegramTable's overlay / FloatingScrollArea (`.overlay-scroll-thumb`).
  */
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+* {
+  scrollbar-width: none;
+}
+*::-webkit-scrollbar {
+  width: 0;
+  height: 0;
 }
 
-::-webkit-scrollbar-track,
-::-webkit-scrollbar-corner {
-  background: transparent;
+/* Belt-and-suspenders: FloatingScrollArea ports never show native bars. */
+.overlay-scroll-port {
+  scrollbar-width: none;
+}
+.overlay-scroll-port::-webkit-scrollbar {
+  width: 0;
+  height: 0;
 }
 
-::-webkit-scrollbar-thumb {
+.overlay-scroll-thumb {
+  position: absolute;
+  z-index: 20;
   background: var(--scrollbar-thumb);
   border-radius: 10px;
+  pointer-events: auto;
+  cursor: default;
 }
-
-::-webkit-scrollbar-thumb:hover,
-::-webkit-scrollbar-thumb:active {
+.overlay-scroll-thumb:hover,
+.overlay-scroll-thumb:active {
   background: var(--scrollbar-thumb-hover);
 }
-
-/* Firefox only: no ::-webkit-scrollbar — thin bars, same thumb token (no hover API). */
-@supports not selector(::-webkit-scrollbar-thumb) {
-  * {
-    scrollbar-width: thin;
-    scrollbar-color: var(--scrollbar-thumb) transparent;
-  }
+.overlay-scroll-thumb--v {
+  right: 0;
+}
+.overlay-scroll-thumb--h {
+  bottom: 0;
 }
 
 @keyframes loss-flash {

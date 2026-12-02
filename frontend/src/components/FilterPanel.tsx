@@ -1,6 +1,14 @@
 /* eslint-disable react-hooks/refs -- list selection keeps the latest order for key bindings */
-import React, { useState, useMemo, useEffect, useImperativeHandle, forwardRef, useCallback, memo, useRef } from 'react';
-import { Filter, ChevronDown, ChevronRight, SlidersHorizontal, X, Clock, FolderInput, AlertTriangle, Power, FoldVertical, ListChecks, Plus, Minus, RotateCcw } from 'lucide-react';
+import React, { useState, useMemo, useEffect, useLayoutEffect, useImperativeHandle, forwardRef, useCallback, memo, useRef } from 'react';
+import { FloatingScrollArea } from './FloatingScrollArea';
+import { onPaneDragEnd } from '../utils/paneDragLock';
+import {
+  invalidateSidePaneChrome,
+  longestAddressEstimatePx,
+  schedulePaneMeasure,
+  sidePaneListMinWidthPx,
+} from '../utils/sidePaneListMinWidth';
+import { Filter, ChevronDown, ChevronRight, SlidersHorizontal, X, Crosshair, FolderInput, AlertTriangle, Power, FoldVertical, ListChecks, Plus, Minus, RotateCcw } from 'lucide-react';
 import {
   type FilterOptions,
   type ActiveFilters,
@@ -162,12 +170,12 @@ const rowActionBtnStyle: React.CSSProperties = {
 const LastSeenButton: React.FC<{ onClick: () => void }> = ({ onClick }) => (
   <button
     onClick={onClick}
-    title="Show last seen values"
+    title="Toggle target"
     style={rowActionBtnStyle}
     onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
     onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
   >
-    <Clock size={12} />
+    <Crosshair size={12} />
   </button>
 );
 
@@ -321,6 +329,8 @@ interface FilterPanelProps {
   /** Insert empty set after a row / at start, or duplicate when opts.duplicateId is set. */
   onAddFilterSet?: (opts?: AddFilterSetOpts) => void;
   onRemoveFilterSet?: (id: string) => void;
+  /** Content floor: checkbox + widest PA/GA + toggles + badge (+ tree chrome). */
+  onContentMinWidthChange?: (px: number) => void;
 }
 
 /** Imperative master on/off (same as Power / count badge) for a parent-drawn badge. */
@@ -486,11 +496,17 @@ export interface CategoryPowerToggleProps {
   /** Icon size; category sections use 12, denser chrome may use 11. */
   iconSize?: number;
   style?: React.CSSProperties;
+  /**
+   * Empty + off stays operable (QF master). Default: SP categories — inactive
+   * empty is aria-disabled; caller usually no-ops the click.
+   */
+  allowEnableEmpty?: boolean;
 }
 
 /**
  * Compact Power on/off (category / QF column) — same look as FilterPanel sections.
- * Inactive + empty cannot be turned on (caller should no-op); armed keeps content.
+ * Inactive + empty cannot be turned on unless `allowEnableEmpty` (caller no-op);
+ * armed keeps content.
  */
 export const CategoryPowerToggle: React.FC<CategoryPowerToggleProps> = ({
   enabled,
@@ -500,6 +516,7 @@ export const CategoryPowerToggle: React.FC<CategoryPowerToggleProps> = ({
   ariaLabel,
   iconSize = 12,
   style,
+  allowEnableEmpty = false,
 }) => (
   <button
     type="button"
@@ -507,7 +524,7 @@ export const CategoryPowerToggle: React.FC<CategoryPowerToggleProps> = ({
     title={title}
     aria-label={ariaLabel ?? title}
     aria-pressed={enabled}
-    aria-disabled={!enabled && !hasSelections ? true : undefined}
+    aria-disabled={!enabled && !hasSelections && !allowEnableEmpty ? true : undefined}
     data-power={hasSelections ? (enabled ? 'on' : 'armed') : 'off'}
     style={{
       ...categoryPowerStyle(enabled, hasSelections),
@@ -890,17 +907,27 @@ const Section: React.FC<SectionProps> = ({
                 {toolbar}
               </div>
             )}
-            <div
-              data-filter-category-body={id}
-              style={{
-                ...(collapsible && growWhenOpen
-                  ? { flex: '0 1 auto', minHeight: 0, overflowY: 'auto' }
-                  : { flexShrink: 0 }),
-                padding: toolbar != null ? '0.45rem 0.75rem 0.75rem' : '0 0.75rem 0.75rem',
-              }}
-            >
-              {children}
-            </div>
+            {collapsible && growWhenOpen ? (
+              <FloatingScrollArea
+                frameProps={{ 'data-filter-category-body': id } as React.HTMLAttributes<HTMLDivElement>}
+                frameStyle={{ flex: '0 1 auto', minHeight: 0 }}
+                style={{
+                  padding: toolbar != null ? '0.45rem 0.75rem 0.75rem' : '0 0.75rem 0.75rem',
+                }}
+              >
+                {children}
+              </FloatingScrollArea>
+            ) : (
+              <div
+                data-filter-category-body={id}
+                style={{
+                  flexShrink: 0,
+                  padding: toolbar != null ? '0.45rem 0.75rem 0.75rem' : '0 0.75rem 0.75rem',
+                }}
+              >
+                {children}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1109,7 +1136,7 @@ export const OptionRow: React.FC<OptionRowProps> = ({
       title={label}
       style={{
         height: '1rem', lineHeight: '1rem',
-        overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0,
+        flexShrink: 0, whiteSpace: 'nowrap',
       }}
     >
       {label}
@@ -1182,10 +1209,11 @@ export const OptionRow: React.FC<OptionRowProps> = ({
           minHeight: FILTER_LEAF_ICON_SLOT,
         }}>
           <div
+            data-filter-addr-cluster=""
             onClick={e => (onRowSelect ? onRowSelect(e) : runToggle(e))}
             style={{
               display: 'inline-flex', alignItems: 'center', gap: '0.2rem',
-              minWidth: 0, maxWidth: '100%', cursor: 'pointer', userSelect: 'none',
+              flexShrink: 0, cursor: 'pointer', userSelect: 'none',
             }}
           >
             {keyNode}
@@ -1376,7 +1404,10 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
   onFilterSetsChange,
   onAddFilterSet,
   onRemoveFilterSet,
+  onContentMinWidthChange,
 }, ref) {
+  const panelRootRef = useRef<HTMLDivElement>(null);
+  const contentMinWidthRef = useRef(0);
   const targetColors = useTargetColors();
   const [initialUi] = useState(readFilterPanelUi);
   const [openSectionId, setOpenSectionId] = useState<CollapsibleFilterSectionId | null>(
@@ -2858,10 +2889,50 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
   const targetSearchRule = searchRuleOf(targetChrome.search, targetSearchNarrows);
   const dptSearchRule = searchRuleOf(dptChrome.search, dptSearchNarrows);
 
+  // Pane floor: cached chrome + widest address; rAF-coalesced, paused while dragging.
+  useLayoutEffect(() => {
+    if (!onContentMinWidthChange) return;
+    const root = panelRootRef.current;
+    if (!root) return;
+    invalidateSidePaneChrome(root);
+    let cancelRaf: (() => void) | undefined;
+    const recompute = (force = false) => {
+      cancelRaf?.();
+      cancelRaf = schedulePaneMeasure(() => {
+        const fallback = longestAddressEstimatePx([
+          ...(options.sources ?? []).map(s => s.address),
+          ...(options.targets ?? []).map(t => t.address),
+        ]);
+        // End-edge handle gutter is included by default; surrounding body
+        // padding is measured from the painted address row up to the panel.
+        const next = sidePaneListMinWidthPx(
+          root,
+          '[data-filter-leaf], [data-filter-branch]',
+          fallback,
+        );
+        if (next == null || next === contentMinWidthRef.current) return;
+        contentMinWidthRef.current = next;
+        onContentMinWidthChange(next);
+      }, force);
+    };
+    recompute(true);
+    const ro = new ResizeObserver(() => recompute(false));
+    ro.observe(root);
+    const unsubDrag = onPaneDragEnd(() => recompute(true));
+    return () => {
+      cancelRaf?.();
+      ro.disconnect();
+      unsubDrag();
+    };
+  }, [onContentMinWidthChange, options.sources, options.targets, openSectionId, sourceView, targetView]);
+
   return (
-    <div style={{
-      height: '100%', overflow: 'hidden', display: 'flex', flexDirection: 'column',
-    }}>
+    <div
+      ref={panelRootRef}
+      style={{
+        height: '100%', overflow: 'hidden', display: 'flex', flexDirection: 'column',
+      }}
+    >
       {/* Header — shares a continuous top row with the telegram-list header (no
           vertical seam). Pane border starts below via ResizablePane. */}
       <div style={{

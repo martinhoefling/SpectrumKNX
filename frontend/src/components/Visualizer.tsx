@@ -59,7 +59,7 @@ import type { MarkColorIndexMap } from '../utils/markColors';
 import type { FilterOptions } from '../types/filters';
 import type { BuildingData } from './BuildingOverlay';
 import { textToneVars, type TextTone } from '../utils/chartChrome';
-import { buildChartShareUrl, type ChartShareFrame, type LegendPlace } from '../utils/viewUrl';
+import { buildChartShareUrl, type ChartShareFrame } from '../utils/viewUrl';
 import { allocateChartSeriesColors } from '../utils/seriesColors';
 import { MARK_COLOR_PALETTE } from '../utils/markColors';
 import { useTargetColors } from '../utils/targetColors';
@@ -128,130 +128,16 @@ function shareStrokeColors(
   return out;
 }
 
-const LEGEND_PLACES: { id: LegendPlace; label: string }[] = [
-  { id: 'left', label: 'Legend left of the chart' },
-  { id: 'right', label: 'Legend right of the chart' },
-  { id: 'in-left', label: 'Legend left inside the chart' },
-  { id: 'in-right', label: 'Legend right inside the chart' },
-  { id: 'over-left', label: 'Legend over the left' },
-  { id: 'over-right', label: 'Legend over the right' },
-];
-
-/**
- * Bottom edge of the lowest time axis, in viewport px.
- * The y-axis is the tall gutter; the time axis is the short full-width band.
- * Null when the plot is folded away and that band is not in the DOM.
- */
-function timeAxisBottom(host: HTMLElement): number | null {
-  let best: number | null = null;
-  for (const node of host.querySelectorAll<HTMLElement>('.u-axis')) {
-    const r = node.getBoundingClientRect();
-    if (r.width < 80 || r.height < 8 || r.height > 48) continue;
-    if (best == null || r.bottom > best) best = r.bottom;
-  }
-  return best;
-}
-
-/**
- * Pin the share control to the time axis's bottom edge, or hide it when the
- * plot is collapsed. `pending` means the plot is open but uPlot is rebuilding
- * (a GA was added or removed) and the axis is not measurable yet.
- */
-function placeShareButton(el: HTMLElement): 'placed' | 'pending' | 'hidden' {
-  const host = el.parentElement;
-  if (!host) return 'hidden';
-  const axisBottom = timeAxisBottom(host);
-  if (axisBottom == null) {
-    if (host.querySelector('[data-chart-root]') == null) {
-      el.style.display = 'none';
-      return 'hidden';
-    }
-    if (host.querySelector('.u-axis') == null) return 'pending';
-    if (!el.style.bottom) el.style.bottom = '4px';
-    el.style.display = '';
-    return 'placed';
-  }
-  const hostBottom = host.getBoundingClientRect().bottom;
-  el.style.bottom = `${Math.round(hostBottom - axisBottom)}px`;
-  el.style.display = '';
-  return 'placed';
-}
-
-/** Keep measuring until the rebuilt time axis is in the layout. Never hide a plot that is still open. */
-function bindShareButton(el: HTMLElement): () => void {
-  let raf = 0;
-  let attempt = 0;
-  const stopRaf = () => {
-    if (raf) cancelAnimationFrame(raf);
-    raf = 0;
-  };
-  const place = () => {
-    stopRaf();
-    attempt = 0;
-    const step = () => {
-      raf = 0;
-      const result = placeShareButton(el);
-      if (result !== 'pending') return;
-      attempt += 1;
-      if (attempt >= 8) {
-        if (!el.style.bottom) el.style.bottom = '4px';
-        el.style.display = '';
-        return;
-      }
-      raf = requestAnimationFrame(step);
-    };
-    step();
-  };
-  place();
-  const host = el.parentElement;
-  const ro = new ResizeObserver(() => place());
-  if (host) ro.observe(host);
-  const mo = new MutationObserver(records => {
-    for (const rec of records) {
-      const nodes = [...rec.addedNodes, ...rec.removedNodes];
-      const axisChanged = nodes.some(n =>
-        n instanceof Element && (
-          n.matches('.u-axis, .uplot, [data-chart-root]')
-          || n.querySelector('.u-axis, .uplot') != null
-        ),
-      );
-      if (axisChanged) {
-        place();
-        return;
-      }
-    }
-  });
-  if (host) mo.observe(host, { childList: true, subtree: true });
-  return () => {
-    stopRaf();
-    ro.disconnect();
-    mo.disconnect();
-  };
-}
-
 function ChartShareButton({
-  hrefFor,
-  watchKey,
+  href,
 }: {
-  hrefFor: (place: LegendPlace, tint: number | null) => string;
-  /** Chart GA list. A change rebuilds the plot; the control has to be placed again. */
-  watchKey: string;
+  /** Link of this chart as it is drawn now. */
+  href: string;
 }) {
-  const rootRef = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [place, setPlace] = useState<LegendPlace>('left');
-  const [tint, setTint] = useState<number | null>(null);
-  useLayoutEffect(() => {
-    const el = rootRef.current;
-    if (!el) return;
-    return bindShareButton(el);
-  }, [watchKey]);
-  const copy = (nextPlace: LegendPlace, nextTint: number | null) => {
-    const href = hrefFor(nextPlace, nextTint);
+  const copy = () => {
     navigator.clipboard.writeText(href).then(() => {
       setCopied(true);
-      setOpen(false);
       window.setTimeout(() => setCopied(false), 2000);
     }).catch(() => {
       window.prompt('Copy this link:', href);
@@ -259,20 +145,17 @@ function ChartShareButton({
   };
   return (
     <div
-      ref={rootRef}
       className="chart-share"
-      style={{ position: 'absolute', right: 8, zIndex: 12 }}
       onMouseDown={e => e.stopPropagation()}
     >
       <button
         type="button"
         aria-label={copied ? 'Link copied' : 'Share this chart'}
-        aria-expanded={open}
         title={copied ? 'Link copied' : 'Share this chart'}
         onClick={e => {
           e.stopPropagation();
           e.preventDefault();
-          setOpen(v => !v);
+          copy();
         }}
         style={{
           width: 22,
@@ -290,94 +173,6 @@ function ChartShareButton({
       >
         {copied ? <Check size={14} /> : <Link2 size={14} />}
       </button>
-      {open && (
-        <div
-          role="menu"
-          style={{
-            position: 'absolute',
-            right: 0,
-            bottom: 26,
-            minWidth: 220,
-            display: 'flex',
-            flexDirection: 'column',
-            padding: 4,
-            background: 'var(--bg-inset)',
-            border: '1px solid var(--border-color)',
-            borderRadius: 6,
-            boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
-          }}
-        >
-          {LEGEND_PLACES.map(item => (
-            <button
-              key={item.id}
-              type="button"
-              role="menuitem"
-              onClick={e => {
-                e.stopPropagation();
-                setPlace(item.id);
-                copy(item.id, tint);
-              }}
-              style={{
-                textAlign: 'left',
-                padding: '0.35rem 0.5rem',
-                border: 'none',
-                borderRadius: 4,
-                background: place === item.id ? 'var(--bg-hover, rgba(127,127,127,0.16))' : 'transparent',
-                color: 'var(--text)',
-                fontSize: '0.75rem',
-                cursor: 'pointer',
-              }}
-            >
-              {item.label}
-            </button>
-          ))}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '0.35rem 0.4rem 0.15rem' }}>
-            <button
-              type="button"
-              title="Each series keeps its colour. Legend dots stay plain."
-              aria-pressed={tint == null}
-              onClick={e => {
-                e.stopPropagation();
-                setTint(null);
-                copy(place, null);
-              }}
-              style={{
-                border: tint == null ? '1px solid var(--text)' : '1px solid var(--border-color)',
-                borderRadius: 4,
-                background: 'transparent',
-                color: 'var(--text-dim)',
-                fontSize: '0.68rem',
-                padding: '0.15rem 0.35rem',
-                cursor: 'pointer',
-              }}
-            >
-              Series
-            </button>
-            {MARK_COLOR_PALETTE.map((color, index) => (
-              <button
-                key={color}
-                type="button"
-                title="This colour for the chart. Legend dots stay plain."
-                aria-pressed={tint === index}
-                onClick={e => {
-                  e.stopPropagation();
-                  setTint(index);
-                  copy(place, index);
-                }}
-                style={{
-                  width: 14,
-                  height: 14,
-                  padding: 0,
-                  borderRadius: '50%',
-                  border: tint === index ? '2px solid var(--text)' : '1px solid var(--border-color)',
-                  background: color,
-                  cursor: 'pointer',
-                }}
-              />
-            ))}
-          </div>
-        </div>
-      )}
     </div>
   );
 }
@@ -398,6 +193,17 @@ function VizGlyph({ children }: { children: React.ReactNode }) {
 
 function SteppedIcon() {
   return <VizGlyph><path d="M1.5 11.5H5V7.5H9V3.5H12.5" /></VizGlyph>;
+}
+
+/** Legend row: swatch + name, and the value line when it is shown. */
+function LegendValueIcon({ on }: { on: boolean }) {
+  return (
+    <VizGlyph>
+      <circle cx="3" cy={on ? 4.2 : 7} r="1.35" />
+      <path d={on ? 'M6 4.2h6' : 'M6 7h6'} />
+      {on && <path d="M6 9.4h4" />}
+    </VizGlyph>
+  );
 }
 
 function LinearIcon() {
@@ -494,6 +300,11 @@ interface VisualizerProps {
   filterOptions?: FilterOptions;
   /** Project building from the app. Grouping by location, trades, and function reads it. */
   building?: BuildingData | null;
+  /**
+   * Additional-view trash: absolute top-right of the visualization panel.
+   * No layout reservation — chart/clock geometry stays unchanged.
+   */
+  viewDeleteControl?: React.ReactNode;
 }
 
 /** True when any telegram timestamp is strictly after `ms`. */
@@ -514,6 +325,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   isManualPause = false, onCatchUp, pausedTelegrams = [],
   filterOptions,
   building = null,
+  viewDeleteControl,
 }) => {
 
   const chartWrapperRef = useRef<HTMLDivElement>(null);
@@ -612,6 +424,8 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   }, [matrixTelegrams, chartTelegrams, onGotoTelegram]);
 
   const [stepped, setStepped] = useState(() => getPref('chartStepped') !== 'false');
+  /** Value under each legend name. Off shortens binary bars and event lanes. */
+  const [showLegendValue, setShowLegendValue] = useState(() => getPref('chartLegendValue') !== 'false');
   const [dotMode, setDotMode] = useState<ChartDotMode>(readChartDotMode);
   /** Full-height event guides in addition to the bar-local ticks (off → bar-local only). */
   const [showVlines, setShowVlines] = useState(() => getPref('chartVlines') !== 'false');
@@ -1153,6 +967,14 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     setPref('chartStepped', String(next));
   };
 
+  const toggleLegendValue = () => {
+    setShowLegendValue(v => {
+      const next = !v;
+      setPref('chartLegendValue', String(next));
+      return next;
+    });
+  };
+
   const cycleDots = () => {
     setDotMode(mode => {
       const next = CHART_DOT_CYCLE[(CHART_DOT_CYCLE.indexOf(mode) + 1) % CHART_DOT_CYCLE.length];
@@ -1263,9 +1085,10 @@ export const Visualizer: React.FC<VisualizerProps> = ({
       groupIndex,
     };
     const steppedOn = bare && frame ? frame.stepped : stepped;
+    const legendValueOn = bare && frame ? frame.legendValue !== false : showLegendValue;
     const seriesDots = bare && frame ? frame.dots : showDots;
     const vlinesOn = bare && frame ? frame.vlines : showVlines;
-    const region = bare ? {
+    const region = { legendValue: legendValueOn, ...(bare ? {
       embedded: true as const,
       showLegend: frame?.legend !== false,
       showTimeAxis: frame?.timeAxis !== false,
@@ -1275,10 +1098,9 @@ export const Visualizer: React.FC<VisualizerProps> = ({
       hGrid: frame?.hGrid !== false,
       vGrid: frame?.vGrid !== false,
       legendBg: frame?.legendBg !== false,
-      legendValue: frame?.legendValue !== false,
       legendAlign: frame?.legendAlign,
       textTone,
-    } : {};
+    } : {}) };
     // A live share keeps the scale owned here, so a drag cannot leave the live edge.
     const onZoom = bare && following ? undefined : setZoomRange;
     const marks = bare ? NO_MARKED_DOTS : visibleMarkedDots;
@@ -1287,6 +1109,40 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     const paint = bare
       ? { ...(bareStrokes ? { strokeColors: bareStrokes } : {}), plainLegendDots: true as const }
       : {};
+    const followLive = holdNowEdge || atLiveEdge;
+    const windowMs = leftWindowMs > 0
+      ? leftWindowMs
+      : chartMaxTime != null && chartMinTime != null
+        ? chartMaxTime - chartMinTime
+        : 0;
+    const followLeft = leftFollow && windowMs >= 1000;
+    const spanSeconds = followLeft ? Math.max(1, Math.round(windowMs / 1000)) : undefined;
+    const fromOldest = !followLeft && (currentZoomRange == null || edgePinned.left);
+    const ownColors = allocateChartSeriesColors(addresses, targetColors, g.key);
+    const ownColorIdx = addresses.map(address => paletteIndex(ownColors[address]));
+    const shareHref = embed ? null : new URL(buildChartShareUrl({
+      plot: addresses,
+      hide: hiddenAddressesInChart(addresses, g.key),
+      fromOldest,
+      follow: followLive,
+      followLeft,
+      spanSeconds,
+      startIso: !fromOldest && !followLeft && chartMinTime != null ? new Date(chartMinTime).toISOString() : undefined,
+      endIso: !followLive && chartMaxTime != null ? new Date(chartMaxTime).toISOString() : undefined,
+      frame: {
+        legend: true,
+        legendPlace: 'left',
+        stepped,
+        legendValue: showLegendValue,
+        dots: dotMode === 'all',
+        vlines: showVlines,
+        yScale: true,
+        timeAxis: true,
+        band: 'both',
+        colors: ownColorIdx,
+      },
+    }), window.location.href).toString();
+    const headerExtra = shareHref ? <ChartShareButton href={shareHref} /> : undefined;
     const chart = g.bucket.isBinary ? (
       <TimelineChart
         bucket={g.bucket} minTime={chartMinTime} maxTime={chartMaxTime}
@@ -1299,9 +1155,11 @@ export const Visualizer: React.FC<VisualizerProps> = ({
         markedKeys={bare ? undefined : markedKeys}
         markedDots={marks}
         markColorIndices={bare ? undefined : markColorIndices}
+        heightKey={g.key}
         collapseKey={g.key}
         {...(bare ? {} : lockProps)}
         {...(bare ? {} : groupProps)}
+        headerExtra={headerExtra}
         {...region}
         {...paint}
       />
@@ -1322,10 +1180,12 @@ export const Visualizer: React.FC<VisualizerProps> = ({
         markedKeys={bare ? undefined : markedKeys}
         markedDots={bare ? NO_MARKED_DOTS : markedDots}
         markColorIndices={bare ? undefined : markColorIndices}
+        heightKey={g.key}
         collapseKey={g.key}
         mode={g.bucket.isScenes ? 'scenes' : 'events'}
         {...(bare ? {} : lockProps)}
         {...(bare ? {} : groupProps)}
+        headerExtra={headerExtra}
         {...region}
         {...paint}
       />
@@ -1339,6 +1199,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
         groupLabel={g.groupCount > 1 ? `${g.groupIndex}/${g.groupCount}` : undefined}
         {...(bare ? {} : lockProps)}
         {...(bare ? {} : groupProps)}
+        headerExtra={headerExtra}
         onTimeClick={handleTimeClick}
         onMarkedDotClick={bare ? undefined : handleMarkedDotClick}
         legendActions={bare ? undefined : legendActions}
@@ -1352,48 +1213,14 @@ export const Visualizer: React.FC<VisualizerProps> = ({
         {...paint}
       />
     );
-    const followLive = holdNowEdge || atLiveEdge;
-    const windowMs = leftWindowMs > 0
-      ? leftWindowMs
-      : chartMaxTime != null && chartMinTime != null
-        ? chartMaxTime - chartMinTime
-        : 0;
-    const followLeft = leftFollow && windowMs >= 1000;
-    const spanSeconds = followLeft ? Math.max(1, Math.round(windowMs / 1000)) : undefined;
-    const fromOldest = !followLeft && (currentZoomRange == null || edgePinned.left);
-    const ownColors = allocateChartSeriesColors(addresses, targetColors, g.key);
-    const ownColorIdx = addresses.map(address => paletteIndex(ownColors[address]));
-    const shareFor = embed ? null : (legendPlace: LegendPlace, tint: number | null) => new URL(buildChartShareUrl({
-      plot: addresses,
-      hide: hiddenAddressesInChart(addresses, g.key),
-      fromOldest,
-      follow: followLive,
-      followLeft,
-      spanSeconds,
-      startIso: !fromOldest && !followLeft && chartMinTime != null ? new Date(chartMinTime).toISOString() : undefined,
-      endIso: !followLive && chartMaxTime != null ? new Date(chartMaxTime).toISOString() : undefined,
-      frame: {
-        legend: true,
-        legendPlace,
-        stepped,
-        dots: dotMode === 'all',
-        vlines: showVlines,
-        yScale: true,
-        timeAxis: true,
-        band: 'both',
-        ...(tint != null ? { tint } : { colors: ownColorIdx }),
-      },
-    }), window.location.href).toString();
     // Remount when series-grouping changes so the shell matches the new mode.
     // Fold state is not touched: a grouping choice must not open or close charts.
     const seriesGroup = groupByOf(g.key);
     return (
       <div key={`${g.key}:${seriesGroup}`} data-viz-chart="" style={{
-        position: 'relative',
         ...(bare ? { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' as const } : null),
       }}>
         {chart}
-        {shareFor && <ChartShareButton hrefFor={shareFor} watchKey={addresses.join('|')} />}
       </div>
     );
   };
@@ -1484,6 +1311,19 @@ export const Visualizer: React.FC<VisualizerProps> = ({
               type="button"
               className="tt-header-action tt-header-action-quiet"
               style={vizIconBtnStyle}
+              aria-pressed={showLegendValue}
+              aria-label={showLegendValue ? 'Legend with value' : 'Legend without value'}
+              title={showLegendValue
+                ? 'Legend with value line — click to show names only (binary and event bars can get shorter)'
+                : 'Legend without value line — click to show the value under each name'}
+              onClick={toggleLegendValue}
+            >
+              <LegendValueIcon on={showLegendValue} />
+            </button>
+            <button
+              type="button"
+              className="tt-header-action tt-header-action-quiet"
+              style={vizIconBtnStyle}
               aria-pressed={stepped}
               aria-label={stepped ? 'Stepped' : 'Linear'}
               title={stepped
@@ -1547,6 +1387,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
               alignItems: 'center',
               borderBottom: '1px solid var(--border-color)',
               flexShrink: 0,
+              position: 'relative',
             }}>
               <div
                 style={{
@@ -1579,6 +1420,9 @@ export const Visualizer: React.FC<VisualizerProps> = ({
               </div>
 
               <div style={{
+                // Same width as TimeBrush right inset (value band + scrollbar).
+                // Clock hugs the current-value band's right edge; trailing slot
+                // clears the scrollbar past that band.
                 flex: `0 1 ${rulerRightInset - chartsPad}px`,
                 minWidth: 0,
                 overflow: 'hidden',
@@ -1590,6 +1434,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
                     : holdNowEdge || atLiveEdge
                       ? 'Live now — right edge of the charts'
                       : 'Right TimeBrush handle'}
+                  style={{ minWidth: 0, maxWidth: '100%', textAlign: 'right' }}
                 >
                   <DateTimeInline
                     timestamp={
@@ -1599,7 +1444,30 @@ export const Visualizer: React.FC<VisualizerProps> = ({
                     style={{ fontSize: '0.72rem' }}
                   />
                 </span>
+                <div
+                  aria-hidden
+                  style={{
+                    width: scrollbarWidth,
+                    flex: '0 0 auto',
+                  }}
+                />
               </div>
+              {viewDeleteControl != null && (
+                <div
+                  data-tt-view-delete=""
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    right: 0,
+                    zIndex: 2,
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    justifyContent: 'flex-end',
+                  }}
+                >
+                  {viewDeleteControl}
+                </div>
+              )}
             </div>
 
             {charts}

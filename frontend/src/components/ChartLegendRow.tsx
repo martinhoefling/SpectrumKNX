@@ -1,6 +1,7 @@
 /* eslint-disable react-hooks/refs -- the hover callback stays current for the pointer tracker */
 import React, { useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
-import { Clock, Filter, LineChart, List, Search } from 'lucide-react';
+import { Crosshair, Filter, LineChart, List, Search } from 'lucide-react';
+import { TARGET_TOGGLE_LABEL, targetToggleTitle, useMonitorTargetName } from './monitorTargetContext';
 import { SendToGaPopover } from './SendToGaPopover';
 import {
   fireLegendAction,
@@ -113,6 +114,26 @@ const NAME_LINE = 15;
  * filled must share this height so hover scrubbing does not shift later rows.
  */
 const VALUE_LINE = 19;
+/** Gap between the name line and the value line. */
+const VALUE_GAP = 2;
+/**
+ * Slack around the name+value stack so a binary bar matches the legend row
+ * (40px with the value line: 15 + 2 + 19 + 4).
+ */
+const BAR_SLACK = 4;
+
+/** Text stack of one legend row: name, plus the value line when it is shown. */
+export function legendStackHeight(showValue: boolean): number {
+  return NAME_LINE + (showValue ? VALUE_GAP + VALUE_LINE : 0);
+}
+
+/**
+ * Bar / lane height that lines up with that stack. Hiding the value line
+ * shortens binary bars and event lanes by the value block.
+ */
+export function legendBarHeight(showValue: boolean): number {
+  return legendStackHeight(showValue) + BAR_SLACK;
+}
 
 /** Same accent wash for every GA — hover is stronger, selection a dimmer echo. */
 export const LEGEND_HOVER_BG = 'color-mix(in srgb, var(--accent-primary) 28%, transparent)';
@@ -132,6 +153,7 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
   dptMain, dptSub, focusColored = false, highlighted = false, selected = false,
   onHoverChange, onSelect, actions, actionTargets, listKey, alignEnd = false, hug = false, showValue = true, style,
 }) => {
+  const targetName = useMonitorTargetName();
   const [hovered, setHovered] = useState(false);
   const [sendOpen, setSendOpen] = useState(false);
   const localRef = React.useRef<HTMLDivElement | null>(null);
@@ -384,20 +406,20 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
                 <LineChart size={12} />
               </ActionButton>
               <ActionButton
-                className={`quick-last-seen-btn ${flags?.lastSeenOn ? 'active' : ''}`}
-                label="Toggle last seen values"
-                title={actionToggleTitle('Toggle last seen values', 'Last Seen')}
-                pressed={!!flags?.lastSeenOn}
-                onClick={fire('lastSeen')}
+                className={`quick-target-btn ${flags?.targetOn ? 'active' : ''}`}
+                label={TARGET_TOGGLE_LABEL}
+                title={targetToggleTitle(targetName)}
+                pressed={!!flags?.targetOn}
+                onClick={fire('target')}
               >
-                <Clock size={12} />
+                <Crosshair size={12} />
               </ActionButton>
             </div>
           )}
         </div>
         {showValue && <div
           style={{
-            marginTop: 2,
+            marginTop: VALUE_GAP,
             height: VALUE_LINE,
             lineHeight: `${VALUE_LINE}px`,
             overflow: clip ? 'hidden' : 'visible',

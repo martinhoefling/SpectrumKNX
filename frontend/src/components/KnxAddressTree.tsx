@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { ChevronDown, ChevronRight, Clock } from 'lucide-react';
+import { ChevronDown, ChevronRight, Crosshair } from 'lucide-react';
 import { SendToGaPopover } from './SendToGaPopover';
 import { TriCheckbox } from './TriCheckbox';
 import { anyHasName, ChevronSpacer, CHEVRON_SIZE, FilterTreeLabel } from './filterTreeLabel';
@@ -166,7 +166,7 @@ const LeafRow: React.FC<LeafRowProps> = ({
             {onLastSeen && (
               <button
                 onClick={e => { e.stopPropagation(); onLastSeen(); }}
-                title="Show last seen values"
+                title="Toggle target"
                 style={{
                   background: 'transparent', border: 'none', cursor: 'pointer',
                   color: 'var(--text-dim)', padding: '0.15rem', borderRadius: '3px',
@@ -177,7 +177,7 @@ const LeafRow: React.FC<LeafRowProps> = ({
                   pointerEvents: showActions ? 'auto' : 'none',
                 }}
               >
-                <Clock size={12} />
+                <Crosshair size={12} />
               </button>
             )}
             {count !== undefined && (

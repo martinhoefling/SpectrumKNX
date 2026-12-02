@@ -1,4 +1,12 @@
 import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { FloatingScrollArea } from './FloatingScrollArea';
+import { onPaneDragEnd } from '../utils/paneDragLock';
+import {
+  invalidateSidePaneChrome,
+  longestAddressEstimatePx,
+  schedulePaneMeasure,
+  sidePaneListMinWidthPx,
+} from '../utils/sidePaneListMinWidth';
 import { bindListSelectionKeys, nextListSelection, selectionTargets } from '../utils/listSelectionKeys';
 import { Filter, FoldVertical, ListChecks, X } from 'lucide-react';
 import type { FilterOption } from '../types/filters';
@@ -77,11 +85,16 @@ interface FocusListProps {
   onVisualizedChange?: (addresses: string[]) => void;
   /** Rendered at the end of the search row, after Compact and Verdichten. */
   toolbarExtra?: React.ReactNode;
+  /**
+   * Minimum pane width from checkbox + widest address + toggles + badge.
+   * Reported whenever the row chrome or the longest address changes.
+   */
+  onContentMinWidthChange?: (px: number) => void;
   /** Alt on a toggle opens the matching panel. */
   onNavigateFocus?: () => void;
   onNavigateList?: () => void;
   /**
-   * Focus-filter Alt / Ctrl-Alt. `armed` is true when the filter list is
+   * Focus-filter Alt (exclusive+nav) / Ctrl-Alt (collect+nav). `armed` is true when the filter list is
    * non-empty after the click, so the column header may turn on.
    */
   onFocusFilterNavigate?: (armed: boolean) => void;
@@ -204,15 +217,14 @@ const FocusRow = memo(function FocusRow({
       </div>
       <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
         <div data-focus-address-line="" style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', minWidth: 0 }}>
-          {/* Address + send icon sit together; trailing actions stay at the end. */}
-          <div style={{
+          {/* Address stays fully visible; pane min-width covers the widest PA/GA. */}
+          <div data-focus-addr-cluster="" style={{
             display: 'inline-flex', alignItems: 'center', gap: '0.2rem',
-            minWidth: 0, maxWidth: '100%',
+            flexShrink: 0,
           }}>
             <div className={ttAddrClass(addrRole)} title={address} style={{
-              minWidth: 0, height: '1rem', lineHeight: '1rem',
+              flexShrink: 0, height: '1rem', lineHeight: '1rem', whiteSpace: 'nowrap',
               ...(inBuffer ? { fontWeight: 700 } : null),
-              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
             }}>{address}</div>
             {mode === 'ga' && writeEnabled && (
               <div onClick={e => e.stopPropagation()}>
@@ -314,6 +326,7 @@ export const FocusList: React.FC<FocusListProps> = ({
   lastSeen: lastSeenProp, onLastSeenChange,
   quickFilter: quickFilterProp, onQuickFilterChange,
   visualized: visualizedProp, onVisualizedChange, toolbarExtra,
+  onContentMinWidthChange,
   onNavigateFocus, onNavigateList, onNavigateVisualizer, onNavigateLastSeen,
   onFocusFilterNavigate,
 }) => {
@@ -606,6 +619,38 @@ export const FocusList: React.FC<FocusListProps> = ({
     : 'No matches.';
 
   const listRootRef = useRef<HTMLDivElement>(null);
+  const contentMinWidthRef = useRef(0);
+
+  // Pane floor: cached chrome + widest address; rAF-coalesced, paused while dragging.
+  useLayoutEffect(() => {
+    if (!onContentMinWidthChange) return;
+    const root = listRootRef.current;
+    if (!root) return;
+    invalidateSidePaneChrome(root);
+    let cancelRaf: (() => void) | undefined;
+    const recompute = (force = false) => {
+      cancelRaf?.();
+      cancelRaf = schedulePaneMeasure(() => {
+        const fallback = longestAddressEstimatePx(entries.map(e => e.address));
+        // Focus handle overlays (edge=start) — no gutter in the outer floor.
+        const next = sidePaneListMinWidthPx(root, '[data-focus-address]', fallback, {
+          handleGutterPx: 0,
+        });
+        if (next == null || next === contentMinWidthRef.current) return;
+        contentMinWidthRef.current = next;
+        onContentMinWidthChange(next);
+      }, force);
+    };
+    recompute(true);
+    const ro = new ResizeObserver(() => recompute(false));
+    ro.observe(root);
+    const unsubDrag = onPaneDragEnd(() => recompute(true));
+    return () => {
+      cancelRaf?.();
+      ro.disconnect();
+      unsubDrag();
+    };
+  }, [onContentMinWidthChange, entries, badgeWidth, mode, pinned.length, rest.length]);
 
   // Capture-phase: preventDefault before the browser paints a page-wide HTML
   // selection for Ctrl+A. React onKeyDown is too late for that default.
@@ -736,12 +781,11 @@ export const FocusList: React.FC<FocusListProps> = ({
         </button>
         {toolbarExtra}
       </div>
-      {/* No `custom-scrollbar` here: that class hides the native bar for the telegram
-          list's overlay thumb. This list scrolls with the regular bar, like the filter pane. */}
-      <div
+      <FloatingScrollArea
         ref={scrollerRef}
         data-panel-scroll={scrollKey}
-        style={{ flex: 1, overflowY: 'auto', userSelect: 'none' }}
+        frameStyle={{ flex: 1 }}
+        style={{ userSelect: 'none' }}
       >
         {pinned.length + rest.length === 0 ? (
           <div style={{ padding: '1rem 0.75rem', fontSize: '0.75rem', color: 'var(--text-dim)' }}>{emptyCopy}</div>
@@ -763,7 +807,7 @@ export const FocusList: React.FC<FocusListProps> = ({
             {rest.map(renderRow)}
           </>
         )}
-      </div>
+      </FloatingScrollArea>
     </div>
   );
 };
