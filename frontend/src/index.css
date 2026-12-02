@@ -46,8 +46,10 @@
   --dpt-9: #22c55e;  /* Temperature/Floats */
   --dpt-unknown: #64748b;
 
-  /* Telegram table cell tokens (--tt-*). Override later for user prefs. */
-  --tt-cell-padding: 0.25rem 0;
+  /* Telegram table cell tokens (--tt-*). Override later for user prefs.
+     Horizontal inset is `--tt-cell-pad-x` on the table when content padding is on. */
+  --tt-cell-padding: 0.25rem var(--tt-cell-pad-x, 0px);
+  --tt-cell-pad-x: 0px;
   --tt-mono-size: 0.8125rem;
   --tt-time-color: var(--text-main);
   --tt-time-weight: 500;

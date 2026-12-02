@@ -2580,7 +2580,8 @@ test('context + on top non-context row: hide animates the row up; show keeps it 
 const rowTop = (port: HTMLElement, t: Telegram): number | null => {
   const row = port.querySelector(`[data-akey="${CSS.escape(anchorKey(t))}"]`) as HTMLElement | null;
   if (!row) return null;
-  const start = Number.parseFloat(/translateY\(([-\d.]+)px\)/.exec(row.style.transform)?.[1] ?? 'NaN');
+  // Rows use top (not translateY) so sticky freeze columns keep working.
+  const start = Number.parseFloat(row.style.top || 'NaN');
   let blockTop = 0;
   for (let el = row.parentElement?.previousElementSibling as HTMLElement | null; el; el = el.previousElementSibling as HTMLElement | null) {
     blockTop += Number.parseFloat(el.style.height) || 0;

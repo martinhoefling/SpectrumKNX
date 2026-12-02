@@ -2,9 +2,11 @@ import { describe, expect, test, vi } from 'vitest';
 import {
   applyFitKeepTotalWidth,
   clampColumnFitWidth,
+  DELTA_LEADING_TRACK_PX,
   fitTelegramColumnWidthPx,
   gridTemplateToMaxContent,
   measureCellContentFitPx,
+  measureDeltaCellFloorPx,
   measureGridChildrenSumPx,
   measureGridChildNaturalPx,
   measureMountedHeaderFitPx,
@@ -43,8 +45,9 @@ describe('fitTelegramColumnWidth (layout-based)', () => {
 
   test('Δt grid sum includes leading button + gap + value + padding', () => {
     const cell = document.createElement('div');
+    cell.setAttribute('data-tt-delta-cell', '');
     cell.style.display = 'grid';
-    cell.style.gridTemplateColumns = '12px 1fr';
+    cell.style.gridTemplateColumns = '16px 1fr';
     cell.style.columnGap = '6px';
     cell.style.paddingLeft = '16px';
     cell.style.paddingRight = '16px';
@@ -101,7 +104,7 @@ describe('fitTelegramColumnWidth (layout-based)', () => {
           return {
             ...base,
             display: 'grid',
-            gridTemplateColumns: '12px 100px',
+            gridTemplateColumns: '16px 100px',
             columnGap: '6px',
             gap: '6px',
             paddingLeft: '16px',
@@ -120,6 +123,109 @@ describe('fitTelegramColumnWidth (layout-based)', () => {
 
       const fitted = measureCellContentFitPx(cell);
       expect(fitted).toBeGreaterThanOrEqual(124);
+    } finally {
+      vi.restoreAllMocks();
+      delete (HTMLElement.prototype as unknown as { offsetWidth?: unknown }).offsetWidth;
+      delete (HTMLElement.prototype as unknown as { scrollWidth?: unknown }).scrollWidth;
+      cell.remove();
+    }
+  });
+
+  test('Δt glyph-only fit floors leading track at 16px (not glyph width)', () => {
+    const cell = document.createElement('div');
+    cell.setAttribute('data-tt-delta-cell', '');
+    cell.style.display = 'grid';
+    cell.style.gridTemplateColumns = '16px 1fr';
+    cell.style.columnGap = '6px';
+    cell.style.paddingLeft = '4px';
+    cell.style.paddingRight = '4px';
+
+    const glyph = document.createElement('span');
+    glyph.textContent = '+';
+    const valueWrap = document.createElement('span');
+    const value = document.createElement('span');
+    value.setAttribute('data-tt-cell-line', '');
+    value.textContent = '00:01.000';
+    valueWrap.appendChild(value);
+
+    const glyph2 = document.createElement('span');
+    glyph2.textContent = '-';
+    const valueWrap2 = document.createElement('span');
+    const value2 = document.createElement('span');
+    value2.setAttribute('data-tt-cell-line', '');
+    value2.textContent = '00:02.000';
+    valueWrap2.appendChild(value2);
+
+    cell.append(glyph, valueWrap, glyph2, valueWrap2);
+    document.body.appendChild(cell);
+
+    const valueW = 70;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const t = this.textContent ?? '';
+      if (t === '00:01.000' || t === '00:02.000') {
+        return { width: valueW, height: 12, top: 0, left: 0, bottom: 12, right: valueW, x: 0, y: 0, toJSON: () => ({}) };
+      }
+      if (t === '+' || t === '-') {
+        return { width: 7, height: 12, top: 0, left: 0, bottom: 12, right: 7, x: 0, y: 0, toJSON: () => ({}) };
+      }
+      return { width: 0, height: 0, top: 0, left: 0, bottom: 0, right: 0, x: 0, y: 0, toJSON: () => ({}) };
+    });
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+      configurable: true,
+      get(this: HTMLElement) {
+        const t = this.textContent ?? '';
+        if (t === '00:01.000' || t === '00:02.000') return valueW;
+        if (t === '+' || t === '-') return 7;
+        return 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, 'scrollWidth', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return (this as HTMLElement).offsetWidth;
+      },
+    });
+
+    try {
+      const realGCS = window.getComputedStyle;
+      vi.spyOn(window, 'getComputedStyle').mockImplementation((el: Element) => {
+        const base = realGCS.call(window, el);
+        if (el === cell) {
+          return {
+            ...base,
+            display: 'grid',
+            gridTemplateColumns: '16px 100px',
+            columnGap: '6px',
+            gap: '6px',
+            paddingLeft: '4px',
+            paddingRight: '4px',
+          } as CSSStyleDeclaration;
+        }
+        if (el === value || el === value2) {
+          return {
+            ...base,
+            fontStyle: 'normal',
+            fontWeight: '400',
+            fontSize: '12px',
+            fontFamily: 'monospace',
+          } as CSSStyleDeclaration;
+        }
+        return base;
+      });
+
+      const sum = measureGridChildrenSumPx(cell);
+      // Must use 16px track floor, not ~7px glyph: 16 + 6 + 70 + 8 = 100
+      expect(sum).toBe(DELTA_LEADING_TRACK_PX + 6 + valueW + 8);
+      expect(sum).toBeGreaterThan(7 + 6 + valueW + 8);
+
+      const textOnly = measurePaintedTextFloorPx(cell);
+      const deltaFloor = measureDeltaCellFloorPx(cell);
+      expect(deltaFloor).toBeGreaterThan(textOnly);
+      expect(deltaFloor).toBeGreaterThanOrEqual(DELTA_LEADING_TRACK_PX + 6);
+
+      const fitted = measureCellContentFitPx(cell);
+      expect(fitted).toBeGreaterThanOrEqual(sum);
+      expect(fitted).toBeGreaterThanOrEqual(deltaFloor);
     } finally {
       vi.restoreAllMocks();
       delete (HTMLElement.prototype as unknown as { offsetWidth?: unknown }).offsetWidth;

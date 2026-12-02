@@ -95,6 +95,17 @@ export function freezeStickyLeftPx(input: {
 }
 
 /**
+ * Slack (px) for “preferred sheet fits the viewport”.
+ *
+ * Rem/subpixel rail math and monitor-row rounding can leave the scrollport a
+ * few px short of the ideal sheet. Treating that as overflow unlocks
+ * alone-snap, which inflates the last column to (viewport − freeze edge) and
+ * paints a full H-scrollbar even though every column is already on screen.
+ * Clip a few px of the last track instead of showing a phantom bar.
+ */
+export const SHEET_FIT_SLACK_PX = 8;
+
+/**
  * Last visible column track width (px floor for the grid track).
  *
  * When the natural sheet (leading + preferred) already overflows the viewport,
@@ -107,7 +118,8 @@ export function freezeStickyLeftPx(input: {
  * H-scrollbar and makes the last column magnetically dock to the freeze edge
  * without real overflow.
  *
- * Epsilon is a few px so rem/subpixel rail math cannot false-trigger snapFloor.
+ * Epsilon is {@link SHEET_FIT_SLACK_PX} so rem/subpixel rail math cannot
+ * false-trigger snapFloor.
  */
 export function lastColumnFloorForFreezeSnapPx(input: {
   preferredWidth: number;
@@ -121,8 +133,8 @@ export function lastColumnFloorForFreezeSnapPx(input: {
   const edge = Math.max(0, input.freezeEdgeWidthPx);
   const leading = Math.max(0, input.leadingWidthPx);
   const naturalSheet = leading + preferred;
-  // Fits (or within subpixel/rem noise) → no alone-snap floor, no phantom bar.
-  if (naturalSheet <= viewport + 2) {
+  // Fits (or within rem/rounding slack) → no alone-snap floor, no phantom bar.
+  if (naturalSheet <= viewport + SHEET_FIT_SLACK_PX) {
     return preferred;
   }
   const fitFloor = Math.max(0, viewport - leading);
@@ -141,7 +153,8 @@ export type LastColumnTrackMode = 'flex' | 'overflow';
  *   clipped without a scrollbar — shrinking to `room` hid VALUE hex etc.
  *
  * `minWidth` is retained for callers / API compatibility; overflow is decided
- * against preferred, not minWidth.
+ * against preferred, not minWidth. Near-fit slack ({@link SHEET_FIT_SLACK_PX})
+ * avoids a phantom H-bar for rem/subpixel shortfalls.
  */
 export function resolveLastColumnTrack(input: {
   preferredWidth: number;
@@ -158,8 +171,9 @@ export function resolveLastColumnTrack(input: {
 
   const leading = Math.max(0, input.leadingWidthPx);
   const room = viewport - leading;
-  // Preferred sheet fits (subpixel/rem slack included).
-  if (room >= preferred - 2) return { trackPx: preferred, mode: 'flex' };
+  // Preferred sheet fits (rem/rounding slack included) — never unlock alone-snap
+  // for a few-px shortfall (that paints a full phantom H-bar).
+  if (room >= preferred - SHEET_FIT_SLACK_PX) return { trackPx: preferred, mode: 'flex' };
 
   return {
     trackPx: lastColumnFloorForFreezeSnapPx({
@@ -170,6 +184,38 @@ export function resolveLastColumnTrack(input: {
     }),
     mode: 'overflow',
   };
+}
+
+/**
+ * Geometry for the floating H-bar under the scrollable (non-frozen) band.
+ * Left inset = freeze edge; optional trailing inset clears the vertical
+ * overview/thumb. Track + spacer share maxScroll with the main scrollport
+ * (`sheetScrollWidth − viewport`).
+ */
+export function freezeHorizontalBarLayoutPx(input: {
+  freezeEdgeWidthPx: number;
+  viewportWidthPx: number;
+  sheetScrollWidthPx: number;
+  /** Right overlay chrome (buffer overview / v-thumb) reserved from the track. */
+  trailingInsetPx?: number;
+}): { edgePadPx: number; trailingPadPx: number; trackWidthPx: number; spacerWidthPx: number } {
+  const viewport = Math.max(0, input.viewportWidthPx);
+  const trailingPadPx = Math.max(0, Math.min(Math.max(0, input.trailingInsetPx ?? 0), viewport));
+  const edgePadPx = Math.max(
+    0,
+    Math.min(Math.max(0, input.freezeEdgeWidthPx), Math.max(0, viewport - trailingPadPx)),
+  );
+  const trackWidthPx = Math.max(0, viewport - edgePadPx - trailingPadPx);
+  // No visible scrollable band → no H-bar track/spacer.
+  if (trackWidthPx < 1) {
+    return { edgePadPx, trailingPadPx, trackWidthPx: 0, spacerWidthPx: 0 };
+  }
+  // spacer − track === sheet − viewport (same maxScroll as the main port).
+  const spacerWidthPx = Math.max(
+    trackWidthPx,
+    Math.max(0, input.sheetScrollWidthPx) - edgePadPx - trailingPadPx,
+  );
+  return { edgePadPx, trailingPadPx, trackWidthPx, spacerWidthPx };
 }
 
 /**

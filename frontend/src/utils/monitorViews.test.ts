@@ -430,6 +430,8 @@ describe('sanitizeMonitorCatalog', () => {
     expect(l.columnConfig.order).toEqual(['a']);
     expect(l.columnConfig.widths).toEqual({ a: 10 });
     expect(l.columnConfig.repeatBlank).toEqual(['time']);
+    expect(l.columnConfig.columnSeparators).toBe(true);
+    expect(l.columnConfig.contentPadding).toBe(true);
     expect(l.quickFilter.open).toBe(true);
     expect(Object.keys(l.quickFilter.patterns)).toEqual(['source']);
     expect(l.quickFilter.columnEnabled.type).toBe(false);

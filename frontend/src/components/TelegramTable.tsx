@@ -100,12 +100,14 @@ import {
   addrActionsFitInColumn,
 } from '../utils/addrActionStrip';
 import {
+  freezeHorizontalBarLayoutPx,
   freezeHorizontalSnapOffsetsPx,
   freezeStickyLeftPx,
   magnetSnapScrollLeft,
   resolveLastColumnTrack,
   parseFixColumnPref,
   resolveFreezeBoundaryColId,
+  SHEET_FIT_SLACK_PX,
 } from '../utils/freezeBoundary';
 import { TT, ttTypeClass, ttDirectionClass, ttDptDotClass } from '../utils/telegramCellStyles';
 import { PANE_HEADER_H, TABLE_BAR_H } from './ResizablePane';
@@ -386,6 +388,8 @@ interface TelegramTableProps {
     lineOrder?: unknown;
     repeatBlank?: string[];
     fixColumn?: string | null;
+    columnSeparators?: boolean;
+    contentPadding?: boolean;
   }) => void;
   /**
    * Ideal center width so every column fits at its current width (rail +
@@ -465,6 +469,19 @@ function opaqueFreezeBackground(wash?: string | null): string {
 
 const COLUMN_WIDTHS_PREF = 'columnWidths';
 const FIX_COLUMN_PREF = 'telegramTable.fixColumn';
+const COLUMN_SEPARATORS_PREF = 'telegramTable.columnSeparators';
+const CONTENT_PADDING_PREF = 'telegramTable.contentPadding';
+
+function readBoolPref(key: string, fallback: boolean): boolean {
+  try {
+    const raw = getPref(key);
+    if (!raw) return fallback;
+    const v = JSON.parse(raw);
+    return typeof v === 'boolean' ? v : fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 /** Columns whose two body lines share one order with the QF top/bottom pair. */
 type LineOrderCol = 'type' | 'source' | 'target' | 'dpt' | 'delta';
@@ -733,11 +750,16 @@ function countMergedScrolledOut(
   return count - lo;
 }
 
-const cellPadding = '0.25rem 0';
+/** Vertical cell pad; horizontal comes from `--tt-cell-pad-x` (content-padding pref). */
+const CELL_PAD_Y = '0.25rem';
+/** Minimal horizontal inset when content padding is on (rem at root font-size). */
+const CONTENT_PAD_X_REM = 0.28;
 const TT_LINE1 = '1.4rem';
 const TT_LINE2 = '1.05rem';
 const cellBox: React.CSSProperties = {
-  padding: cellPadding,
+  padding: `${CELL_PAD_Y} var(--tt-cell-pad-x, 0px)`,
+  boxSizing: 'border-box',
+  position: 'relative',
   minWidth: 0,
   overflow: 'hidden',
   display: 'grid',
@@ -1008,6 +1030,8 @@ interface RowCellsProps {
    * when the column cannot fit every toggle beside the address.
    */
   colWidthPxById: Partial<Record<ColId, number>>;
+  /** Horizontal cell inset (both sides) when content padding is on. */
+  contentPadXPx?: number;
 }
 
 // Static glyphs: one element each for every row and render.
@@ -1120,6 +1144,7 @@ const RowCells = React.memo(function RowCells({
   latestTelegram, lineOrders, onToggleLineOrder,
   timeFacets, onTimeFacetsChange, valueFacets, onValueFacetsChange, actions,
   sourceCellWash, targetCellWash, blanked, freezeLeftByColId, colWidthPxById,
+  contentPadXPx = 0,
 }: RowCellsProps) {
   const targetName = useMonitorTargetName();
   const addrIconCount = addrActionIconCount({
@@ -1130,11 +1155,13 @@ const RowCells = React.memo(function RowCells({
   const showSourceAddrActions = addrActionsFitInColumn({
     colWidthPx: colWidthPxById.source ?? 0,
     iconCount: addrIconCount,
+    padX: contentPadXPx,
   });
   const showTargetAddrActions = addrActionsFitInColumn({
     colWidthPx: colWidthPxById.target ?? 0,
     iconCount: addrIconCount,
     withSend: canSend,
+    padX: contentPadXPx,
   });
   const beforeWindow = deltaBeforeMs > 0;
   const afterWindow = deltaAfterMs > 0;
@@ -1281,8 +1308,10 @@ const RowCells = React.memo(function RowCells({
         return (
           <div
             className={`mono-addr ${TT.cell}`}
+            data-tt-delta-cell=""
             style={lineBox('delta', {
-              gridTemplateColumns: '12px 1fr',
+              // 16px matches context ± buttons; plain glyphs centre in the same track.
+              gridTemplateColumns: '16px 1fr',
               columnGap: '0.35rem',
               fontSize: '0.75rem',
               color: 'var(--text-dim)',
@@ -1698,7 +1727,7 @@ const RowCells = React.memo(function RowCells({
   };
 
   return (
-    <div style={gridStyle}>
+    <div data-tt-col-grid="" style={gridStyle}>
       {visibleCols.map(c => {
         const left = freezeLeftByColId[c.id];
         const cell = renderCell(c.id);
@@ -1785,6 +1814,12 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   const lineOrderPrefKey = columnPrefNamespace ? listPrefKey(columnPrefNamespace, 'columnLineOrder') : LINE_ORDER_PREF;
   const repeatBlankPrefKey = columnPrefNamespace ? listPrefKey(columnPrefNamespace, 'repeatBlank') : REPEAT_BLANK_PREF;
   const fixColumnPrefKey = columnPrefNamespace ? listPrefKey(columnPrefNamespace, 'fixColumn') : FIX_COLUMN_PREF;
+  const columnSeparatorsPrefKey = columnPrefNamespace
+    ? listPrefKey(columnPrefNamespace, 'columnSeparators')
+    : COLUMN_SEPARATORS_PREF;
+  const contentPaddingPrefKey = columnPrefNamespace
+    ? listPrefKey(columnPrefNamespace, 'contentPadding')
+    : CONTENT_PADDING_PREF;
   const tableRootRef = useRef<HTMLDivElement>(null);
   const focusFrameRef = useRef<HTMLDivElement>(null);
   const columnSettingsBtnRef = useRef<HTMLButtonElement>(null);
@@ -1797,8 +1832,22 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   const qfHRef = useRef<HTMLDivElement>(null);
   const chromeRef = useRef<HTMLDivElement>(null);
   const qfBarRef = useRef<HTMLDivElement>(null);
-  const hBarRef = useRef<HTMLDivElement>(null);
+  /** Painted floating H-thumb track (over rows, only past the freeze edge). */
+  const hSbTrackRef = useRef<HTMLDivElement | null>(null);
+  const hSbThumbRef = useRef<HTMLDivElement | null>(null);
+  const hSbDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startScrollLeft: number;
+    trackWidth: number;
+    thumbWidth: number;
+  } | null>(null);
+  /** Suppress freeze-edge magnet while the floating H-thumb is driven. */
+  const hBarDraggingRef = useRef(false);
   const syncHScrollRef = useRef<(left: number, source: EventTarget | null) => void>(() => {});
+  const syncHOverlayScrollbarRef = useRef<() => void>(() => {});
+  const applyHMagnetSnapRef = useRef<() => void>(() => {});
+  const freezeEdgePxRef = useRef(0);
 
   // ── Column widths (persisted, shared across live & history views) ──
   const [columnWidths, setColumnWidths] = useState<Record<string, number>>(() => {
@@ -1833,6 +1882,18 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     setPref(fixColumnPrefKey, JSON.stringify(next));
     onColumnLayoutChange?.({ fixColumn: next });
   }, [fixColumnPrefKey, onColumnLayoutChange]);
+  const [columnSeparators, setColumnSeparators] = useState(() => readBoolPref(columnSeparatorsPrefKey, true));
+  const [contentPadding, setContentPadding] = useState(() => readBoolPref(contentPaddingPrefKey, true));
+  const persistColumnSeparators = useCallback((next: boolean) => {
+    setColumnSeparators(next);
+    setPref(columnSeparatorsPrefKey, JSON.stringify(next));
+    onColumnLayoutChange?.({ columnSeparators: next });
+  }, [columnSeparatorsPrefKey, onColumnLayoutChange]);
+  const persistContentPadding = useCallback((next: boolean) => {
+    setContentPadding(next);
+    setPref(contentPaddingPrefKey, JSON.stringify(next));
+    onColumnLayoutChange?.({ contentPadding: next });
+  }, [contentPaddingPrefKey, onColumnLayoutChange]);
   const toggleLineOrder = useCallback((id: LineOrderCol) => {
     setLineOrders(prev => {
       const next = { ...prev, [id]: prev[id] === 'swapped' ? 'natural' : 'swapped' };
@@ -4689,6 +4750,47 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   };
 
   /**
+   * Floating H-thumb over the row area, only across the scrollable band
+   * (freeze edge → overview). Never reserves layout gutter.
+   * Hidden while the preferred sheet fits (incl. rem/subpixel slack).
+   */
+  const syncHOverlayScrollbar = () => {
+    const el = parentRef.current;
+    const track = hSbTrackRef.current;
+    const thumb = hSbThumbRef.current;
+    if (!el || !track || !thumb) return;
+    const { clientWidth, scrollWidth, scrollLeft } = el;
+    const layout = freezeHorizontalBarLayoutPx({
+      freezeEdgeWidthPx: freezeEdgePxRef.current,
+      viewportWidthPx: clientWidth,
+      sheetScrollWidthPx: scrollWidth,
+      trailingInsetPx: LIST_OVERVIEW_WIDTH_PX,
+    });
+    if (
+      preferredSheetFitsRef.current
+      || scrollWidth <= clientWidth + SHEET_FIT_SLACK_PX
+      || layout.trackWidthPx < 1
+    ) {
+      track.style.display = 'none';
+      return;
+    }
+    track.style.display = '';
+    track.style.left = `${layout.edgePadPx}px`;
+    track.style.right = `${layout.trailingPadPx}px`;
+    const trackW = layout.trackWidthPx;
+    const maxScroll = Math.max(0, scrollWidth - clientWidth);
+    const thumbWidth = Math.min(
+      trackW,
+      Math.max(LIST_SB_THUMB_MIN_PX, scrollWidth > 0 ? (clientWidth / scrollWidth) * trackW : trackW),
+    );
+    const maxThumbLeft = Math.max(0, trackW - thumbWidth);
+    const left = maxScroll > 0 ? (scrollLeft / maxScroll) * maxThumbLeft : 0;
+    thumb.style.left = `${left}px`;
+    thumb.style.width = `${thumbWidth}px`;
+  };
+  syncHOverlayScrollbarRef.current = syncHOverlayScrollbar;
+
+  /**
    * Bring the newer-pill count and the overlay thumb in line with where the
    * viewport is now. Called once the scroll position is final — after a commit
    * has compensated for inserted rows, and on every scroll — never from
@@ -4712,6 +4814,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     }
     newerCountStore.set(mergedOut + Math.max(0, visiblePausedCount));
     syncOverlayScrollbar();
+    syncHOverlayScrollbar();
   };
 
   /**
@@ -4906,6 +5009,72 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     fillPauseSbPulsedRef.current = false;
     try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* already released */ }
     // Global pointerup listener also clears scrollbarHeldRef + rubber/unlock.
+  };
+
+  const onHSbThumbPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const el = parentRef.current;
+    const track = hSbTrackRef.current;
+    const thumb = hSbThumbRef.current;
+    if (!el || !track || !thumb) return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    hBarDraggingRef.current = true;
+    hSbDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startScrollLeft: el.scrollLeft,
+      trackWidth: track.clientWidth,
+      thumbWidth: Number.parseFloat(thumb.style.width) || thumb.offsetWidth,
+    };
+  };
+
+  const onHSbThumbPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = hSbDragRef.current;
+    const el = parentRef.current;
+    if (!drag || drag.pointerId !== e.pointerId || !el) return;
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    const travel = Math.max(1, drag.trackWidth - drag.thumbWidth);
+    const next = drag.startScrollLeft + ((e.clientX - drag.startX) / travel) * maxScroll;
+    const left = Math.max(0, Math.min(maxScroll, next));
+    if (el.scrollLeft !== left) el.scrollLeft = left;
+    syncHScrollRef.current(left, el);
+    syncHOverlayScrollbarRef.current();
+  };
+
+  const onHSbThumbPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = hSbDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    hSbDragRef.current = null;
+    hBarDraggingRef.current = false;
+    try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* already released */ }
+    // Soft freeze-edge magnet after the thumb is released (same as wheel/scrollend).
+    applyHMagnetSnapRef.current();
+    syncHOverlayScrollbarRef.current();
+  };
+
+  const onHSbTrackPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
+    const el = parentRef.current;
+    const thumb = hSbThumbRef.current;
+    if (!el || !thumb) return;
+    e.preventDefault();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const thumbLeft = Number.parseFloat(thumb.style.left) || 0;
+    const thumbWidth = Number.parseFloat(thumb.style.width) || 0;
+    const x = e.clientX - rect.left;
+    if (x >= thumbLeft && x <= thumbLeft + thumbWidth) return;
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    if (maxScroll <= 0 || rect.width <= 0) return;
+    hBarDraggingRef.current = true;
+    const fraction = Math.min(1, Math.max(0, x / rect.width));
+    const left = Math.max(0, Math.min(maxScroll, fraction * maxScroll));
+    el.scrollLeft = left;
+    syncHScrollRef.current(left, el);
+    hBarDraggingRef.current = false;
+    // Soft magnet after a track jump, same as thumb pointerup.
+    applyHMagnetSnapRef.current();
+    syncHOverlayScrollbarRef.current();
   };
 
   const onSbTrackPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -5957,10 +6126,9 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   );
   const freezeHSnapOffsetsRef = useRef(freezeHSnapOffsets);
   freezeHSnapOffsetsRef.current = freezeHSnapOffsets;
+  freezeEdgePxRef.current = freezeLefts.edgeWidthPx;
   const hSnappingRef = useRef(false);
-  /** True while the user is dragging the horizontal scrollbar thumb. */
-  const hBarDraggingRef = useRef(false);
-  const applyHMagnetSnap = useCallback((opts?: { always?: boolean }) => {
+  const applyHMagnetSnap = useCallback(() => {
     // Never fight an active h-bar drag — writing scrollLeft mid-drag flickers the thumb.
     if (hSnappingRef.current || hBarDraggingRef.current) return;
     const el = parentRef.current;
@@ -5971,15 +6139,16 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     if (preferredSheetFitsRef.current) return;
     const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
     if (maxScroll < 1) return;
+    // Soft magnet (wheel / scrollend / H-thumb pointerup / track jump).
     const next = magnetSnapScrollLeft(el.scrollLeft, freezeHSnapOffsetsRef.current, {
       maxScroll,
-      // Pointer-up after h-bar drag: always nearest edge. Wheel/scrollend: soft magnet.
-      magnetPx: opts?.always ? undefined : H_SNAP_MAGNET_PX,
+      magnetPx: H_SNAP_MAGNET_PX,
     });
     if (Math.abs(next - el.scrollLeft) < 0.5) return;
     hSnappingRef.current = true;
     el.scrollLeft = next;
     syncHScrollRef.current(next, el);
+    syncHOverlayScrollbarRef.current();
     // Hold through the sync cascade (parent ↔ chrome scroll events).
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
@@ -5987,6 +6156,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
       });
     });
   }, []);
+  applyHMagnetSnapRef.current = applyHMagnetSnap;
   const freezeChromeSticky = useCallback((colId: ColId, wash: string): React.CSSProperties | undefined => {
     const left = freezeLefts.leftPxByColId[colId];
     if (left == null) return undefined;
@@ -6085,14 +6255,10 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     onSheetMinWidthChange(Math.ceil(railPx + preferredColsPx));
   }, [preferredColsPx, onSheetMinWidthChange]);
   const [hOverflow, setHOverflow] = useState(false);
-  const [hScrollWidth, setHScrollWidth] = useState(0);
   syncHScrollRef.current = (left, source) => {
-    const nodes = [parentRef.current, hBarRef.current, colHRef.current, infoHRef.current, qfHRef.current];
+    const nodes = [parentRef.current, colHRef.current, infoHRef.current, qfHRef.current];
     for (const node of nodes) {
       if (!node || node === source) continue;
-      // While dragging the h-bar thumb, never write back into it — that fights
-      // the pointer and flickers even before magnet snap.
-      if (hBarDraggingRef.current && node === hBarRef.current) continue;
       if (node.scrollLeft !== left) node.scrollLeft = left;
     }
   };
@@ -6103,27 +6269,27 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
       const cw = el.clientWidth;
       setHViewportPx(prev => (prev === cw ? prev : cw));
       // Flex mode means the preferred sheet fits. A snapFloor track can still
-      // inflate scrollWidth for a frame — don't keep the bar then.
+      // inflate scrollWidth for a frame — don't keep the bar then. Ignore
+      // rem/rounding noise under SHEET_FIT_SLACK_PX so a phantom H-bar does
+      // not appear when every column is already reachable.
       const fits = preferredSheetFitsRef.current;
-      const overflow = !fits && el.scrollWidth > cw + 1;
+      const overflow = !fits && el.scrollWidth > cw + SHEET_FIT_SLACK_PX;
       setHOverflow(prev => (prev === overflow ? prev : overflow));
-      setHScrollWidth(prev => {
-        const width = fits ? cw : el.scrollWidth;
-        return prev === width ? prev : width;
-      });
       if (fits && el.scrollLeft !== 0) {
         el.scrollLeft = 0;
         syncHScrollRef.current(0, el);
       }
+      syncHOverlayScrollbarRef.current();
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [sheetMinWidth, lastColTrackPx, preferredSheetFits]);
+  }, [sheetMinWidth, lastColTrackPx, preferredSheetFits, freezeLefts.edgeWidthPx]);
 
-  // Magnetic horizontal snap after a scroll gesture ends (wheel / trackpad /
-  // programmatic). H-bar thumb drag snaps only on pointerup — never mid-drag.
+  // Soft magnetic horizontal snap after a scroll gesture ends (wheel /
+  // trackpad / programmatic). H-bar thumb/track gestures suppress magnet
+  // while active and keep the user-chosen scrollLeft on release.
   useEffect(() => {
     const el = parentRef.current;
     if (!el) return;
@@ -6392,8 +6558,15 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     fontVariantNumeric: 'tabular-nums',
   };
   const infoColStyle = (colId: ColId): React.CSSProperties => ({
-    padding: '0.35rem 0.5rem', display: 'flex', flexDirection: 'column',
-    justifyContent: 'center', gap: '0.15rem', minWidth: 0, height: '100%', boxSizing: 'border-box',
+    padding: `0.35rem var(--tt-cell-pad-x, 0px)`,
+    display: 'flex',
+    flexDirection: 'column',
+    justifyContent: 'center',
+    gap: '0.15rem',
+    minWidth: 0,
+    height: '100%',
+    boxSizing: 'border-box',
+    position: 'relative',
     ...freezeChromeSticky(colId, 'var(--bg-tag)'),
   });
   // Empty slot keeps the same frame as a filled field.
@@ -6406,6 +6579,8 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
       ref={tableRootRef}
       className="list-focus"
       data-telegram-table
+      data-tt-col-sep={columnSeparators ? '' : undefined}
+      data-tt-content-pad={contentPadding ? '' : undefined}
       tabIndex={-1}
       onMouseDownCapture={e => {
         // Primary-button press anywhere in the TT (chrome, rows, empty list):
@@ -6425,6 +6600,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
         position: 'relative',
         flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden',
         userSelect: 'none',
+        ['--tt-cell-pad-x' as string]: contentPadding ? `${CONTENT_PAD_X_REM}rem` : '0px',
       }}
     >
       <SendToGaHost
@@ -6531,7 +6707,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
           lines per column (time edges, Δt + rates, buffer/project/filter counts). */}
       {infoShown && infoMetrics && (
         <div {...infoFold.outer} data-info-bar=""><div {...infoFold.inner}>
-        <div style={{ position: 'relative', minWidth: 0 }}>
+        <div style={{ position: 'relative', minWidth: 0, backdropFilter: 'var(--glass-blur)' }}>
         <div
           ref={infoHRef}
           onWheel={e => {
@@ -6547,8 +6723,9 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
             // No fixed height: overflow-x: hidden computes overflow-y to auto,
             // and the two framed lines (body line-height 1.5) are taller than
             // TABLE_BAR_H, which showed a vertical scrollbar. Size to content.
+            // Glass stays on the non-scrolling wrapper — backdrop-filter on this
+            // sheet would break position:sticky freeze columns.
             display: 'flex', borderBottom: '1px solid var(--border-color)', background: 'var(--bg-tag)',
-            backdropFilter: 'var(--glass-blur)',
             flexShrink: 0, boxSizing: 'border-box',
             width: '100%', minWidth: sheetMinWidth,
           }}
@@ -6569,6 +6746,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
             <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }} />
           </div>
           <div
+            data-tt-col-grid=""
             style={{
               flex: 1,
               minWidth: 0,
@@ -6792,7 +6970,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
       <div
         data-tt-col-header=""
         data-col-header-status={colHeaderOwnsStatusRule ? 'filtering' : undefined}
-        style={{ position: 'relative', minWidth: 0, flexShrink: 0 }}
+        style={{ position: 'relative', minWidth: 0, flexShrink: 0, backdropFilter: 'var(--glass-blur)' }}
       >
       <div
         ref={colHRef}
@@ -6809,7 +6987,8 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
           display: 'flex',
           background: 'var(--bg-tag)',
           zIndex: 10,
-          backdropFilter: 'var(--glass-blur)',
+          // Glass stays on the non-scrolling wrapper — backdrop-filter on this
+          // sheet would break position:sticky freeze columns.
           // Inline border wins over stylesheet — set the status color here
           // (same orange/gray rule as the QF bar when Focus owns it).
           borderBottom: colHeaderOwnsStatusRule
@@ -6870,6 +7049,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
           </div>
         </div>
         <div
+          data-tt-col-grid=""
           onMouseMove={showNearestResize}
           onMouseLeave={hideNearestResize}
           style={{
@@ -6897,6 +7077,9 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
               display: 'flex',
               flexDirection: 'column',
               minWidth: 0,
+              paddingLeft: 'var(--tt-cell-pad-x, 0px)',
+              paddingRight: 'var(--tt-cell-pad-x, 0px)',
+              boxSizing: 'border-box',
             }}
             draggable
             onMouseDownCapture={e => { dragOriginRef.current = e.target; }}
@@ -7282,6 +7465,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
             </div>
           </div>
           <div
+            data-tt-col-grid=""
             style={{
               flex: 1,
               minWidth: 0,
@@ -7291,13 +7475,14 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
           >
           {visibleCols.map(c => (
             <div key={c.id} style={{
-              padding: '0.25rem 0.5rem',
+              padding: `0.25rem var(--tt-cell-pad-x, 0px)`,
               display: 'flex',
               alignItems: 'center',
               gap: '0.35rem',
               minWidth: 0,
               height: '100%',
               boxSizing: 'border-box',
+              position: 'relative',
               ...freezeChromeSticky(c.id, 'var(--bg-panel)'),
             }}>
               <div style={{
@@ -7512,6 +7697,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
         // Overlay thumb + overview float over content (no layout gutter).
         style={{
           flex: 1,
+          // Native H bar hidden; floating H-thumb paints over the scrollable band.
           overflowX: 'auto',
           overflowY: 'auto',
           minWidth: 0,
@@ -7634,11 +7820,14 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                     onClick={(e) => handleRowClick(e, key, virtualRow.index)}
                     ref={virtualizer.measureElement}
                     style={{
+                      // Use top (not transform) so position:sticky freeze
+                      // columns still stick to the horizontal scrollport —
+                      // a translateY ancestor creates a containing block and
+                      // lets frozen cells scroll away.
                       position: 'absolute',
-                      top: 0,
+                      top: virtualRow.start,
                       left: 0,
                       width: '100%',
-                      transform: `translateY(${virtualRow.start}px)`,
                       display: 'flex',
                       borderBottom: '1px solid var(--border-color)',
                       fontSize: '0.8125rem',
@@ -7825,6 +8014,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                         targetCellWash={targetCellWash}
                         freezeLeftByColId={freezeLefts.leftPxByColId}
                         colWidthPxById={colWidthPxById}
+                        contentPadXPx={contentPadding ? CONTENT_PAD_X_REM * 16 * 2 : 0}
                       />
                     </div>
                   </div>
@@ -7845,7 +8035,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
         data-testid="buffer-overview"
         aria-hidden
         className="list-sb-overview"
-        style={{ bottom: hOverflow ? LIST_SB_WIDTH_PX : 0 }}
+        style={{ bottom: 0 }}
       />
       {/* Visual scrollbar only — thumb sized as if pausedCount rows were in
           scrollHeight; real scrollHeight / scroll behavior unchanged.
@@ -7855,7 +8045,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
         className="list-sb-track"
         data-testid="list-scrollbar-track"
         aria-hidden
-        style={{ display: 'none', bottom: hOverflow ? LIST_SB_WIDTH_PX : 0 }}
+        style={{ display: 'none', bottom: 0 }}
         onPointerDown={onSbTrackPointerDown}
       >
         <div
@@ -7868,38 +8058,28 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
           onPointerCancel={onSbThumbPointerUp}
         />
       </div>
-      {hOverflow && (
+      {/* Floating H-thumb over rows — only the scrollable band past the freeze
+          edge (left) through the overview inset (right). No layout gutter.
+          Always mounted; syncHOverlayScrollbar toggles display. */}
+      <div
+        ref={hSbTrackRef}
+        className="list-hsb-track"
+        data-tt-h-scroll=""
+        data-testid="list-h-scrollbar-track"
+        aria-hidden
+        style={{ display: 'none' }}
+        onPointerDown={onHSbTrackPointerDown}
+      >
         <div
-          ref={hBarRef}
-          data-tt-h-scroll=""
-          className="tt-h-scroll"
-          onPointerDown={() => {
-            if (hBarDraggingRef.current) return;
-            hBarDraggingRef.current = true;
-            const endDrag = () => {
-              window.removeEventListener('pointerup', endDrag);
-              window.removeEventListener('pointercancel', endDrag);
-              if (!hBarDraggingRef.current) return;
-              hBarDraggingRef.current = false;
-              // Always snap to a freeze-edge column after the thumb is released.
-              applyHMagnetSnap({ always: true });
-            };
-            window.addEventListener('pointerup', endDrag);
-            window.addEventListener('pointercancel', endDrag);
-          }}
-          onScroll={e => syncHScrollRef.current(e.currentTarget.scrollLeft, e.currentTarget)}
-          style={{
-            flexShrink: 0,
-            overflowX: 'auto',
-            overflowY: 'hidden',
-            minWidth: 0,
-            height: LIST_SB_WIDTH_PX,
-            background: FREEZE_OPAQUE_BASE,
-          }}
-        >
-          <div style={{ width: hScrollWidth, height: 1 }} aria-hidden />
-        </div>
-      )}
+          ref={hSbThumbRef}
+          className="list-hsb-thumb"
+          data-testid="list-h-scrollbar-thumb"
+          onPointerDown={onHSbThumbPointerDown}
+          onPointerMove={onHSbThumbPointerMove}
+          onPointerUp={onHSbThumbPointerUp}
+          onPointerCancel={onHSbThumbPointerUp}
+        />
+      </div>
       </div>
       </SendToGaHost>
       <div
@@ -7916,6 +8096,10 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
           freezeableColumns={FREEZEABLE_COL_IDS}
           fixColumn={fixColumn}
           onFixColumnChange={persistFixColumn}
+          columnSeparators={columnSeparators}
+          onColumnSeparatorsChange={persistColumnSeparators}
+          contentPadding={contentPadding}
+          onContentPaddingChange={persistContentPadding}
           pos={columnSettingsPos}
           onPosChange={setColumnSettingsPos}
           boundsEl={tableRootRef.current}
@@ -7953,22 +8137,6 @@ style.textContent = `
   .custom-scrollbar::-webkit-scrollbar {
     width: 0;
     height: 0;
-  }
-
-  /* Dedicated horizontal track (shown when the sheet overflows).
-     No scrollbar-width/color: Chromium would drop the rounded thumb for the OS bar. */
-  .tt-h-scroll::-webkit-scrollbar {
-    height: ${LIST_SB_WIDTH_PX}px;
-  }
-  .tt-h-scroll::-webkit-scrollbar-track {
-    background: var(--bg-dark);
-  }
-  .tt-h-scroll::-webkit-scrollbar-thumb {
-    background: var(--scrollbar-thumb);
-    border-radius: 10px;
-  }
-  .tt-h-scroll::-webkit-scrollbar-thumb:hover {
-    background: var(--scrollbar-thumb-hover);
   }
 
   /* Row selection is the telegram selection model — native text drag/Shift
@@ -8019,6 +8187,32 @@ style.textContent = `
 
   .list-sb-thumb:hover,
   .list-sb-thumb:active {
+    background: var(--scrollbar-thumb-hover);
+  }
+
+  /* Floating H-thumb: over rows, only the scrollable band (freeze → overview). */
+  .list-hsb-track {
+    position: absolute;
+    bottom: 0;
+    height: ${LIST_SB_WIDTH_PX}px;
+    z-index: 16;
+    pointer-events: auto;
+    overflow: hidden;
+    background: transparent;
+  }
+
+  .list-hsb-thumb {
+    position: absolute;
+    top: 0;
+    height: 100%;
+    background: var(--scrollbar-thumb);
+    border-radius: 10px;
+    cursor: default;
+    pointer-events: auto;
+  }
+
+  .list-hsb-thumb:hover,
+  .list-hsb-thumb:active {
     background: var(--scrollbar-thumb-hover);
   }
 
@@ -8368,6 +8562,19 @@ style.textContent = `
 
   .header-col.drop-after {
     box-shadow: inset -3px 0 0 var(--accent-primary);
+  }
+
+  /* Optional column separators: hairline, very low contrast (layout-neutral). */
+  [data-telegram-table][data-tt-col-sep] [data-tt-col-grid] > *:not(:last-child)::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 1px;
+    background: color-mix(in srgb, var(--text-main) 7%, transparent);
+    pointer-events: none;
+    z-index: 1;
   }
 
   .col-resize-handle {

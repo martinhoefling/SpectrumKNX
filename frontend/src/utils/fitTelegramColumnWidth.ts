@@ -169,6 +169,22 @@ function gridColumnCount(cs: CSSStyleDeclaration): number {
   return parts.length;
 }
 
+/** Leading ± / context track in the Δt body cell (matches TelegramTable). */
+export const DELTA_LEADING_TRACK_PX = 16;
+
+function isDeltaCell(cell: HTMLElement): boolean {
+  return cell.hasAttribute('data-tt-delta-cell');
+}
+
+/**
+ * Declared leading-track floor for a Δt cell. Fit must use this (not glyph
+ * content width): live layout keeps a fixed 16px track + 1fr value column.
+ */
+export function deltaLeadingTrackPx(cell: HTMLElement): number {
+  if (!isDeltaCell(cell)) return 0;
+  return DELTA_LEADING_TRACK_PX;
+}
+
 /**
  * Detached probe of `el` with fonts copied from the live node so mono/tabular
  * metrics match the table. Parent column tracks cannot constrain the result.
@@ -215,16 +231,17 @@ export function measureDetachedProbePx(el: HTMLElement): number {
 
   if (cs.display === 'grid' || cs.display === 'inline-grid') {
     const declared = el.style.gridTemplateColumns;
-    if (declared) {
-      // Leading track may be `12px` while context buttons are 16px — use
-      // max-content for every track so controls are not clipped to 12px.
-      const n = Math.max(2, gridColumnCount(cs));
+    const n = Math.max(
+      declared ? 2 : 0,
+      gridColumnCount(cs),
+    );
+    if (isDeltaCell(el) && n >= 2) {
+      // Keep the live leading-track floor; only the value track is intrinsic.
+      // Twin max-content would shrink ± glyphs below 16px and under-fit.
+      const lead = deltaLeadingTrackPx(el);
+      clone.style.gridTemplateColumns = `minmax(${lead}px, max-content) max-content`;
+    } else if (n > 1) {
       clone.style.gridTemplateColumns = Array.from({ length: n }, () => 'max-content').join(' ');
-    } else {
-      const n = gridColumnCount(cs);
-      if (n > 1) {
-        clone.style.gridTemplateColumns = Array.from({ length: n }, () => 'max-content').join(' ');
-      }
     }
     for (const btn of Array.from(clone.querySelectorAll<HTMLElement>('[data-context-flag], .tt-context-edge-slot'))) {
       btn.style.setProperty('opacity', '1', 'important');
@@ -276,6 +293,7 @@ export function measureGridChildrenSumPx(cell: HTMLElement): number {
 
   const gap = columnGapPx(cs);
   const pad = horizontalPaddingPx(cs);
+  const leadFloor = deltaLeadingTrackPx(cell);
   const kids = Array.from(cell.children).filter(
     (c): c is HTMLElement => c instanceof HTMLElement,
   );
@@ -288,12 +306,33 @@ export function measureGridChildrenSumPx(cell: HTMLElement): number {
     for (let c = 0; c < colCount; c++) {
       const kid = kids[r * colCount + c];
       if (!kid) continue;
-      rowW += measureGridChildNaturalPx(kid);
+      const natural = measureGridChildNaturalPx(kid);
+      // Δt leading column is a fixed track — never fit below that floor when
+      // the ± glyph alone measures narrower than the track.
+      rowW += c === 0 && leadFloor > 0 ? Math.max(natural, leadFloor) : natural;
       if (c < colCount - 1) rowW += gap;
     }
     max = Math.max(max, rowW);
   }
   return Math.ceil(max + pad);
+}
+
+/**
+ * Explicit Δt floor: leading track + gap + widest value line + cell padding.
+ * Keeps measurePaintedTextFloorPx (value-only) from winning a too-narrow fit.
+ */
+export function measureDeltaCellFloorPx(cell: HTMLElement): number {
+  if (!isDeltaCell(cell)) return 0;
+  const cs = getComputedStyle(cell);
+  const lead = deltaLeadingTrackPx(cell);
+  const gap = columnGapPx(cs);
+  const pad = horizontalPaddingPx(cs);
+  let maxVal = 0;
+  for (const line of cell.querySelectorAll<HTMLElement>('[data-tt-cell-line]')) {
+    maxVal = Math.max(maxVal, measureNodeTextFloorPx(line));
+  }
+  if (maxVal <= 0) return 0;
+  return Math.ceil(lead + gap + maxVal + pad);
 }
 
 /** Natural width of one grid child (button, glyph, or value stack). */
@@ -322,15 +361,17 @@ export function measureIntrinsicWidth(el: HTMLElement): number {
 
 /**
  * One cell’s fit width: max of whole-cell probe, multi-column track sum,
- * both stacked lines (TIME/VALUE/Source/Target), and painted facet / cell-line
- * text floors (including blank-facet previews and stacked VALUE formats).
+ * both stacked lines (TIME/VALUE/Source/Target), painted facet / cell-line
+ * text floors (including blank-facet previews and stacked VALUE formats),
+ * and the explicit Δt leading-track floor.
  */
 export function measureCellContentFitPx(cell: HTMLElement): number {
   const whole = measureDetachedProbePx(cell);
   const gridSum = measureGridChildrenSumPx(cell);
   const stacked = measureStackedLinesPx(cell);
   const textFloor = measurePaintedTextFloorPx(cell);
-  return Math.max(whole, gridSum, stacked, textFloor);
+  const deltaFloor = measureDeltaCellFloorPx(cell);
+  return Math.max(whole, gridSum, stacked, textFloor, deltaFloor);
 }
 
 /**

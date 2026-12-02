@@ -59,8 +59,24 @@ test('the gear opens the settings column list as a closable draggable dialog ove
   expect(dialog).toHaveTextContent('Table Columns');
   expect(dialog).toHaveTextContent('Source Name');
   expect(dialog).toHaveTextContent('DPT');
+  expect(dialog).toHaveTextContent('Appearance');
+  expect(dialog).toHaveTextContent('Column separators');
+  expect(dialog).toHaveTextContent('Minimal content padding');
   expect(dialog).toHaveTextContent('Freeze through');
   expect(dialog).toHaveTextContent('Sort default');
+
+  const findBtn = (label: string) =>
+    Array.from(container.querySelectorAll('[data-column-settings-dialog] button')).find(b => b.textContent === label);
+  expect(findBtn('Column separators')).toHaveAttribute('aria-pressed', 'true');
+  expect(findBtn('Minimal content padding')).toHaveAttribute('aria-pressed', 'true');
+  expect(container.querySelector('[data-telegram-table]')).toHaveAttribute('data-tt-col-sep');
+  expect(container.querySelector('[data-telegram-table]')).toHaveAttribute('data-tt-content-pad');
+  fireEvent.click(findBtn('Column separators')!);
+  expect(findBtn('Column separators')).toHaveAttribute('aria-pressed', 'false');
+  expect(container.querySelector('[data-telegram-table]')).not.toHaveAttribute('data-tt-col-sep');
+  fireEvent.click(findBtn('Minimal content padding')!);
+  expect(findBtn('Minimal content padding')).toHaveAttribute('aria-pressed', 'false');
+  expect(container.querySelector('[data-telegram-table]')).not.toHaveAttribute('data-tt-content-pad');
 
   const delta = Array.from(dialog!.querySelectorAll('button')).find(b => b.textContent?.includes('Delta'));
   expect(delta).toHaveAttribute('aria-pressed', 'false');

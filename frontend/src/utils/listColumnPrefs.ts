@@ -22,10 +22,13 @@ export type ListPrefLeaf =
   | 'columnWidths'
   | 'columnLineOrder'
   | 'repeatBlank'
-  | 'fixColumn';
+  | 'fixColumn'
+  | 'columnSeparators'
+  | 'contentPadding';
 
 const LEAVES: readonly ListPrefLeaf[] = [
   'visibleColumns', 'columnOrder', 'columnWidths', 'columnLineOrder', 'repeatBlank', 'fixColumn',
+  'columnSeparators', 'contentPadding',
 ];
 
 /** Legacy global pref names, per leaf. `fixColumn` has no legacy global. */
@@ -79,6 +82,9 @@ export function readListColumnConfig(viewId: string, defaultOrder: readonly stri
   const fixRaw = parseJson(getPref(listPrefKey(viewId, 'fixColumn')));
   const fixColumn = parseFixColumnPref(fixRaw);
 
+  const sepRaw = parseJson(getPref(listPrefKey(viewId, 'columnSeparators')));
+  const padRaw = parseJson(getPref(listPrefKey(viewId, 'contentPadding')));
+
   return {
     visible,
     order,
@@ -86,6 +92,8 @@ export function readListColumnConfig(viewId: string, defaultOrder: readonly stri
     lineOrder: lineOrderRaw === undefined ? null : lineOrderRaw,
     repeatBlank,
     fixColumn,
+    columnSeparators: typeof sepRaw === 'boolean' ? sepRaw : true,
+    contentPadding: typeof padRaw === 'boolean' ? padRaw : true,
   };
 }
 
@@ -96,6 +104,8 @@ export function writeListColumnConfig(viewId: string, config: ListColumnConfig):
   setPref(listPrefKey(viewId, 'columnLineOrder'), JSON.stringify(config.lineOrder ?? null));
   setPref(listPrefKey(viewId, 'repeatBlank'), JSON.stringify(config.repeatBlank));
   setPref(listPrefKey(viewId, 'fixColumn'), JSON.stringify(config.fixColumn ?? null));
+  setPref(listPrefKey(viewId, 'columnSeparators'), JSON.stringify(config.columnSeparators !== false));
+  setPref(listPrefKey(viewId, 'contentPadding'), JSON.stringify(config.contentPadding !== false));
 }
 
 /** Copies every stored column pref of `fromId` to `toId` (a new list starts like the fixed one). */

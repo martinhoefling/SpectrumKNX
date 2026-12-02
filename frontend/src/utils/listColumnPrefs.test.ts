@@ -32,6 +32,8 @@ describe('read/write', () => {
     expect(c.lineOrder).toBeNull();
     expect(c.repeatBlank).toEqual([]);
     expect(c.fixColumn).toBeNull();
+    expect(c.columnSeparators).toBe(true);
+    expect(c.contentPadding).toBe(true);
   });
 
   test('round-trips and keeps namespaces separate', () => {
@@ -42,6 +44,8 @@ describe('read/write', () => {
       lineOrder: { type: 'swapped' },
       repeatBlank: ['source'],
       fixColumn: 'target',
+      columnSeparators: false,
+      contentPadding: false,
     });
     const a = readListColumnConfig('a', DEFAULT_ORDER);
     expect(a.visible.dpt).toBe(false);
@@ -51,11 +55,15 @@ describe('read/write', () => {
     expect(a.lineOrder).toEqual({ type: 'swapped' });
     expect(a.repeatBlank).toEqual(['source']);
     expect(a.fixColumn).toBe('target');
+    expect(a.columnSeparators).toBe(false);
+    expect(a.contentPadding).toBe(false);
 
     const b = readListColumnConfig('b', DEFAULT_ORDER);
     expect(b.visible.dpt).toBe(true);
     expect(b.widths).toEqual({});
     expect(b.fixColumn).toBeNull();
+    expect(b.columnSeparators).toBe(true);
+    expect(b.contentPadding).toBe(true);
   });
 
   test('tolerates malformed stored values', () => {

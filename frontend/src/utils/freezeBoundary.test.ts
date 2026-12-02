@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import {
   FIX_COLUMN_RAIL_ONLY,
+  freezeHorizontalBarLayoutPx,
   freezeHorizontalSnapOffsetsPx,
   freezeStickyLeftPx,
   lastColumnFloorForFreezeSnapPx,
@@ -191,6 +192,19 @@ describe('lastColumnFloorForFreezeSnapPx', () => {
     expect(r.trackPx).toBe(331);
   });
 
+  test('near-fit preferred overshoot still flexes (no phantom alone-snap bar)', () => {
+    // room 300, preferred 305 — a few px short must not unlock alone-snap
+    const r = resolveLastColumnTrack({
+      preferredWidth: 305,
+      minWidth: 120,
+      viewportWidthPx: 1000,
+      freezeEdgeWidthPx: 200,
+      leadingWidthPx: 700,
+    });
+    expect(r.mode).toBe('flex');
+    expect(r.trackPx).toBe(305);
+  });
+
   test('overflows with alone-snap floor when leading alone exceeds the viewport', () => {
     const r = resolveLastColumnTrack({
       preferredWidth: 331,
@@ -204,13 +218,50 @@ describe('lastColumnFloorForFreezeSnapPx', () => {
   });
 
   test('subpixel/rem noise above viewport does not unlock snapFloor', () => {
-    // natural 801.5 vs viewport 800 — within epsilon; must not invent alone-snap width
+    // natural 801.5 vs viewport 800 — within slack; must not invent alone-snap width
     expect(lastColumnFloorForFreezeSnapPx({
       preferredWidth: 120,
       viewportWidthPx: 800,
       freezeEdgeWidthPx: 200,
       leadingWidthPx: 681.5,
     })).toBe(120);
+  });
+});
+
+describe('freezeHorizontalBarLayoutPx', () => {
+  test('pads the freeze edge and keeps maxScroll aligned with the sheet', () => {
+    // viewport 1000, edge 250, sheet 1600 → track 750, spacer 1350
+    // maxScroll = 1350 - 750 = 850 = 1600 - 1000
+    expect(freezeHorizontalBarLayoutPx({
+      freezeEdgeWidthPx: 250,
+      viewportWidthPx: 1000,
+      sheetScrollWidthPx: 1600,
+    })).toEqual({
+      edgePadPx: 250, trailingPadPx: 0, trackWidthPx: 750, spacerWidthPx: 1350,
+    });
+  });
+
+  test('reserves trailing overview inset without changing maxScroll', () => {
+    // viewport 1000, edge 200, trailing 16, sheet 1500
+    // track 784, spacer 1284 → maxScroll 500 = 1500 - 1000
+    expect(freezeHorizontalBarLayoutPx({
+      freezeEdgeWidthPx: 200,
+      viewportWidthPx: 1000,
+      sheetScrollWidthPx: 1500,
+      trailingInsetPx: 16,
+    })).toEqual({
+      edgePadPx: 200, trailingPadPx: 16, trackWidthPx: 784, spacerWidthPx: 1284,
+    });
+  });
+
+  test('clamps edge pad when freeze is wider than the viewport', () => {
+    expect(freezeHorizontalBarLayoutPx({
+      freezeEdgeWidthPx: 900,
+      viewportWidthPx: 400,
+      sheetScrollWidthPx: 2000,
+    })).toEqual({
+      edgePadPx: 400, trailingPadPx: 0, trackWidthPx: 0, spacerWidthPx: 0,
+    });
   });
 });
 

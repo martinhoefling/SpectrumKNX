@@ -31,6 +31,10 @@ export interface ListColumnConfig {
    * - column id → freeze through that column
    */
   fixColumn: string | null;
+  /** Subtle vertical rules between columns (default on). */
+  columnSeparators: boolean;
+  /** Minimal horizontal inset for cell content (default on). */
+  contentPadding: boolean;
 }
 
 export interface QuickFilterViewState {
@@ -96,6 +100,8 @@ export function defaultColumnConfig(): ListColumnConfig {
     lineOrder: null,
     repeatBlank: [],
     fixColumn: null,
+    columnSeparators: true,
+    contentPadding: true,
   };
 }
 
@@ -107,6 +113,8 @@ function cloneColumnConfig(c: ListColumnConfig): ListColumnConfig {
     lineOrder: c.lineOrder === undefined ? null : cloneJson(c.lineOrder),
     repeatBlank: [...c.repeatBlank],
     fixColumn: c.fixColumn ?? null,
+    columnSeparators: c.columnSeparators !== false,
+    contentPadding: c.contentPadding !== false,
   };
 }
 
@@ -393,6 +401,8 @@ function sanitizeColumnConfig(v: unknown): ListColumnConfig {
     lineOrder: v.lineOrder === undefined ? null : cloneJson(v.lineOrder),
     repeatBlank: strArray(v.repeatBlank),
     fixColumn,
+    columnSeparators: typeof v.columnSeparators === 'boolean' ? v.columnSeparators : base.columnSeparators,
+    contentPadding: typeof v.contentPadding === 'boolean' ? v.contentPadding : base.contentPadding,
   };
 }
 

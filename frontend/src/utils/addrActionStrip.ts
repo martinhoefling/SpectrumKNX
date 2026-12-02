@@ -50,12 +50,13 @@ export function addrActionsMinColumnWidthPx(input: {
   /** Target send trigger sits in the left group beside the address. */
   withSend?: boolean;
   rootFs?: number;
+  /** Total horizontal cell padding (left + right), e.g. content-padding pref. */
+  padX?: number;
 }): number {
   const iconCount = input.iconCount;
   if (iconCount <= 0) return 0;
   const fs = input.rootFs ?? 16;
-  // cellPadding = '0.25rem 0' — no horizontal inset
-  const padX = 0;
+  const padX = Math.max(0, input.padX ?? 0);
   // CELL_LINE gap between left group and actions
   const lineGap = 0.4 * fs;
   const send = input.withSend
@@ -75,6 +76,8 @@ export function addrActionsFitInColumn(input: {
   /** Target send trigger sits in the left group beside the address. */
   withSend?: boolean;
   rootFs?: number;
+  /** Total horizontal cell padding (left + right), e.g. content-padding pref. */
+  padX?: number;
 }): boolean {
   if (input.iconCount <= 0) return false;
   return input.colWidthPx >= addrActionsMinColumnWidthPx(input);
