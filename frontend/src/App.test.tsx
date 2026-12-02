@@ -420,13 +420,27 @@ test('ears: add, rename, retarget and delete an additional list', async () => {
   expect(screen.getByRole('button', { name: 'Set Heating as target' })).toHaveAttribute('aria-pressed', 'true');
   expect(screen.getByRole('button', { name: 'Set Last Seen Values as target' })).toHaveAttribute('aria-pressed', 'false');
 
-  // Target icon: plain click retargets without selecting; Alt-click selects.
+  // Target icon: plain click on a non-target retargets without selecting.
   fireEvent.click(screen.getByRole('tab', { name: 'Last Seen Values' }));
   expect(earLabel(document.querySelector('[data-tt-panel-tabs] [role="tab"][aria-selected="true"]')!)).toBe('Last Seen Values');
   fireEvent.click(screen.getByRole('button', { name: 'Set Last Seen Values as target' }));
   expect(screen.getByRole('button', { name: 'Set Last Seen Values as target' })).toHaveAttribute('aria-pressed', 'true');
   expect(screen.getByRole('button', { name: 'Set Heating as target' })).toHaveAttribute('aria-pressed', 'false');
   expect(earLabel(document.querySelector('[data-tt-panel-tabs] [role="tab"][aria-selected="true"]')!)).toBe('Last Seen Values');
+
+  // Retarget to Heating without selecting it.
+  fireEvent.click(screen.getByRole('button', { name: 'Set Heating as target' }));
+  expect(screen.getByRole('button', { name: 'Set Heating as target' })).toHaveAttribute('aria-pressed', 'true');
+  expect(earLabel(document.querySelector('[data-tt-panel-tabs] [role="tab"][aria-selected="true"]')!)).toBe('Last Seen Values');
+  // Plain click on the already-active target selects that ear.
+  fireEvent.click(screen.getByRole('button', { name: 'Set Heating as target' }));
+  expect(earLabel(document.querySelector('[data-tt-panel-tabs] [role="tab"][aria-selected="true"]')!)).toBe('Heating');
+  expect(screen.getByRole('button', { name: 'Set Heating as target' })).toHaveAttribute('aria-pressed', 'true');
+
+  // Alt-click selects without retargeting.
+  fireEvent.click(screen.getByRole('button', { name: 'Set Last Seen Values as target' }));
+  expect(screen.getByRole('button', { name: 'Set Last Seen Values as target' })).toHaveAttribute('aria-pressed', 'true');
+  expect(earLabel(document.querySelector('[data-tt-panel-tabs] [role="tab"][aria-selected="true"]')!)).toBe('Heating');
   fireEvent.click(screen.getByRole('button', { name: 'Set Heating as target' }), { altKey: true });
   expect(earLabel(document.querySelector('[data-tt-panel-tabs] [role="tab"][aria-selected="true"]')!)).toBe('Heating');
   expect(screen.getByRole('button', { name: 'Set Last Seen Values as target' })).toHaveAttribute('aria-pressed', 'true');

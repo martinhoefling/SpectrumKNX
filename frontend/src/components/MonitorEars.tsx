@@ -52,6 +52,18 @@ const EAR_OVERLAP_PX = 5.6; // matches .tt-panel-tab + .tt-panel-tab { margin-le
 /** Target ear FLIP duration when + ↔ chevron reflows the strip. */
 const TARGET_EAR_FLIP_MS = 220;
 
+/**
+ * Survives MonitorEars remount when Ctrl-chevron selects another ear:
+ * TelegramTable keys by list id, so headerLeading (and these ears) remount
+ * and would otherwise drop in-component `manualChevron` back to +.
+ */
+let stickyManualChevron = false;
+
+/** Test helper: clear session sticky so suites do not leak chevron mode. */
+export function resetMonitorEarsStickyUiForTests(): void {
+  stickyManualChevron = false;
+}
+
 const fixedEarIcon = (view: MonitorView): typeof List => (
   view.type === 'visualizer' ? LineChart : List
 );
@@ -76,11 +88,16 @@ export function MonitorEars({
   const [menuBox, setMenuBox] = useState<{ top: number; left: number; width: number } | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
-  const [visibleExtraIds, setVisibleExtraIds] = useState<string[] | null>(null);
+  const [visibleExtraIds, setVisibleExtraIds] = useState<string[] | null>(() => {
+    if (!stickyManualChevron) return null;
+    const t = catalog.activeTargetId;
+    return catalog.views.some(v => !v.fixed && v.id === t) ? [t] : null;
+  });
   const [overflowExtraIds, setOverflowExtraIds] = useState<string[]>([]);
-  const [useOverflowChevron, setUseOverflowChevron] = useState(false);
+  // Seed from sticky so a remount after menu-pick/select does not flash "+".
+  const [useOverflowChevron, setUseOverflowChevron] = useState(stickyManualChevron);
   /** Ctrl-click "+": stay in chevron even when width would allow "+". */
-  const [manualChevron, setManualChevron] = useState(false);
+  const [manualChevron, setManualChevron] = useState(stickyManualChevron);
   /** Menu pick / New …: pin as target in the strip before App catalog catches up. */
   const [pinnedTargetId, setPinnedTargetId] = useState<string | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
@@ -91,7 +108,7 @@ export function MonitorEars({
   const renameInputRef = useRef<HTMLInputElement>(null);
   const renamingIdRef = useRef<string | null>(null);
   const pinnedTargetIdRef = useRef<string | null>(null);
-  const manualChevronRef = useRef(false);
+  const manualChevronRef = useRef(stickyManualChevron);
   /** True when pack would use chevron from width alone (blocks Ctrl reverse). */
   const autoChevronRef = useRef(false);
   const draftRef = useRef(draft);
@@ -113,6 +130,12 @@ export function MonitorEars({
   pinnedTargetIdRef.current = pinnedTargetId;
   manualChevronRef.current = manualChevron;
   draftRef.current = draft;
+
+  const setManualChevronMode = useCallback((on: boolean) => {
+    stickyManualChevron = on;
+    manualChevronRef.current = on;
+    setManualChevron(on);
+  }, []);
 
   // Fixed icon ears stay always. Every non-fixed view is an "extra" that can
   // overflow in chevron mode (including the protected default list).
@@ -277,15 +300,12 @@ export function MonitorEars({
       available = -1;
     }
 
-    // Chevron mode: only the (optimistic) target stays beside the fixed ears.
-    // Also force an in-progress rename so New … can open its name field.
-    const forceIds = [
-      pinnedTargetIdRef.current,
-      renamingIdRef.current,
-      catalog.activeTargetId,
-    ].filter((id): id is string => (
-      !!id && extras.some(v => v.id === id)
-    ));
+    // Chevron mode: solely the active target beside the fixed ears (optimistic
+    // pin wins until App catches up). New … rename pins that same id.
+    const targetId = pinnedTargetIdRef.current ?? catalog.activeTargetId;
+    const forceIds = (
+      targetId && extras.some(v => v.id === targetId) ? [targetId] : []
+    );
 
     const natural = packEarStripExtras({
       availableForExtrasPx: available,
@@ -298,9 +318,11 @@ export function MonitorEars({
     });
     // Width-driven chevron cannot be Ctrl-cleared; manual force can
     // (only with ≥2 extras — otherwise nothing meaningful hides).
+    // Always force-pack when manual: a remount after menu pick can briefly
+    // measure "all fit" while every extra is mounted for width cache.
     autoChevronRef.current = natural.useOverflowChevron;
     const allowManual = manualChevronRef.current && extras.length >= 2;
-    const packed = allowManual && !natural.useOverflowChevron
+    const packed = allowManual
       ? packEarStripExtras({
           availableForExtrasPx: available,
           extras: extras.map((v, i) => ({
@@ -350,9 +372,8 @@ export function MonitorEars({
   // Drop manual chevron when extras fall below two (delete / seed).
   useEffect(() => {
     if (extras.length >= 2 || !manualChevron) return;
-    manualChevronRef.current = false;
-    setManualChevron(false);
-  }, [extras.length, manualChevron]);
+    setManualChevronMode(false);
+  }, [extras.length, manualChevron, setManualChevronMode]);
 
   const schedulePack = useCallback(() => {
     if (packRafRef.current) return;
@@ -594,11 +615,12 @@ export function MonitorEars({
           aria-pressed={isTarget}
           aria-label={`Set ${view.name} as target`}
           title={isTarget
-            ? `${view.name} is the target. Alt-click selects this ear.`
+            ? `${view.name} is the target. Click selects this ear.`
             : `Make ${view.name} the target of the toggle buttons. Alt-click selects this ear.`}
           onClick={e => {
             e.stopPropagation();
-            if (e.altKey) selectEar(view.id);
+            // Already the target (or Alt): select the ear. Otherwise retarget only.
+            if (e.altKey || isTarget) selectEar(view.id);
             else onSetTarget(view.id);
           }}
         >
@@ -727,10 +749,36 @@ export function MonitorEars({
               closeChooser();
               if (!useOverflowChevron) {
                 // Manual chevron only when ≥2 extras can park in the menu.
-                if (extras.length >= 2) setManualChevron(true);
+                // Set the ref before pack — layout effect may not re-fire when
+                // only manualChevron flips (schedulePack identity is stable).
+                if (extras.length >= 2) {
+                  // Sticky first: selecting the target remounts TelegramTable
+                  // (and these ears via headerLeading) — in-component state
+                  // alone would reset to + before pack can stick.
+                  setManualChevronMode(true);
+                  // Target stays the strip ear: select it and park it first
+                  // after Visualization (catalog order, not only paint order).
+                  const stripTargetId = pinnedTargetIdRef.current ?? catalog.activeTargetId;
+                  const targetExtra = extras.find(v => v.id === stripTargetId);
+                  if (targetExtra) {
+                    if (catalog.activeViewId !== targetExtra.id) {
+                      selectEar(targetExtra.id);
+                    }
+                    const firstExtra = extras[0];
+                    if (
+                      onReorder
+                      && firstExtra
+                      && targetExtra.id !== firstExtra.id
+                    ) {
+                      onReorder(targetExtra.id, firstExtra.id, 'before');
+                    }
+                  }
+                  packStrip();
+                }
               } else if (!autoChevronRef.current) {
                 // Only clear manual chevron; width-forced chevron stays.
-                setManualChevron(false);
+                setManualChevronMode(false);
+                packStrip();
               }
               return;
             }
@@ -772,11 +820,25 @@ export function MonitorEars({
                   className="tt-panel-add-option"
                   onClick={() => {
                     closeChooser();
-                    // Menu pick (not "New …"): become target and pin as strip tab immediately.
+                    // Sticky BEFORE select: TelegramTable remounts ears via
+                    // headerLeading; without sticky, auto-chevron falls back to +.
+                    setManualChevronMode(true);
+                    // Menu pick (not "New …"): select, target, and park first
+                    // after Visualization (catalog order + strip pin).
                     pinnedTargetIdRef.current = id;
                     setPinnedTargetId(id);
                     onSetTarget(id);
                     selectEar(id);
+                    const firstExtra = extras[0];
+                    if (
+                      onReorder
+                      && firstExtra
+                      && id !== firstExtra.id
+                      && extras.some(v => v.id === id)
+                    ) {
+                      onReorder(id, firstExtra.id, 'before');
+                    }
+                    packStrip();
                   }}
                 >
                   <Crosshair
@@ -787,7 +849,7 @@ export function MonitorEars({
                   />
                   <span>{view.name}</span>
                 </button>
-                {!isTarget && canDelete && (
+                {canDelete && (
                   <button
                     type="button"
                     className="tt-panel-add-delete"
@@ -799,8 +861,7 @@ export function MonitorEars({
                       if (gesture === 'flash') { flashLoss(e.currentTarget); return; }
                       if (gesture !== 'delete') return;
                       // Keep chevron mode + menu open (width may fit again after delete).
-                      manualChevronRef.current = true;
-                      setManualChevron(true);
+                      setManualChevronMode(true);
                       onDelete(id);
                     }}
                   >

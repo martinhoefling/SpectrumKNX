@@ -360,8 +360,8 @@ interface TelegramTableProps {
   headerCenter?: ReactNode;
   headerTrailing?: ReactNode;
   /**
-   * Additional-view trash: absolute top-right of the list panel body
-   * (below the ear header). Does not reserve layout — content width unchanged.
+   * Additional-view trash: absolute top-right of the list chrome just below
+   * the ear header (stable across QI open/close). Does not reserve layout.
    */
   viewDeleteControl?: ReactNode;
 
@@ -6625,7 +6625,12 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
             <div
         ref={chromeRef}
         data-tt-chrome=""
-        style={{ flexShrink: 0, display: 'flex', flexDirection: 'column' }}
+        style={{
+          position: 'relative',
+          flexShrink: 0,
+          display: 'flex',
+          flexDirection: 'column',
+        }}
       >
       {(headerLeading != null || headerCenter != null || headerTrailing != null) && (
         <div
@@ -6936,23 +6941,6 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
           </div>
         </div>
         </div>
-        {infoShown && viewDeleteControl != null && (
-          <div
-            data-tt-view-delete=""
-            style={{
-              position: 'absolute',
-              top: 0,
-              right: 0,
-              zIndex: 13,
-              display: 'flex',
-              alignItems: 'flex-start',
-              justifyContent: 'flex-end',
-              pointerEvents: 'auto',
-            }}
-          >
-            {viewDeleteControl}
-          </div>
-        )}
         </div>
         </div></div>
       )}
@@ -7345,8 +7333,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
         </div>
       </div>
       </div>
-      {/* Trash (when QI is closed) on the top band; gear floats on the label
-          row — both absolute, no layout shift. */}
+      {/* Gear floats on the label row — absolute, no layout shift. */}
       <div
         data-tt-col-header-settings=""
         style={{
@@ -7359,23 +7346,6 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
           pointerEvents: 'none',
         }}
       >
-        <div
-          style={{
-            position: 'absolute',
-            // Sit above the gear (centered on the label row) — 28px trash
-            // from top:0 overlaps the gear's upper half in a 67px header.
-            top: -6,
-            right: 0,
-            width: 28,
-            height: 28,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            pointerEvents: !infoShown && viewDeleteControl != null ? 'auto' : 'none',
-          }}
-        >
-          {!infoShown && viewDeleteControl}
-        </div>
         <button
           ref={columnSettingsBtnRef}
           type="button"
@@ -7599,6 +7569,29 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
         </div>
         </div>
         </div></div>
+      )}
+      {/* Extra-view trash: one stable slot just below the ear header so QI
+          open/close does not move the control between bands. */}
+      {viewDeleteControl != null && (
+        <div
+          data-tt-view-delete=""
+          style={{
+            position: 'absolute',
+            top: (headerLeading != null || headerCenter != null || headerTrailing != null)
+              ? PANE_HEADER_H
+              : 0,
+            right: 0,
+            width: 28,
+            height: 28,
+            zIndex: 30,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            pointerEvents: 'auto',
+          }}
+        >
+          {viewDeleteControl}
+        </div>
       )}
       </div>
 
