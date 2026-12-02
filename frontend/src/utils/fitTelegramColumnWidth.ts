@@ -45,7 +45,7 @@ export function measureTextWidthPx(text: string, font: string): number {
   if (typeof document === 'undefined') return approx();
   if (/(?:^|\s)(?:\d*\.?\d+)(?:rem|em)(?:\s|$)/i.test(font)) return approx();
   measureCanvas ??= document.createElement('canvas');
-  let ctx: CanvasRenderingContext2D | null = null;
+  let ctx: CanvasRenderingContext2D | null;
   try {
     ctx = measureCanvas.getContext('2d');
   } catch {

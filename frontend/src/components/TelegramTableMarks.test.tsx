@@ -480,6 +480,13 @@ test('a goto time on an oldest-first list jumps toward the older side', () => {
 
 // ── Row icon rail (mark + colour) ────────────────────────────────────────────
 
+/** Sticky rail paints wash over opaque `--bg-dark` (see opaqueFreezeBackground). */
+const freezeRailBg = (wash?: string | null) => (
+  !wash || wash === 'transparent'
+    ? 'var(--bg-dark)'
+    : `linear-gradient(${wash}, ${wash}), var(--bg-dark)`
+);
+
 test('rail click toggles the rail mark without selecting the row', () => {
   const { container } = renderTable();
   fireEvent.click(rail(rows(container)[0]));
@@ -487,7 +494,7 @@ test('rail click toggles the rail mark without selecting the row', () => {
   expect(selected(container)).toEqual([false, false, false, false, false]);
   // Marked without a colour → grey rail; swatch stays empty (no fill).
   expect(rail(rows(container)[0]).style.background).toBe(
-    'color-mix(in srgb, var(--text-dim) 28%, transparent)',
+    freezeRailBg('color-mix(in srgb, var(--text-dim) 28%, transparent)'),
   );
   expect(swatch(rows(container)[0]).style.backgroundColor).toBe('transparent');
 
@@ -497,7 +504,7 @@ test('rail click toggles the rail mark without selecting the row', () => {
 
   fireEvent.click(rail(rows(container)[0]));
   expect(railMarked(container)).toEqual([false, false, true, false, false]);
-  expect(rail(rows(container)[0]).style.background).toBe('');
+  expect(rail(rows(container)[0]).style.background).toBe(freezeRailBg());
 });
 
 test('mouse selection tints the rail like the cells wash when the row is not marked', () => {
@@ -507,15 +514,15 @@ test('mouse selection tints the rail like the cells wash when the row is not mar
   expect(railMarked(container)[1]).toBe(false);
   // Latest selected → stronger wash on the rail too.
   expect(rail(rows(container)[1]).style.background).toBe(
-    'color-mix(in srgb, var(--accent-primary) 34%, transparent)',
+    freezeRailBg('color-mix(in srgb, var(--accent-primary) 34%, transparent)'),
   );
 
   fireEvent.click(rows(container)[3], { ctrlKey: true });
   expect(rail(rows(container)[1]).style.background).toBe(
-    'color-mix(in srgb, var(--accent-primary) 16%, transparent)',
+    freezeRailBg('color-mix(in srgb, var(--accent-primary) 16%, transparent)'),
   );
   expect(rail(rows(container)[3]).style.background).toBe(
-    'color-mix(in srgb, var(--accent-primary) 34%, transparent)',
+    freezeRailBg('color-mix(in srgb, var(--accent-primary) 34%, transparent)'),
   );
   // Selection change does not create rail marks.
   expect(railMarked(container)).toEqual([false, false, false, false, false]);
@@ -527,11 +534,11 @@ test('existing rail marks keep their tint when the selection moves', () => {
   fireEvent.click(rows(container)[2]); // select another row
   expect(railMarked(container)[0]).toBe(true);
   expect(rail(rows(container)[0]).style.background).toBe(
-    'color-mix(in srgb, var(--text-dim) 28%, transparent)',
+    freezeRailBg('color-mix(in srgb, var(--text-dim) 28%, transparent)'),
   );
   expect(selected(container)[2]).toBe(true);
   expect(rail(rows(container)[2]).style.background).toBe(
-    'color-mix(in srgb, var(--accent-primary) 34%, transparent)',
+    freezeRailBg('color-mix(in srgb, var(--accent-primary) 34%, transparent)'),
   );
 });
 
@@ -584,7 +591,7 @@ test('rail tint uses the row colour only while marked; colour alone does not tin
   fireEvent.click(rail(rows(container)[1])); // unmark, colour stays
   expect(railMarked(container)[1]).toBe(false);
   expect(swatch(rows(container)[1]).style.backgroundColor).not.toBe('transparent');
-  expect(rail(rows(container)[1]).style.background).toBe('');
+  expect(rail(rows(container)[1]).style.background).toBe(freezeRailBg());
 });
 
 test('rail mark on a selected row applies to the whole selection', () => {

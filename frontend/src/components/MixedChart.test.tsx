@@ -139,8 +139,11 @@ describe('MixedChart', () => {
 
     it('names each GA, outside the chart area that pauses on a click', () => {
       renderChart();
-      expect(screen.getByText('Temperature')).toHaveAttribute('title', 'Temperature (1/1/1)');
-      expect(screen.getByText('Temperature').closest('[data-chart-root]')).toBeNull();
+      const name = screen.getByText('Temperature');
+      expect(name.closest('[data-legend-name]')).toBeTruthy();
+      // Name lives in the legend strip, not inside the uPlot hit area.
+      expect(name.closest('[data-chart-root]')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Hide Temperature' })).toBeInTheDocument();
     });
 
     it('hides and shows a series with its dot', () => {

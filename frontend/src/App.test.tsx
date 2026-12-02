@@ -4,9 +4,14 @@ import React from 'react';
 import App from './App';
 import { makeTelegram } from './test/telegramFactory';
 import { rebuildGaReadResponseIndex } from './utils/groupValueEvents';
-import { FIXED_VISU_ID } from './utils/monitorViews';
+import { FIXED_VISU_ID, findView } from './utils/monitorViews';
 import { patchVisuView } from './utils/monitorCatalogState';
 import { DEFAULT_UI_STATE, UI_STORAGE_KEY, loadUiState, saveUiState } from './utils/uiState';
+
+/** Ear name from aria-label (title may append " — drag to reorder"). */
+const earLabel = (el: Element) => el.getAttribute('aria-label') ?? el.getAttribute('title');
+const earLabels = (root: ParentNode = document) =>
+  [...root.querySelectorAll('[data-tt-panel-tabs] [role="tab"]')].map(earLabel);
 
 /**
  * Starts the app with the filter master off for this test (explicit unfiltered
@@ -170,7 +175,7 @@ test('shows workspace tabs with the monitor list active by default (#374)', asyn
   expect(screen.getByRole('tab', { name: 'Monitor' })).toHaveAttribute('aria-selected', 'true');
   // List / Visualization / Last Seen stay as ears inside the monitor.
   const listTabs = document.querySelector('[data-tt-header] [data-tt-panel-tabs]')!;
-  expect([...listTabs.querySelectorAll('[role="tab"]')].map(t => t.getAttribute('title'))).toEqual([
+  expect(earLabels(listTabs)).toEqual([
     'Telegram List',
     'Visualization',
     'Last Seen Values',
@@ -360,7 +365,10 @@ test('companion mode warns while Home Assistant\'s store holds pre-UTC timestamp
 test('Back and Forward step through panel changes', async () => {
   window.history.replaceState(null, '', '/');
   render(<App />);
-  const selected = () => document.querySelector('[data-tt-panel-tabs] [role="tab"][aria-selected="true"]')?.getAttribute('title');
+  const selected = () => {
+    const el = document.querySelector('[data-tt-panel-tabs] [role="tab"][aria-selected="true"]');
+    return el ? earLabel(el) : null;
+  };
   await screen.findAllByRole('tab');
   // Let the first sync pass: it only tidies the URL and adds no entry.
   await act(() => new Promise(r => setTimeout(r, 600)));
@@ -388,8 +396,7 @@ test('ears: add, rename, retarget and delete an additional list', async () => {
   window.history.replaceState(null, '', '/');
   render(<App />);
   await screen.findAllByRole('tab');
-  const ears = () => [...document.querySelectorAll('[data-tt-panel-tabs] [role="tab"]')].map(t => t.getAttribute('title'));
-  expect(ears()).toEqual(['Telegram List', 'Visualization', 'Last Seen Values']);
+  expect(earLabels()).toEqual(['Telegram List', 'Visualization', 'Last Seen Values']);
 
   // Protected: no trash on non-deletable ears.
   fireEvent.click(screen.getByRole('tab', { name: 'Last Seen Values' }));
@@ -397,9 +404,9 @@ test('ears: add, rename, retarget and delete an additional list', async () => {
 
   fireEvent.click(screen.getByRole('button', { name: 'Add view' }));
   fireEvent.click(screen.getByRole('menuitem', { name: 'New Telegram List' }));
-  await waitFor(() => expect(ears()).toHaveLength(4));
-  const added = ears()[3]!;
-  expect(document.querySelector('[data-tt-panel-tabs] [role="tab"][aria-selected="true"]')?.getAttribute('title')).toBe(added);
+  await waitFor(() => expect(earLabels()).toHaveLength(4));
+  const added = earLabels()[3]!;
+  expect(earLabel(document.querySelector('[data-tt-panel-tabs] [role="tab"][aria-selected="true"]')!)).toBe(added);
 
   // New ear opens with the name field focused.
   const input = await screen.findByRole('textbox', { name: `Rename ${added}` });
@@ -407,7 +414,7 @@ test('ears: add, rename, retarget and delete an additional list', async () => {
   fireEvent.change(input, { target: { value: 'Heating' } });
   expect(input.style.width).toBe('8ch');
   fireEvent.keyDown(input, { key: 'Enter' });
-  await waitFor(() => expect(ears()[3]).toBe('Heating'));
+  await waitFor(() => expect(earLabels()[3]).toBe('Heating'));
 
   // New ear becomes the active target automatically.
   expect(screen.getByRole('button', { name: 'Set Heating as target' })).toHaveAttribute('aria-pressed', 'true');
@@ -415,22 +422,22 @@ test('ears: add, rename, retarget and delete an additional list', async () => {
 
   // Target icon: plain click retargets without selecting; Alt-click selects.
   fireEvent.click(screen.getByRole('tab', { name: 'Last Seen Values' }));
-  expect(document.querySelector('[data-tt-panel-tabs] [role="tab"][aria-selected="true"]')?.getAttribute('title')).toBe('Last Seen Values');
+  expect(earLabel(document.querySelector('[data-tt-panel-tabs] [role="tab"][aria-selected="true"]')!)).toBe('Last Seen Values');
   fireEvent.click(screen.getByRole('button', { name: 'Set Last Seen Values as target' }));
   expect(screen.getByRole('button', { name: 'Set Last Seen Values as target' })).toHaveAttribute('aria-pressed', 'true');
   expect(screen.getByRole('button', { name: 'Set Heating as target' })).toHaveAttribute('aria-pressed', 'false');
-  expect(document.querySelector('[data-tt-panel-tabs] [role="tab"][aria-selected="true"]')?.getAttribute('title')).toBe('Last Seen Values');
+  expect(earLabel(document.querySelector('[data-tt-panel-tabs] [role="tab"][aria-selected="true"]')!)).toBe('Last Seen Values');
   fireEvent.click(screen.getByRole('button', { name: 'Set Heating as target' }), { altKey: true });
-  expect(document.querySelector('[data-tt-panel-tabs] [role="tab"][aria-selected="true"]')?.getAttribute('title')).toBe('Heating');
+  expect(earLabel(document.querySelector('[data-tt-panel-tabs] [role="tab"][aria-selected="true"]')!)).toBe('Heating');
   expect(screen.getByRole('button', { name: 'Set Last Seen Values as target' })).toHaveAttribute('aria-pressed', 'true');
 
   // Destructive: plain click flashes; Alt deletes and falls back left to Last Seen Values.
   const del = screen.getByRole('button', { name: 'Delete Heating' });
   fireEvent.click(del);
-  expect(ears()).toContain('Heating');
+  expect(earLabels()).toContain('Heating');
   fireEvent.click(del, { altKey: true });
-  await waitFor(() => expect(ears()).toEqual(['Telegram List', 'Visualization', 'Last Seen Values']));
-  expect(document.querySelector('[data-tt-panel-tabs] [role="tab"][aria-selected="true"]')?.getAttribute('title')).toBe('Last Seen Values');
+  await waitFor(() => expect(earLabels()).toEqual(['Telegram List', 'Visualization', 'Last Seen Values']));
+  expect(earLabel(document.querySelector('[data-tt-panel-tabs] [role="tab"][aria-selected="true"]')!)).toBe('Last Seen Values');
   expect(screen.getByRole('button', { name: 'Set Last Seen Values as target' })).toHaveAttribute('aria-pressed', 'true');
 });
 
@@ -581,6 +588,7 @@ test('opening a shared view link leaves the stored plot and master switch alone'
   // Past the 500 ms debounce of the UI-state save.
   await act(() => new Promise<void>(r => setTimeout(r, 800)));
   const stored = loadUiState();
-  expect(stored?.focusVisualizedGas).toEqual(['1/1/1']);
+  // Catalog is SoT (A2); shared-link plot must not overwrite the stored visu.
+  expect(findView(stored!.monitorCatalog, FIXED_VISU_ID)?.visu?.plot).toEqual(['1/1/1']);
   expect(stored?.filtersEnabled).toBe(false);
 });

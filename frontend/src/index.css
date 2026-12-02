@@ -1060,7 +1060,7 @@ button[data-bus-pulse="Outgoing"] {
 
 
 
-/* Chart bottom-edge resize handle — shared by MixedChart / Timeline / EventDots (A4). */
+/* Chart bottom-edge resize handle â€” shared by MixedChart / Timeline / EventDots (A4). */
 .chart-resize-handle {
   position: absolute;
   left: 0;

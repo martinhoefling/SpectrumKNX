@@ -23,3 +23,16 @@ if (typeof globalThis.ResizeObserver === 'undefined') {
     disconnect() {}
   } as unknown as typeof ResizeObserver;
 }
+
+// jsdom has no IntersectionObserver; Visualizer charts use it for in-view keys.
+if (typeof globalThis.IntersectionObserver === 'undefined') {
+  globalThis.IntersectionObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+    takeRecords(): IntersectionObserverEntry[] { return []; }
+    root: Element | Document | null = null;
+    rootMargin = '';
+    thresholds: ReadonlyArray<number> = [];
+  } as unknown as typeof IntersectionObserver;
+}

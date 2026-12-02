@@ -72,13 +72,52 @@ export interface UiSessionState {
    *
    * The catalog is the source of truth for per-list state (quick filter,
    * Focus-Filter, follow/anchor, column config) and per-visu state (plot,
-   * zoom). The legacy top-level fields above stay for the Focus pane's own
-   * state and as the migration source for pre-v3 payloads; `focusLastSeen*`
-   * is kept for the transition and is no longer read once a catalog exists.
-   * `activeViewId` is also owned by the workspace URL; persisting it here
-   * serves Home Assistant (iframe) restarts.
+   * zoom). On **save** (A2) those concerns are not mirrored into the legacy
+   * top-level fields — writers use {@link composeUiSessionState}. On **load**,
+   * the top-level fields remain as the migration source for pre-v3 payloads
+   * and incomplete v3 blobs. Focus-pane chrome (pins, search, compact) stays
+   * top-level. `activeViewId` is also owned by the workspace URL; persisting
+   * it in the catalog serves Home Assistant (iframe) restarts.
    */
   monitorCatalog: MonitorCatalog;
+}
+
+/**
+ * Session fields App owns outside the catalog (Focus-pane chrome, layout
+ * toggles, searches). Catalog-owned mirrors are filled from
+ * {@link DEFAULT_UI_STATE} so saves do not dual-write live list/visu state.
+ */
+export type UiSessionPersistInput = Pick<
+  UiSessionState,
+  | 'infoBarOpen'
+  | 'sendPanelOpen'
+  | 'statsSearch'
+  | 'buildingSearch'
+  | 'lastSeenLimit'
+  | 'lastSeenLive'
+  | 'filtersEnabled'
+  | 'focusOpen'
+  | 'focusTab'
+  | 'focusGas'
+  | 'focusDevices'
+  | 'focusGaSearch'
+  | 'focusDeviceSearch'
+  | 'focusGaCompact'
+  | 'focusDeviceCompact'
+  | 'focusGaVerdichten'
+  | 'focusDeviceVerdichten'
+  | 'monitorCatalog'
+>;
+
+/** Builds a full {@link UiSessionState} for `saveUiState` without catalog mirrors (A2). */
+export function composeUiSessionState(input: UiSessionPersistInput): UiSessionState {
+  return {
+    ...DEFAULT_UI_STATE,
+    ...input,
+    // Always empty: migrated into the protected list's Focus-Filter long ago.
+    focusLastSeenGas: [],
+    focusLastSeenDevices: [],
+  };
 }
 
 export const DEFAULT_UI_STATE: UiSessionState = {

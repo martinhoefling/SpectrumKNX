@@ -18,6 +18,7 @@ import {
 import {
   loadUiState,
   saveUiState,
+  composeUiSessionState,
   DEFAULT_UI_STATE,
 } from './utils/uiState';
 import {
@@ -48,7 +49,6 @@ import {
   setTargetAddresses,
   targetAddressLists,
 } from './utils/monitorCatalogState';
-import type { QuickPatterns, QuickFilterColumnEnabled } from './utils/quickFilter';
 import { LIST_ACCESSORS, useListSetter, useViewSetter } from './utils/monitorViewAccessors';
 import { useMonitorCatalog } from './hooks/useMonitorCatalog';
 import { useDebouncedEffect } from './hooks/useDebouncedEffect';
@@ -291,7 +291,6 @@ function App() {
     listCtx,
     visuCtxId,
     visuCtx,
-    fixedVisu,
     fixedList,
     targetName,
     targetLists,
@@ -1004,22 +1003,11 @@ function App() {
       const keep = findView(initialUiState.monitorCatalog, FIXED_VISU_ID)?.visu?.plot ?? [];
       monitorCatalog = patchVisuView(monitorCatalog, FIXED_VISU_ID, v => ({ ...v, plot: keep }));
     }
-    // The top-level fields mirror the fixed list / visualization (the
-    // catalog is authoritative; they keep older payload readers working).
-    const mirrorList = findView(monitorCatalog, FIXED_LIST_ID)?.list ?? listCtx;
-    const mirrorVisu = findView(monitorCatalog, FIXED_VISU_ID)?.visu ?? fixedVisu;
-    saveUiState({
-      quickFilter: {
-        open: mirrorList.quickFilter.open,
-        enabled: mirrorList.quickFilter.enabled,
-        patterns: mirrorList.quickFilter.patterns as QuickPatterns,
-        columnEnabled: mirrorList.quickFilter.columnEnabled as QuickFilterColumnEnabled,
-      },
-      listFollow: mirrorList.listFollow,
-      listAnchorKey: mirrorList.listAnchorKey,
+    // Catalog owns QF / Focus-Filter / plot / zoom — do not mirror them into
+    // top-level uiState fields on save (A2). Focus-pane chrome stays top-level.
+    saveUiState(composeUiSessionState({
       infoBarOpen,
       sendPanelOpen: !shared && serverConfigLoaded ? isSendOpen : initialUiState.sendPanelOpen,
-      zoomRange: mirrorVisu.zoomRange,
       statsSearch,
       buildingSearch,
       lastSeenLimit: initialUiState.lastSeenLimit,
@@ -1035,21 +1023,10 @@ function App() {
       focusDeviceCompact,
       focusGaVerdichten,
       focusDeviceVerdichten,
-      focusFilterGas: mirrorList.focusFilterGas,
-      focusFilterDevices: mirrorList.focusFilterDevices,
-      sourceFocusOn: mirrorList.sourceFocusOn,
-      targetFocusOn: mirrorList.targetFocusOn,
-      focusVisualizedGas: mirrorVisu.plot,
-      visualizedDevices: mirrorVisu.visualizedDevices,
-      // Migrated into the protected list's Focus-Filter (catalog).
-      focusLastSeenGas: [],
-      focusLastSeenDevices: [],
       monitorCatalog,
-    });
+    }));
   }, [
     catalog,
-    listCtx,
-    fixedVisu,
     listAnchorKey,
     infoBarOpen,
     isSendOpen,

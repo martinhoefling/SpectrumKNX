@@ -10,6 +10,7 @@ import {
 import {
   saveUiState,
   loadUiState,
+  composeUiSessionState,
   DEFAULT_UI_STATE,
   UI_STORAGE_KEY,
   type UiSessionState,
@@ -137,6 +138,72 @@ test('round-trips a v3 catalog and writes version 3', () => {
   const loaded = loadUiState()!;
   expect(loaded.monitorCatalog).toEqual(catalog);
   expect(loaded.monitorCatalog.views.map(v => v.type)).toEqual(['list', 'visualizer', 'list', 'visualizer']);
+});
+
+test('composeUiSessionState keeps Focus chrome and drops catalog mirrors (A2)', () => {
+  const fixed = findView(DEFAULT_UI_STATE.monitorCatalog, FIXED_LIST_ID)!;
+  const catalog = updateView(DEFAULT_UI_STATE.monitorCatalog, FIXED_LIST_ID, {
+    list: {
+      ...fixed.list!,
+      quickFilter: { ...fixed.list!.quickFilter, open: true, enabled: true },
+      focusFilterGas: ['9/9/9'],
+      listFollow: false,
+      listAnchorKey: 'live-anchor',
+      sourceFocusOn: true,
+      targetFocusOn: true,
+    },
+  });
+  const composed = composeUiSessionState({
+    infoBarOpen: true,
+    sendPanelOpen: true,
+    statsSearch: 's',
+    buildingSearch: 'b',
+    lastSeenLimit: 50,
+    lastSeenLive: false,
+    filtersEnabled: false,
+    focusOpen: true,
+    focusTab: 'pa',
+    focusGas: ['1/2/3'],
+    focusDevices: ['1.1.1'],
+    focusGaSearch: 'ga',
+    focusDeviceSearch: 'pa',
+    focusGaCompact: true,
+    focusDeviceCompact: true,
+    focusGaVerdichten: true,
+    focusDeviceVerdichten: true,
+    monitorCatalog: catalog,
+  });
+
+  expect(composed.monitorCatalog).toEqual(catalog);
+  expect(composed.focusOpen).toBe(true);
+  expect(composed.focusGas).toEqual(['1/2/3']);
+  expect(composed.infoBarOpen).toBe(true);
+  expect(composed.sendPanelOpen).toBe(true);
+  expect(composed.statsSearch).toBe('s');
+  expect(composed.buildingSearch).toBe('b');
+  expect(composed.lastSeenLimit).toBe(50);
+  expect(composed.lastSeenLive).toBe(false);
+  expect(composed.filtersEnabled).toBe(false);
+  // Catalog-owned top-level slots stay at defaults — not mirrored from catalog.
+  expect(composed.quickFilter).toEqual(DEFAULT_UI_STATE.quickFilter);
+  expect(composed.listFollow).toBe(DEFAULT_UI_STATE.listFollow);
+  expect(composed.listAnchorKey).toBe(DEFAULT_UI_STATE.listAnchorKey);
+  expect(composed.zoomRange).toBe(DEFAULT_UI_STATE.zoomRange);
+  expect(composed.focusFilterGas).toEqual([]);
+  expect(composed.focusFilterDevices).toEqual([]);
+  expect(composed.sourceFocusOn).toBe(false);
+  expect(composed.targetFocusOn).toBe(false);
+  expect(composed.focusVisualizedGas).toEqual([]);
+  expect(composed.visualizedDevices).toEqual([]);
+  expect(composed.focusLastSeenGas).toEqual([]);
+  expect(composed.focusLastSeenDevices).toEqual([]);
+
+  saveUiState(composed);
+  const loaded = loadUiState()!;
+  expect(findView(loaded.monitorCatalog, FIXED_LIST_ID)!.list!.focusFilterGas).toEqual(['9/9/9']);
+  expect(findView(loaded.monitorCatalog, FIXED_LIST_ID)!.list!.quickFilter.enabled).toBe(true);
+  expect(loaded.quickFilter).toEqual(DEFAULT_UI_STATE.quickFilter);
+  expect(loaded.focusFilterGas).toEqual([]);
 });
 
 test('a v3 payload without a catalog is seeded from the legacy fields', () => {

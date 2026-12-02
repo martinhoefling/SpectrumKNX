@@ -26,8 +26,8 @@ function roundWidths(
   rowWidth: number,
 ): MonitorRowLayout {
   let c = Math.max(0, Math.round(center));
-  let fl = filter == null ? null : Math.max(0, Math.round(filter));
-  let fo = focus == null ? null : Math.max(0, Math.round(focus));
+  const fl = filter == null ? null : Math.max(0, Math.round(filter));
+  const fo = focus == null ? null : Math.max(0, Math.round(focus));
   const sum = c + (fl ?? 0) + (fo ?? 0);
   const drift = rowWidth - sum;
   if (drift !== 0) c = Math.max(0, c + drift);
@@ -179,10 +179,9 @@ export function resizeMonitorRow(input: {
       focus == null ? null : { width: focus, min: input.focusMin },
       need,
     );
-    const got = need - pulled.remaining;
     filter = pulled.filter;
     focus = pulled.focus;
-    center += got;
+    // Center is recomputed from the row width after side shrink below.
   }
 
   // Guarantee side mins even if the row is too narrow (center absorbs).

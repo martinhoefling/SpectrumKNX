@@ -436,7 +436,7 @@ describe('MonitorEars', () => {
   });
 
   test('all extras including Last Seen drag-reorder', async () => {
-    let catalog = catalogWithExtras(2);
+    const catalog = catalogWithExtras(2);
     const extras = catalog.views.filter(v => !v.fixed);
     expect(extras.length).toBe(3);
     const [first, a, b] = extras;
