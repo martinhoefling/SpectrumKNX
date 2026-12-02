@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback, type Dispatch, type SetStateAction } from 'react';
+import { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useWebSocket, type Telegram, type ConnectionStateEvent } from './hooks/useWebSocket';
 import { parseViewUrl } from './utils/viewUrl';
@@ -31,12 +31,8 @@ import {
   renameView,
   reorderExtraView,
   setActiveTarget,
-  type ListViewState,
-  type MonitorCatalog,
   type MonitorViewType,
-  type QuickFilterViewState,
   type ReorderSide,
-  type VisuViewState,
 } from './utils/monitorViews';
 import {
   HISTORY_LIST_ID,
@@ -47,17 +43,18 @@ import {
 } from './utils/listColumnPrefs';
 import type { ListColumnConfig } from './utils/monitorViews';
 import {
-  initMonitorCatalog,
-  patchListView,
   patchVisuView,
   readHistoryVisibleColumns,
   setTargetAddresses,
   targetAddressLists,
 } from './utils/monitorCatalogState';
 import type { QuickPatterns, QuickFilterColumnEnabled } from './utils/quickFilter';
+import { LIST_ACCESSORS, useListSetter, useViewSetter } from './utils/monitorViewAccessors';
+import { useMonitorCatalog } from './hooks/useMonitorCatalog';
+import { useDebouncedEffect } from './hooks/useDebouncedEffect';
 import { MonitorTargetNameContext } from './components/monitorTargetContext';
 import { DeviceStatusOverlay } from './components/DeviceStatusOverlay';
-import { TelegramTable, type SortConfig, type SortKey, type ListGotoRequest } from './components/TelegramTable';
+import { TelegramTable, type SortKey, type ListGotoRequest } from './components/TelegramTable';
 import { ViewDeleteButton } from './components/ViewDeleteButton';
 import { anchorKey } from './utils/anchorKey';
 import {
@@ -68,7 +65,6 @@ import {
   listAnchorOfView,
   switchActiveView,
 } from './utils/viewSwitch';
-import { PERSIST_DEBOUNCE_MS } from './utils/persistDebounce';
 import {
   EMPTY_LIST_SELECTION_MAP,
   LIST_SELECTION_ACCESSORS,
@@ -273,78 +269,6 @@ const formatSettingsDate = (value?: string | null): string | null => {
   return Number.isNaN(d.getTime()) ? value : d.toLocaleString();
 };
 
-// ── Working-context accessors ──────────────────────────────────────────────
-// The catalog owns every per-view value; App reads the shown list / visu and
-// writes it back through these (value reader + immutable patcher per field).
-interface ViewAccessor<S, T> {
-  get: (s: S) => T;
-  set: (s: S, v: T) => S;
-}
-const listField = <T,>(
-  get: (l: ListViewState) => T,
-  set: (l: ListViewState, v: T) => ListViewState,
-): ViewAccessor<ListViewState, T> => ({ get, set });
-const quickField = <K extends keyof QuickFilterViewState>(key: K): ViewAccessor<ListViewState, QuickFilterViewState[K]> => ({
-  get: l => l.quickFilter[key],
-  set: (l, v) => (Object.is(l.quickFilter[key], v) ? l : { ...l, quickFilter: { ...l.quickFilter, [key]: v } }),
-});
-const boolListField = (prop: 'listFollow' | 'sourceFocusOn' | 'targetFocusOn'): ViewAccessor<ListViewState, boolean> => listField(
-  l => l[prop],
-  (l, v) => (l[prop] === v ? l : { ...l, [prop]: v }),
-);
-const arrayListField = (prop: 'focusFilterGas' | 'focusFilterDevices'): ViewAccessor<ListViewState, string[]> => listField(
-  l => l[prop],
-  (l, v) => (l[prop] === v ? l : { ...l, [prop]: v }),
-);
-const LIST_ACCESSORS = {
-  quickOpen: quickField('open'),
-  quickEnabled: quickField('enabled'),
-  quickPatterns: quickField('patterns') as unknown as ViewAccessor<ListViewState, QuickPatterns>,
-  quickColumnEnabled: quickField('columnEnabled') as unknown as ViewAccessor<ListViewState, QuickFilterColumnEnabled>,
-  follow: boolListField('listFollow'),
-  focusFilterGas: arrayListField('focusFilterGas'),
-  focusFilterDevices: arrayListField('focusFilterDevices'),
-  sourceFocusOn: boolListField('sourceFocusOn'),
-  targetFocusOn: boolListField('targetFocusOn'),
-  sort: {
-    get: (l: ListViewState) => l.sort ?? readSortConfigPref(),
-    set: (l: ListViewState, sort: SortConfig) => (l.sort === sort ? l : { ...l, sort }),
-  } satisfies ViewAccessor<ListViewState, SortConfig>,
-};
-const visuField = <K extends keyof VisuViewState>(key: K): ViewAccessor<VisuViewState, VisuViewState[K]> => ({
-  get: v => v[key],
-  set: (v, x) => (Object.is(v[key], x) ? v : { ...v, [key]: x }),
-});
-const VISU_ACCESSORS = {
-  plot: visuField('plot'),
-  visualizedDevices: visuField('visualizedDevices'),
-  zoom: visuField('zoomRange'),
-};
-
-function useViewSetter<S, T>(
-  patch: (id: string, fn: (s: S) => S) => void,
-  id: string,
-  acc: ViewAccessor<S, T>,
-): Dispatch<SetStateAction<T>> {
-  return useCallback((value: SetStateAction<T>) => {
-    patch(id, s => {
-      const prev = acc.get(s);
-      const next = typeof value === 'function' ? (value as (p: T) => T)(prev) : value;
-      return Object.is(prev, next) ? s : acc.set(s, next);
-    });
-  }, [patch, id, acc]);
-}
-const useListSetter = <T,>(
-  patch: (id: string, fn: (l: ListViewState) => ListViewState) => void,
-  id: string,
-  acc: ViewAccessor<ListViewState, T>,
-) => useViewSetter(patch, id, acc);
-const useVisuSetter = <T,>(
-  patch: (id: string, fn: (v: VisuViewState) => VisuViewState) => void,
-  id: string,
-  acc: ViewAccessor<VisuViewState, T>,
-) => useViewSetter(patch, id, acc);
-
 function App() {
   const [theme, setTheme] = useTheme();
   // A view shared via URL (#150) starts on the History tab with its filters applied.
@@ -356,48 +280,54 @@ function App() {
     initialView ? null : isEmbedded() ? loadWorkspace() : parseMonitorSearch(window.location.search),
   );
   const [initialUiState] = useState(() => loadUiState() ?? DEFAULT_UI_STATE);
-  // Multi-view monitor catalog: the fixed list / visualization, the protected
-  // "Last Seen Values" list and any added ears. It owns the per-list working
-  // state (quick filter, Focus-Filter, follow, columns) and per-visu state
-  // (plot, zoom); the list / visu being shown is the "context" those App-level
-  // values below read and write (the fixed list when a visualization is shown).
-  const [catalog, setCatalog] = useState<MonitorCatalog>(() => initMonitorCatalog({
+  // Multi-view catalog + shown list/visu context (C2).
+  const {
+    catalog,
+    setCatalog,
+    catalogRef,
+    activeView,
+    isVisualizerOpen,
+    listCtxId,
+    listCtx,
+    visuCtxId,
+    visuCtx,
+    fixedVisu,
+    fixedList,
+    targetName,
+    targetLists,
+    patchList,
+    patchVisu,
+    quickFilterOpen,
+    quickFilterEnabled,
+    quickPatterns,
+    quickColumnEnabled,
+    listFollow,
+    setQuickFilterOpen,
+    setQuickFilterEnabled,
+    setQuickPatterns,
+    setQuickColumnEnabled,
+    setListFollow,
+    setFocusFilterGas,
+    setFocusFilterDevices,
+    setSourceFocusOn,
+    setTargetFocusOn,
+    setFixedFocusFilterGas,
+    setFixedFocusFilterDevices,
+    setFixedSourceFocusOn,
+    setFixedTargetFocusOn,
+    zoomRange,
+    setZoomRange,
+    selectedVisualizationTargets,
+    setSelectedVisualizationTargets,
+    visualizedDevices,
+    setVisualizedDevices,
+  } = useMonitorCatalog({
     catalog: initialUiState.monitorCatalog,
     workspace: initialWorkspace,
     sharedPlot: initialView?.plot ?? null,
     shared: initialView != null,
     embedded: isEmbedded(),
-  }));
-  const catalogRef = useRef(catalog);
-  useEffect(() => { catalogRef.current = catalog; });
-  const activeView = findView(catalog, catalog.activeViewId) ?? findView(catalog, FIXED_LIST_ID)!;
-  const isVisualizerOpen = activeView.type === 'visualizer';
-  const listCtxId = activeView.type === 'list' ? activeView.id : FIXED_LIST_ID;
-  const listCtx = findView(catalog, listCtxId)!.list!;
-  const visuCtxId = isVisualizerOpen ? activeView.id : FIXED_VISU_ID;
-  const visuCtx = findView(catalog, visuCtxId)!.visu!;
-  const fixedVisu = findView(catalog, FIXED_VISU_ID)!.visu!;
-  const targetView = findView(catalog, catalog.activeTargetId);
-  const targetName = targetView?.name ?? 'Target';
-  const targetLists = targetAddressLists(catalog);
-  const patchList = useCallback(
-    (id: string, fn: (l: ListViewState) => ListViewState) => setCatalog(c => patchListView(c, id, fn)),
-    [],
-  );
-  const patchVisu = useCallback(
-    (id: string, fn: (v: VisuViewState) => VisuViewState) => setCatalog(c => patchVisuView(c, id, fn)),
-    [],
-  );
-  const quickFilterOpen = listCtx.quickFilter.open;
-  const quickFilterEnabled = listCtx.quickFilter.enabled;
-  const quickPatterns = listCtx.quickFilter.patterns as QuickPatterns;
-  const quickColumnEnabled = listCtx.quickFilter.columnEnabled as QuickFilterColumnEnabled;
-  const listFollow = listCtx.listFollow;
-  const setQuickFilterOpen = useListSetter(patchList, listCtxId, LIST_ACCESSORS.quickOpen);
-  const setQuickFilterEnabled = useListSetter(patchList, listCtxId, LIST_ACCESSORS.quickEnabled);
-  const setQuickPatterns = useListSetter(patchList, listCtxId, LIST_ACCESSORS.quickPatterns);
-  const setQuickColumnEnabled = useListSetter(patchList, listCtxId, LIST_ACCESSORS.quickColumnEnabled);
-  const setListFollow = useListSetter(patchList, listCtxId, LIST_ACCESSORS.follow);
+  });
   // Where the list anchors when it mounts, and what is saved with the session.
   // The list reports its anchor row with every scroll step; nothing on screen
   // depends on it, so the report waits here until the scrolling has stopped
@@ -449,8 +379,6 @@ function App() {
     };
   }, []);
   const [infoBarOpen, setInfoBarOpen] = useState(initialUiState.infoBarOpen);
-  const zoomRange = visuCtx.zoomRange;
-  const setZoomRange = useVisuSetter(patchVisu, visuCtxId, VISU_ACCESSORS.zoom);
   const [statsSearch, setStatsSearch] = useState(initialUiState.statsSearch);
   const [buildingSearch, setBuildingSearch] = useState(initialUiState.buildingSearch);
   // Master enable/disable of the filter set (#370): when off the list shows all
@@ -481,20 +409,8 @@ function App() {
   const focusFilterDevices = listCtx.focusFilterDevices;
   const sourceFocusOn = listCtx.sourceFocusOn;
   const targetFocusOn = listCtx.targetFocusOn;
-  // Removing the last Focus filter address turns that column's power off
-  // (`patchListView` normalizes it); the first address does not arm it.
-  const setFocusFilterGas = useListSetter(patchList, listCtxId, LIST_ACCESSORS.focusFilterGas);
-  const setFocusFilterDevices = useListSetter(patchList, listCtxId, LIST_ACCESSORS.focusFilterDevices);
-  const setSourceFocusOn = useListSetter(patchList, listCtxId, LIST_ACCESSORS.sourceFocusOn);
-  const setTargetFocusOn = useListSetter(patchList, listCtxId, LIST_ACCESSORS.targetFocusOn);
-  // The Focus pane's Focus-Filter toggles always belong to the fixed list, even
-  // while an additional list is shown (M3). Additional lists get Focus-Filter
-  // changes from their own row controls or from the active-target routing.
-  const fixedList = findView(catalog, FIXED_LIST_ID)!.list!;
-  const setFixedFocusFilterGas = useListSetter(patchList, FIXED_LIST_ID, LIST_ACCESSORS.focusFilterGas);
-  const setFixedFocusFilterDevices = useListSetter(patchList, FIXED_LIST_ID, LIST_ACCESSORS.focusFilterDevices);
-  const setFixedSourceFocusOn = useListSetter(patchList, FIXED_LIST_ID, LIST_ACCESSORS.sourceFocusOn);
-  const setFixedTargetFocusOn = useListSetter(patchList, FIXED_LIST_ID, LIST_ACCESSORS.targetFocusOn);
+  // Focus-Filter setters (active list + fixed list for the Focus pane, M3)
+  // come from useMonitorCatalog.
   const [focusGaSearch, setFocusGaSearch] = useState(initialUiState.focusGaSearch);
   const [focusDeviceSearch, setFocusDeviceSearch] = useState(initialUiState.focusDeviceSearch);
   const [focusGaCompact, setFocusGaCompact] = useState(initialUiState.focusGaCompact);
@@ -611,13 +527,7 @@ function App() {
   const [restoreOnStartup, setRestoreOnStartup] = useState(() => getPref('restoreOnStartup') !== 'false');
 
   const [isHistoryLoaderOpen, setIsHistoryLoaderOpen] = useState(false);
-  // The Visualize toggles (rows, Focus, Filter, History legend) are bound to the
-  // fixed Visualization; other visualization ears keep their own plot.
-  const selectedVisualizationTargets = fixedVisu.plot;
-  const setSelectedVisualizationTargets = useVisuSetter(patchVisu, FIXED_VISU_ID, VISU_ACCESSORS.plot);
-  /** Devices whose Focus-Sources visualize toggle is on. */
-  const visualizedDevices = fixedVisu.visualizedDevices;
-  const setVisualizedDevices = useVisuSetter(patchVisu, FIXED_VISU_ID, VISU_ACCESSORS.visualizedDevices);
+  // Visualize toggles stay on fixed visu (from useMonitorCatalog / M2).
 
   // ── Live State ──────────────────────────────────────────────────────────────
   // Buffer + IndexedDB cache + coverage bookkeeping (#246): cached telegrams
@@ -1001,7 +911,7 @@ function App() {
         : activeView.id === FIXED_VISU_ID
           ? 'visualizer'
           : 'none';
-  useEffect(() => {
+  useDebouncedEffect(() => {
     // A shared viz link owns the URL for this session; don't overwrite it or
     // persist its transient state as the workspace.
     if (initialView) return;
@@ -1020,27 +930,24 @@ function App() {
       lastSeenAddresses: [],
       lastSeenMode: 'ga',
     };
-    const handle = setTimeout(() => {
-      if (isEmbedded()) {
-        saveWorkspace(workspace);
-        return;
-      }
-      // Each settled change becomes one browser-history entry, so Back and
-      // Forward step through filters, panels and tabs. The debounce
-      // folds a multi-part change (e.g. "visualize this GA": targets + panel)
-      // into a single step.
-      const search = buildMonitorSearch(workspace);
-      const first = urlWriteModeRef.current === 'replace';
-      urlWriteModeRef.current = 'push';
-      if (search === syncedSearchRef.current) return;
-      // Showing or hiding the filter pane is layout, not a place to go back to.
-      const layoutOnly = sameWorkspaceApartFromLayout(search, syncedSearchRef.current);
-      // Over the URL budget the bar keeps its entry; only record what was written.
-      if (applyWorkspaceUrl(workspace, first || layoutOnly ? 'replace' : 'push')) {
-        syncedSearchRef.current = search;
-      }
-    }, PERSIST_DEBOUNCE_MS);
-    return () => clearTimeout(handle);
+    if (isEmbedded()) {
+      saveWorkspace(workspace);
+      return;
+    }
+    // Each settled change becomes one browser-history entry, so Back and
+    // Forward step through filters, panels and tabs. The debounce
+    // folds a multi-part change (e.g. "visualize this GA": targets + panel)
+    // into a single step.
+    const search = buildMonitorSearch(workspace);
+    const first = urlWriteModeRef.current === 'replace';
+    urlWriteModeRef.current = 'push';
+    if (search === syncedSearchRef.current) return;
+    // Showing or hiding the filter pane is layout, not a place to go back to.
+    const layoutOnly = sameWorkspaceApartFromLayout(search, syncedSearchRef.current);
+    // Over the URL budget the bar keeps its entry; only record what was written.
+    if (applyWorkspaceUrl(workspace, first || layoutOnly ? 'replace' : 'push')) {
+      syncedSearchRef.current = search;
+    }
   }, [initialView, activeTab, workspaceView, activeView.id, isFilterOpen, activeFilters, filterSets, activeFilterSetId, timeDelta, selectedVisualizationTargets]);
 
   // ── Browser Back / Forward ───────────────────────────────────────────
@@ -1084,64 +991,61 @@ function App() {
   }, [initialView, goMonitor, openWorkspaceSettings, setSelectedVisualizationTargets, commitListAnchorReport, applyListAnchorKey]);
 
   // ── Persist UI Session State (#341) ──────────────────────────────────────────
-  useEffect(() => {
-    const handle = setTimeout(() => {
-      // A shared view link (view=viz/history) seeds the plot, the master switch
-      // and the tab from the link. Like the workspace URL save, keep those out
-      // of the user's own stored state so the next plain start is unchanged.
-      const shared = initialView != null;
-      // The shown list's scroll anchor lives in App state; fold it into the
-      // catalog so each list restores its own excerpt. With a visualization
-      // shown the anchor is some earlier list's and is not written anywhere.
-      let monitorCatalog = flushLeavingListAnchor(catalog, listAnchorKey);
-      if (shared) {
-        const keep = findView(initialUiState.monitorCatalog, FIXED_VISU_ID)?.visu?.plot ?? [];
-        monitorCatalog = patchVisuView(monitorCatalog, FIXED_VISU_ID, v => ({ ...v, plot: keep }));
-      }
-      // The top-level fields mirror the fixed list / visualization (the
-      // catalog is authoritative; they keep older payload readers working).
-      const mirrorList = findView(monitorCatalog, FIXED_LIST_ID)?.list ?? listCtx;
-      const mirrorVisu = findView(monitorCatalog, FIXED_VISU_ID)?.visu ?? fixedVisu;
-      saveUiState({
-        quickFilter: {
-          open: mirrorList.quickFilter.open,
-          enabled: mirrorList.quickFilter.enabled,
-          patterns: mirrorList.quickFilter.patterns as QuickPatterns,
-          columnEnabled: mirrorList.quickFilter.columnEnabled as QuickFilterColumnEnabled,
-        },
-        listFollow: mirrorList.listFollow,
-        listAnchorKey: mirrorList.listAnchorKey,
-        infoBarOpen,
-        sendPanelOpen: !shared && serverConfigLoaded ? isSendOpen : initialUiState.sendPanelOpen,
-        zoomRange: mirrorVisu.zoomRange,
-        statsSearch,
-        buildingSearch,
-        lastSeenLimit: initialUiState.lastSeenLimit,
-        lastSeenLive: initialUiState.lastSeenLive,
-        filtersEnabled: shared ? initialUiState.filtersEnabled : filtersEnabled,
-        focusOpen: isFocusOpen,
-        focusTab,
-        focusGas,
-        focusDevices,
-        focusGaSearch,
-        focusDeviceSearch,
-        focusGaCompact,
-        focusDeviceCompact,
-        focusGaVerdichten,
-        focusDeviceVerdichten,
-        focusFilterGas: mirrorList.focusFilterGas,
-        focusFilterDevices: mirrorList.focusFilterDevices,
-        sourceFocusOn: mirrorList.sourceFocusOn,
-        targetFocusOn: mirrorList.targetFocusOn,
-        focusVisualizedGas: mirrorVisu.plot,
-        visualizedDevices: mirrorVisu.visualizedDevices,
-        // Migrated into the protected list's Focus-Filter (catalog).
-        focusLastSeenGas: [],
-        focusLastSeenDevices: [],
-        monitorCatalog,
-      });
-    }, PERSIST_DEBOUNCE_MS);
-    return () => clearTimeout(handle);
+  useDebouncedEffect(() => {
+    // A shared view link (view=viz/history) seeds the plot, the master switch
+    // and the tab from the link. Like the workspace URL save, keep those out
+    // of the user's own stored state so the next plain start is unchanged.
+    const shared = initialView != null;
+    // The shown list's scroll anchor lives in App state; fold it into the
+    // catalog so each list restores its own excerpt. With a visualization
+    // shown the anchor is some earlier list's and is not written anywhere.
+    let monitorCatalog = flushLeavingListAnchor(catalog, listAnchorKey);
+    if (shared) {
+      const keep = findView(initialUiState.monitorCatalog, FIXED_VISU_ID)?.visu?.plot ?? [];
+      monitorCatalog = patchVisuView(monitorCatalog, FIXED_VISU_ID, v => ({ ...v, plot: keep }));
+    }
+    // The top-level fields mirror the fixed list / visualization (the
+    // catalog is authoritative; they keep older payload readers working).
+    const mirrorList = findView(monitorCatalog, FIXED_LIST_ID)?.list ?? listCtx;
+    const mirrorVisu = findView(monitorCatalog, FIXED_VISU_ID)?.visu ?? fixedVisu;
+    saveUiState({
+      quickFilter: {
+        open: mirrorList.quickFilter.open,
+        enabled: mirrorList.quickFilter.enabled,
+        patterns: mirrorList.quickFilter.patterns as QuickPatterns,
+        columnEnabled: mirrorList.quickFilter.columnEnabled as QuickFilterColumnEnabled,
+      },
+      listFollow: mirrorList.listFollow,
+      listAnchorKey: mirrorList.listAnchorKey,
+      infoBarOpen,
+      sendPanelOpen: !shared && serverConfigLoaded ? isSendOpen : initialUiState.sendPanelOpen,
+      zoomRange: mirrorVisu.zoomRange,
+      statsSearch,
+      buildingSearch,
+      lastSeenLimit: initialUiState.lastSeenLimit,
+      lastSeenLive: initialUiState.lastSeenLive,
+      filtersEnabled: shared ? initialUiState.filtersEnabled : filtersEnabled,
+      focusOpen: isFocusOpen,
+      focusTab,
+      focusGas,
+      focusDevices,
+      focusGaSearch,
+      focusDeviceSearch,
+      focusGaCompact,
+      focusDeviceCompact,
+      focusGaVerdichten,
+      focusDeviceVerdichten,
+      focusFilterGas: mirrorList.focusFilterGas,
+      focusFilterDevices: mirrorList.focusFilterDevices,
+      sourceFocusOn: mirrorList.sourceFocusOn,
+      targetFocusOn: mirrorList.targetFocusOn,
+      focusVisualizedGas: mirrorVisu.plot,
+      visualizedDevices: mirrorVisu.visualizedDevices,
+      // Migrated into the protected list's Focus-Filter (catalog).
+      focusLastSeenGas: [],
+      focusLastSeenDevices: [],
+      monitorCatalog,
+    });
   }, [
     catalog,
     listCtx,
