@@ -5,6 +5,8 @@
 //
 // Optional `scope` isolates hide state per chart plot / Untergruppe.
 
+import { splitViewScopedKey, viewScopedKey } from './visuViewScope';
+
 const hidden = new Set<string>();
 let hiddenRev = 0;
 const hiddenListeners = new Set<() => void>();
@@ -44,6 +46,21 @@ export function isSeriesHidden(address: string, scope?: string): boolean {
   const suffix = `\0${address}`;
   for (const key of hidden) {
     if (key.endsWith(suffix)) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether the series is hidden in a plot of this visualization view (M6):
+ * unscoped hide state counts, scoped state only from `viewId`'s own charts
+ * (keys built with `viewScopedKey`; the fixed visualization is unprefixed).
+ */
+export function isSeriesHiddenInView(address: string, viewId: string | undefined): boolean {
+  if (hidden.has(address)) return true;
+  const wanted = splitViewScopedKey(viewScopedKey(viewId, '')).viewId;
+  const suffix = `\0${address}`;
+  for (const key of hidden) {
+    if (key.endsWith(suffix) && splitViewScopedKey(key).viewId === wanted) return true;
   }
   return false;
 }

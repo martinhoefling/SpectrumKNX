@@ -76,6 +76,13 @@ export interface FocusPanelProps {
   onVisualizedGasChange?: (addresses: string[]) => void;
   visualizedDevices?: string[];
   onVisualizedDevicesChange?: (addresses: string[]) => void;
+  /**
+   * Clear's plot / visualized-devices part. When given, Clear calls it instead
+   * of `onVisualizedGasChange([])` / `onVisualizedDevicesChange([])`, so the
+   * owner can clear a different visualization than the one the pane's
+   * Visualize toggles write to.
+   */
+  onClearVisualized?: (mode: 'ga' | 'pa') => void;
   focusFilterGas?: string[];
   onFocusFilterGasChange?: (addresses: string[]) => void;
   focusFilterDevices?: string[];
@@ -141,6 +148,7 @@ export const FocusPanel = memo(function FocusPanel({
   onVisualizedGasChange,
   visualizedDevices,
   onVisualizedDevicesChange,
+  onClearVisualized,
   focusFilterGas,
   onFocusFilterGasChange,
   focusFilterDevices,
@@ -239,14 +247,16 @@ export const FocusPanel = memo(function FocusPanel({
     if (tab === 'ga') {
       onFocusGasChange([]);
       onFocusFilterGasChange?.([]);
-      onVisualizedGasChange?.([]);
+      if (onClearVisualized) onClearVisualized('ga');
+      else onVisualizedGasChange?.([]);
       if (lastSeenGas != null) onLastSeenGasChange?.([]);
       onFocusGaCompactChange(false);
       onFocusGaVerdichtenChange(false);
     } else {
       onFocusDevicesChange([]);
       onFocusFilterDevicesChange?.([]);
-      onVisualizedDevicesChange?.([]);
+      if (onClearVisualized) onClearVisualized('pa');
+      else onVisualizedDevicesChange?.([]);
       if (lastSeenDevices != null) onLastSeenDevicesChange?.([]);
       onFocusDeviceCompactChange(false);
       onFocusDeviceVerdichtenChange(false);

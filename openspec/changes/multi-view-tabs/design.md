@@ -176,15 +176,20 @@ session unless we later need shareable multi-plot (non-goal).
 ### Decision 7: Focus pane vs per-instance Focus-Filter
 
 Keep one Focus pane. Pin lists (`focusGas` / `focusDevices`) remain global.
-Focus-Filter toggles in the Focus pane edit the **active list instance's**
-Focus-Filter when a list view is active; when a visu view is active, Focus-Filter
-edits apply to the last-active list instance or are disabled — choose **apply to
-active list instance only when a list view is active; when visu is active, Focus
-pane filter toggles target the active target if it is a list, else the fixed
-list**. Simpler rule for implementation: Focus-Filter pane always edits
-`focusFilter` of `activeViewId` when type is list; when type is visu, edits
-`activeTargetId` if that target is a list, else `fixed-list`. Document in tasks.
 
+**Superseded (M3=B):** Focus-Filter toggles in the Focus pane **always** read
+and write the `fixed-list` Focus-Filter (and its SOURCE/TARGET power), even
+when an additional list is the active ear. Additional lists receive Focus-Filter
+changes only through their own row/column controls or through the active
+**target** routing (`setTargetAddresses` — list target → that list's
+Focus-Filter; visu target → that visu's plot). The earlier "edit the active list
+/ active target / fixed list" rule no longer applies to the Focus pane.
+
+Focus-pane Clear (Ctrl-click) is split by owner: pins → global; Focus-Filter →
+`fixed-list`; plot / visualized devices → the **shown** visualization
+(`visuCtxId`, `fixed-visu` when a list is shown); target lists →
+`activeTargetId`; plus the colours of the affected addresses. Visualize
+toggles in the pane (M2=A) stay bound to `fixed-visu`.
 Global last-seen focus lists (`focusLastSeenGas|Devices`) are deleted after
 migration into protected list Focus-Filter.
 

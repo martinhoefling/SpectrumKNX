@@ -1,4 +1,4 @@
-import { getPref, setPref } from './prefs';
+import { readViewPref, splitViewScopedKey, writeViewPref } from './visuViewScope';
 
 // Chart card height in the visualization: same default for metrics, binary
 // timeline, scenes, and event dots; draggable at the bottom edge and
@@ -49,9 +49,9 @@ const CHART_HEIGHTS_PREF = 'chartHeights';
 export const clampChartHeight = (height: number): number =>
   Math.round(Math.min(MAX_CHART_HEIGHT, Math.max(MIN_CHART_HEIGHT, height)));
 
-function readAll(): Record<string, number> {
+function readAll(viewId: string): Record<string, number> {
   try {
-    const parsed: unknown = JSON.parse(getPref(CHART_HEIGHTS_PREF) ?? '{}');
+    const parsed: unknown = JSON.parse(readViewPref(CHART_HEIGHTS_PREF, viewId) ?? '{}');
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, number>;
   } catch {
     // Ignore a malformed stored value
@@ -81,9 +81,13 @@ export function resolveChartViewport(
   return clampChartSpan(userHeight, oneGa, allGas);
 }
 
-/** The height the user gave this chart, or null to use the chart's default. */
+/**
+ * The height the user gave this chart, or null to use the chart's default.
+ * A key from `viewScopedKey` reads that visualization's own heights (M6).
+ */
 export function readChartHeight(key: string): number | null {
-  const stored = readAll()[key];
+  const scoped = splitViewScopedKey(key);
+  const stored = readAll(scoped.viewId)[scoped.key];
   return typeof stored === 'number' && Number.isFinite(stored) ? stored : null;
 }
 
@@ -94,10 +98,11 @@ export function writeChartHeight(
   height: number | null,
   bounds?: { min: number; max: number },
 ): void {
-  const all = readAll();
-  if (height === null) delete all[key];
-  else all[key] = bounds
+  const scoped = splitViewScopedKey(key);
+  const all = readAll(scoped.viewId);
+  if (height === null) delete all[scoped.key];
+  else all[scoped.key] = bounds
     ? clampChartSpan(height, bounds.min, bounds.max)
     : clampChartHeight(height);
-  setPref(CHART_HEIGHTS_PREF, JSON.stringify(all));
+  writeViewPref(CHART_HEIGHTS_PREF, scoped.viewId, JSON.stringify(all));
 }

@@ -11,7 +11,7 @@ import { TimelineChart } from './TimelineChart';
 import { EventDotsChart } from './EventDotsChart';
 import type { LegendListActions } from './legendListActions';
 import { TimeBrush } from './TimeBrush';
-import { getPref, setPref } from '../utils/prefs';
+import { readViewPref, viewScopedKey, writeViewPref } from '../utils/visuViewScope';
 import { expandDegenerateRange, telegramTimeSpan } from '../utils/timeRange';
 import { telegramTimeMs } from '../utils/telegramTime';
 import {
@@ -103,8 +103,8 @@ const DOT_MODE_TITLE: Record<ChartDotMode, string> = {
   none: 'No dots. Click to show all dots.',
 };
 
-function readChartDotMode(): ChartDotMode {
-  const raw = getPref('chartDots');
+function readChartDotMode(viewId?: string): ChartDotMode {
+  const raw = readViewPref('chartDots', viewId);
   if (raw === 'all' || raw === 'marks' || raw === 'none') return raw;
   // Older boolean pref: off hid telegram dots and left mark dots visible.
   if (raw === 'false') return 'marks';
@@ -253,6 +253,12 @@ function VlineIcon() {
 }
 
 interface VisualizerProps {
+  /**
+   * Visualization view shown (App `visuCtxId`). Scopes fold state, card
+   * heights, hidden series and the display toggles per view; absent is the
+   * fixed visualization (legacy unscoped prefs).
+   */
+  viewId?: string;
   telegrams: Telegram[];
   /** GAs to plot — picked in the Focus pane, not here. */
   selectedTargets: string[];
@@ -427,7 +433,7 @@ function hasTelegramAfter(list: readonly { timestamp: string }[], ms: number): b
 }
 
 export const Visualizer: React.FC<VisualizerProps> = ({
-  telegrams, selectedTargets, embed = false, bare = false, frame, textTone, pinnedHidden,
+  viewId, telegrams, selectedTargets, embed = false, bare = false, frame, textTone, pinnedHidden,
   zoomRange, onZoomRangeChange, onTimeClick, onGotoTelegram, legendActions,
   followSpanMs,
   following = false, onPauseFollow,
@@ -443,6 +449,8 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   const [plotRuleSpans, setPlotRuleSpans] = useState<PlotRuleSpan[]>([]);
   const headerActionsEl = useHeaderActionsSlot();
   const targetColors = useTargetColors();
+  /** Fold / height / hide state of a chart belongs to this view (M6). */
+  const chartKeyOf = useCallback((key: string) => viewScopedKey(viewId, key), [viewId]);
 
   /** Header dropdown: parent sections in the chart area (metrics nested inside). */
   const [headerGroupBy, setHeaderGroupBy] = useState<ChartGroupBy>('none');
@@ -467,7 +475,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     const keys = peerKeys && peerKeys.length > 0 ? peerKeys : [sourceKey];
     for (const k of keys) {
       if (k === sourceKey) continue;
-      writeChartCollapsed(k, nextCollapsed);
+      writeChartCollapsed(chartKeyOf(k), nextCollapsed);
     }
     setFoldSync(n => n + 1);
   };
@@ -477,7 +485,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   // choice survives reloads.
   const [dptOverrides] = useState<Record<string, string>>(() => {
     try {
-      return JSON.parse(getPref('vizDptOverrides') || '{}') as Record<string, string>;
+      return JSON.parse(readViewPref('vizDptOverrides', viewId) || '{}') as Record<string, string>;
     } catch {
       return {};
     }
@@ -535,12 +543,12 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     if (telegram) onGotoTelegram?.(telegram);
   }, [matrixTelegrams, chartTelegrams, onGotoTelegram]);
 
-  const [stepped, setStepped] = useState(() => getPref('chartStepped') !== 'false');
+  const [stepped, setStepped] = useState(() => readViewPref('chartStepped', viewId) !== 'false');
   /** Value under each legend name. Off shortens binary bars and event lanes. */
-  const [showLegendValue, setShowLegendValue] = useState(() => getPref('chartLegendValue') !== 'false');
-  const [dotMode, setDotMode] = useState<ChartDotMode>(readChartDotMode);
+  const [showLegendValue, setShowLegendValue] = useState(() => readViewPref('chartLegendValue', viewId) !== 'false');
+  const [dotMode, setDotMode] = useState<ChartDotMode>(() => readChartDotMode(viewId));
   /** Full-height event guides in addition to the bar-local ticks (off → bar-local only). */
-  const [showVlines, setShowVlines] = useState(() => getPref('chartVlines') !== 'false');
+  const [showVlines, setShowVlines] = useState(() => readViewPref('chartVlines', viewId) !== 'false');
 
   // Per-metric chart lock (#349), scoped to Obergruppe when header grouping is
   // on: unlock merges only with neighboring unlocked segments *inside the same
@@ -1107,11 +1115,11 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   // Hidden GAs drop out of the name measurement. The drag delta is kept when
   // that set changes, and then clamped to the clock and the open plot.
   const shownBuckets = useMemo(() => displayBuckets.filter(g => {
-    if (readChartCollapsed(g.key)) return false;
+    if (readChartCollapsed(chartKeyOf(g.key))) return false;
     if (headerGroupBy !== 'none') {
       for (const sec of outerSections) {
         if (!sec.items.some(item => item.key === g.key)) continue;
-        if (readChartCollapsed(`outer:${headerGroupBy}:${sec.key}`)) return false;
+        if (readChartCollapsed(chartKeyOf(`outer:${headerGroupBy}:${sec.key}`))) return false;
       }
     }
     if (!embed && inViewKeys && !inViewKeys.has(g.key)) return false;
@@ -1119,13 +1127,13 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   }).map(g => {
     const hiddenAddrs = new Set(hiddenAddressesInChart(
       g.bucket.series.map(s => s.address),
-      g.key,
+      chartKeyOf(g.key),
     ));
     return {
       ...g.bucket,
       series: g.bucket.series.filter(s => !hiddenAddrs.has(s.address)),
     };
-  }), [displayBuckets, headerGroupBy, outerSections, inViewKeys, collapsedRev, hiddenRev, embed]);
+  }), [displayBuckets, headerGroupBy, outerSections, inViewKeys, collapsedRev, hiddenRev, embed, chartKeyOf]);
   const naturalGutter = useMemo(() => {
     const needed = sharedLeftGutter(shownBuckets);
     return embed || shownBuckets.length === 0 ? needed : needed + LEFT_EDGE_ICON_SLOT;
@@ -1255,13 +1263,13 @@ export const Visualizer: React.FC<VisualizerProps> = ({
 
   const setSteppedMode = (next: boolean) => {
     setStepped(next);
-    setPref('chartStepped', String(next));
+    writeViewPref('chartStepped', viewId, String(next));
   };
 
   const toggleLegendValue = () => {
     setShowLegendValue(v => {
       const next = !v;
-      setPref('chartLegendValue', String(next));
+      writeViewPref('chartLegendValue', viewId, String(next));
       return next;
     });
   };
@@ -1269,7 +1277,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   const cycleDots = () => {
     setDotMode(mode => {
       const next = CHART_DOT_CYCLE[(CHART_DOT_CYCLE.indexOf(mode) + 1) % CHART_DOT_CYCLE.length];
-      setPref('chartDots', next);
+      writeViewPref('chartDots', viewId, next);
       return next;
     });
   };
@@ -1277,7 +1285,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   const toggleVlines = () => {
     setShowVlines(v => {
       const next = !v;
-      setPref('chartVlines', String(next));
+      writeViewPref('chartVlines', viewId, String(next));
       return next;
     });
   };
@@ -1302,8 +1310,8 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   const visibleMarkedDots = dotMode === 'none' ? NO_MARKED_DOTS : markedDots;
 
   const outerCollapsePref = useCallback(
-    (secKey: string) => `outer:${headerGroupBy}:${secKey}`,
-    [headerGroupBy],
+    (secKey: string) => chartKeyOf(`outer:${headerGroupBy}:${secKey}`),
+    [headerGroupBy, chartKeyOf],
   );
   const outerKeysRef = useRef<string[]>([]);
   outerKeysRef.current = outerSections.map(s => s.key);
@@ -1330,7 +1338,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
       writeChartCollapsed(outerCollapsePref(key), collapsed);
       if (!deep) return;
       const sec = outerSections.find(s => s.key === key);
-      for (const item of sec?.items ?? []) writeChartCollapsed(item.key, collapsed);
+      for (const item of sec?.items ?? []) writeChartCollapsed(chartKeyOf(item.key), collapsed);
     };
     writeKey(secKey, nextCollapsed, !!opts.deep);
     if (opts.siblings === 'close') {
@@ -1344,7 +1352,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     }
     if (opts.deep) setFoldSync(n => n + 1);
     setOuterCollapsed(m);
-  }, [outerCollapsePref, outerCollapsed, outerSections]);
+  }, [outerCollapsePref, outerCollapsed, outerSections, chartKeyOf]);
 
   /** Chart keys in the same Obergruppe as `chartKey` (or all charts if ungrouped). */
   const peerKeysInOuterGroup = (chartKey: string): string[] => {
@@ -1413,7 +1421,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     const ownColorIdx = addresses.map(address => paletteIndex(ownColors[address]));
     const shareHref = embed ? null : new URL(buildChartShareUrl({
       plot: addresses,
-      hide: hiddenAddressesInChart(addresses, g.key),
+      hide: hiddenAddressesInChart(addresses, chartKeyOf(g.key)),
       fromOldest,
       follow: followLive,
       followLeft,
@@ -1446,8 +1454,8 @@ export const Visualizer: React.FC<VisualizerProps> = ({
         markedKeys={bare ? undefined : markedKeys}
         markedDots={marks}
         markColorIndices={bare ? undefined : markColorIndices}
-        heightKey={g.key}
-        collapseKey={g.key}
+        heightKey={chartKeyOf(g.key)}
+        collapseKey={chartKeyOf(g.key)}
         {...(bare ? {} : lockProps)}
         {...(bare ? {} : groupProps)}
         headerExtra={headerExtra}
@@ -1471,8 +1479,8 @@ export const Visualizer: React.FC<VisualizerProps> = ({
         markedKeys={bare ? undefined : markedKeys}
         markedDots={bare ? NO_MARKED_DOTS : markedDots}
         markColorIndices={bare ? undefined : markColorIndices}
-        heightKey={g.key}
-        collapseKey={g.key}
+        heightKey={chartKeyOf(g.key)}
+        collapseKey={chartKeyOf(g.key)}
         mode={g.bucket.isScenes ? 'scenes' : 'events'}
         {...(bare ? {} : lockProps)}
         {...(bare ? {} : groupProps)}
@@ -1483,7 +1491,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     ) : (
       <MixedChart
         bucket={g.bucket} minTime={chartMinTime} maxTime={chartMaxTime}
-        leftGutter={bare ? undefined : leftGutter} heightKey={g.key} collapseKey={g.key}
+        leftGutter={bare ? undefined : leftGutter} heightKey={chartKeyOf(g.key)} collapseKey={chartKeyOf(g.key)}
         stepped={steppedOn} showDots={seriesDots} showVlines={vlinesOn} autoFollow={autoFollow}
         onZoomRangeChange={onZoom}
         onResumeLive={resumeLive}

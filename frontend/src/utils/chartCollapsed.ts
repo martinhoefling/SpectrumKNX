@@ -1,11 +1,11 @@
-import { getPref, setPref } from './prefs';
+import { readViewPref, splitViewScopedKey, writeViewPref } from './visuViewScope';
 
 /** Remember which visualization charts the user folded (#export/collapse). */
 const CHART_COLLAPSED_PREF = 'chartCollapsed';
 
-function readAll(): Record<string, boolean> {
+function readAll(viewId: string): Record<string, boolean> {
   try {
-    const parsed: unknown = JSON.parse(getPref(CHART_COLLAPSED_PREF) ?? '{}');
+    const parsed: unknown = JSON.parse(readViewPref(CHART_COLLAPSED_PREF, viewId) ?? '{}');
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       return parsed as Record<string, boolean>;
     }
@@ -15,9 +15,13 @@ function readAll(): Record<string, boolean> {
   return {};
 }
 
-/** Whether this chart was folded; unknown keys start expanded. */
+/**
+ * Whether this chart was folded; unknown keys start expanded. A key from
+ * `viewScopedKey` reads that visualization's own fold state (M6).
+ */
 export function readChartCollapsed(key: string): boolean {
-  return readAll()[key] === true;
+  const scoped = splitViewScopedKey(key);
+  return readAll(scoped.viewId)[scoped.key] === true;
 }
 
 let collapsedRev = 0;
@@ -40,9 +44,10 @@ function notifyCollapsed(): void {
 
 /** Remembers fold state for a chart key. */
 export function writeChartCollapsed(key: string, collapsed: boolean): void {
-  const all = readAll();
-  if (!collapsed) delete all[key];
-  else all[key] = true;
-  setPref(CHART_COLLAPSED_PREF, JSON.stringify(all));
+  const scoped = splitViewScopedKey(key);
+  const all = readAll(scoped.viewId);
+  if (!collapsed) delete all[scoped.key];
+  else all[scoped.key] = true;
+  writeViewPref(CHART_COLLAPSED_PREF, scoped.viewId, JSON.stringify(all));
   notifyCollapsed();
 }

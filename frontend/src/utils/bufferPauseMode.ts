@@ -14,6 +14,15 @@ export function pauseModeForListFollow(mode: PauseMode, listFollow: boolean): Pa
 }
 
 /**
+ * Pause stays global while the shown list changes (M7). Landing on a list that
+ * follows live data must not leave the buffer auto-paused (resume); a list that
+ * does not follow leaves the pause as it is, and a manual pause stays latched.
+ */
+export function pauseModeOnListArrival(mode: PauseMode, listFollow: boolean): PauseMode {
+  return listFollow ? pauseModeForListFollow(mode, true) : mode;
+}
+
+/**
  * Buffer pause button:
  * - Playing → Pause latches as manual
  * - While already paused (Pause icon): toggle auto ↔ manual (stay frozen)

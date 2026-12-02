@@ -57,6 +57,23 @@ import { DeviceStatusOverlay } from './components/DeviceStatusOverlay';
 import { TelegramTable, type SortConfig, type SortKey, type ListGotoRequest } from './components/TelegramTable';
 import { ViewDeleteButton } from './components/ViewDeleteButton';
 import { anchorKey } from './utils/anchorKey';
+import {
+  addAndActivateView,
+  flushLeavingListAnchor,
+  gotoListViewId,
+  initialListAnchorKey,
+  listAnchorOfView,
+  switchActiveView,
+} from './utils/viewSwitch';
+import {
+  EMPTY_LIST_SELECTION_MAP,
+  LIST_SELECTION_ACCESSORS,
+  dropListSelection,
+  listSelectionOf,
+  patchListSelection,
+  type ListSelectionMap,
+  type ListSelectionState,
+} from './utils/listSelectionState';
 import { findPreviousVisibleVisualizationTelegrams } from './utils/visualizationNavigation';
 import { resolvePlottedTargets } from './utils/plottedTargets';
 import { applyGotoMark, type MarkColorIndexMap } from './utils/markColors';
@@ -84,6 +101,7 @@ import { withoutNavigation } from './components/legendListActions';
 import {
   type PauseMode,
   pauseModeForListFollow,
+  pauseModeOnListArrival,
   pauseModeForToggle,
   cachePausedForMode,
 } from './utils/bufferPauseMode';
@@ -383,10 +401,13 @@ function App() {
   // `listAnchorOffset` is session-only (not uiState): pixel offset within the
   // viewport is fragile across reload/layout, but must survive panel unmount
   // so the same telegram excerpt comes back.
-  const [listAnchorKey, setListAnchorKey] = useState<string | null>(initialUiState.listAnchorKey);
+  // Seeded from the list that is shown (the catalog's anchor for the active
+  // list), not from the fixed-list mirror in the top-level UI state fields.
+  const [initialListAnchor] = useState(() => initialListAnchorKey(catalog));
+  const [listAnchorKey, setListAnchorKey] = useState<string | null>(initialListAnchor);
   const [listAnchorOffset, setListAnchorOffset] = useState(0);
   const listAnchorReportRef = useRef<{ key: string | null; offset: number; timer: number }>({
-    key: initialUiState.listAnchorKey,
+    key: initialListAnchor,
     offset: 0,
     timer: 0,
   });
@@ -462,6 +483,14 @@ function App() {
   const setFocusFilterDevices = useListSetter(patchList, listCtxId, LIST_ACCESSORS.focusFilterDevices);
   const setSourceFocusOn = useListSetter(patchList, listCtxId, LIST_ACCESSORS.sourceFocusOn);
   const setTargetFocusOn = useListSetter(patchList, listCtxId, LIST_ACCESSORS.targetFocusOn);
+  // The Focus pane's Focus-Filter toggles always belong to the fixed list, even
+  // while an additional list is shown (M3). Additional lists get Focus-Filter
+  // changes from their own row controls or from the active-target routing.
+  const fixedList = findView(catalog, FIXED_LIST_ID)!.list!;
+  const setFixedFocusFilterGas = useListSetter(patchList, FIXED_LIST_ID, LIST_ACCESSORS.focusFilterGas);
+  const setFixedFocusFilterDevices = useListSetter(patchList, FIXED_LIST_ID, LIST_ACCESSORS.focusFilterDevices);
+  const setFixedSourceFocusOn = useListSetter(patchList, FIXED_LIST_ID, LIST_ACCESSORS.sourceFocusOn);
+  const setFixedTargetFocusOn = useListSetter(patchList, FIXED_LIST_ID, LIST_ACCESSORS.targetFocusOn);
   const [focusGaSearch, setFocusGaSearch] = useState(initialUiState.focusGaSearch);
   const [focusDeviceSearch, setFocusDeviceSearch] = useState(initialUiState.focusDeviceSearch);
   const [focusGaCompact, setFocusGaCompact] = useState(initialUiState.focusGaCompact);
@@ -1028,10 +1057,16 @@ function App() {
       else {
         goMonitor();
         // A view id that is not in this browser's catalog falls back to the list.
-        setCatalog(c => {
-          const id = findView(c, ws.activeViewId) ? ws.activeViewId : FIXED_LIST_ID;
-          return id === c.activeViewId ? c : { ...c, activeViewId: id };
-        });
+        const current = catalogRef.current;
+        const id = findView(current, ws.activeViewId) ? ws.activeViewId : FIXED_LIST_ID;
+        if (id !== current.activeViewId) {
+          // Same anchor hand-over as the ears: the list left keeps its excerpt,
+          // the list shown restores its own.
+          commitListAnchorReport();
+          const anchor = listAnchorReportRef.current.key;
+          setCatalog(c => switchActiveView(c, id, anchor));
+          if (findView(current, id)?.type === 'list') applyListAnchorKey(listAnchorOfView(current, id));
+        }
       }
       if (ws.view !== 'building') setStatusDevice(null);
       setIsFilterOpen(ws.filterOpen);
@@ -1042,7 +1077,7 @@ function App() {
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [initialView, goMonitor, openWorkspaceSettings, setSelectedVisualizationTargets]);
+  }, [initialView, goMonitor, openWorkspaceSettings, setSelectedVisualizationTargets, commitListAnchorReport, applyListAnchorKey]);
 
   // ── Persist UI Session State (#341) ──────────────────────────────────────────
   useEffect(() => {
@@ -1052,10 +1087,9 @@ function App() {
       // of the user's own stored state so the next plain start is unchanged.
       const shared = initialView != null;
       // The shown list's scroll anchor lives in App state; fold it into the
-      // catalog so each list restores its own excerpt.
-      let monitorCatalog = patchListView(catalog, listCtxId, l => (
-        l.listAnchorKey === listAnchorKey ? l : { ...l, listAnchorKey }
-      ));
+      // catalog so each list restores its own excerpt. With a visualization
+      // shown the anchor is some earlier list's and is not written anywhere.
+      let monitorCatalog = flushLeavingListAnchor(catalog, listAnchorKey);
       if (shared) {
         const keep = findView(initialUiState.monitorCatalog, FIXED_VISU_ID)?.visu?.plot ?? [];
         monitorCatalog = patchVisuView(monitorCatalog, FIXED_VISU_ID, v => ({ ...v, plot: keep }));
@@ -1106,7 +1140,6 @@ function App() {
     return () => clearTimeout(handle);
   }, [
     catalog,
-    listCtxId,
     listCtx,
     fixedVisu,
     listAnchorKey,
@@ -1259,6 +1292,16 @@ function App() {
     });
   }, []);
 
+  // ── Per-list selection (M5) ─────────────────────────────────────────────────
+  // Mouse selection and Δt flags of each list view, by list id. The shown
+  // list's entry is what the table and the visible-rows derivation read.
+  const [listSelectionMap, setListSelection] = useState<ListSelectionMap>(EMPTY_LIST_SELECTION_MAP);
+  const listSelection: ListSelectionState = listSelectionOf(listSelectionMap, listCtxId);
+  const patchSelection = useCallback(
+    (id: string, fn: (s: ListSelectionState) => ListSelectionState) => setListSelection(m => patchListSelection(m, id, fn)),
+    [],
+  );
+
   // ── Monitor ears: select / add / rename / delete / target ───────────────────
   // Shows another ear. The shown list's scroll anchor is folded into the
   // catalog first so each list restores its own excerpt.
@@ -1268,13 +1311,14 @@ function App() {
     if (!wanted || id === current.activeViewId) return;
     commitListAnchorReport();
     const anchor = listAnchorReportRef.current.key;
-    const shown = findView(current, current.activeViewId);
-    const prevListId = shown?.type === 'list' ? shown.id : FIXED_LIST_ID;
-    setCatalog(c => {
-      const flushed = patchListView(c, prevListId, l => (l.listAnchorKey === anchor ? l : { ...l, listAnchorKey: anchor }));
-      return flushed.activeViewId === id ? flushed : { ...flushed, activeViewId: id };
-    });
-    if (wanted.type === 'list' && wanted.id !== prevListId) applyListAnchorKey(wanted.list?.listAnchorKey ?? null);
+    // Only the list being left takes the anchor (never the fixed list when a
+    // visualization is left); the list shown restores its own saved one.
+    setCatalog(c => switchActiveView(c, id, anchor));
+    if (wanted.type === 'list') {
+      applyListAnchorKey(listAnchorOfView(current, id));
+      // Pause is global: landing on a list that follows live data resumes.
+      setPauseMode(prev => pauseModeOnListArrival(prev, wanted.list?.listFollow ?? true));
+    }
   }, [commitListAnchorReport, applyListAnchorKey]);
   /** Opens the monitor on the given ear. */
   const openView = useCallback((id: string) => {
@@ -1296,18 +1340,11 @@ function App() {
     setStatusDevice(null);
     commitListAnchorReport();
     const anchor = listAnchorReportRef.current.key;
-    const shown = findView(current, current.activeViewId);
-    const prevListId = shown?.type === 'list' ? shown.id : FIXED_LIST_ID;
-    setCatalog(c => {
-      const flushed = patchListView(c, prevListId, l => (l.listAnchorKey === anchor ? l : { ...l, listAnchorKey: anchor }));
-      return {
-        ...flushed,
-        views: [...flushed.views, added],
-        activeViewId: added.id,
-        activeTargetId: added.id,
-      };
-    });
-    if (added.type === 'list') applyListAnchorKey(null);
+    setCatalog(c => addAndActivateView(c, added, anchor));
+    if (added.type === 'list') {
+      applyListAnchorKey(null);
+      setPauseMode(prev => pauseModeOnListArrival(prev, added.list?.listFollow ?? true));
+    }
     setPendingEarRenameId(added.id);
   }, [goMonitor, commitListAnchorReport, applyListAnchorKey]);
   const handleRenameView = useCallback((id: string, name: string) => {
@@ -1331,9 +1368,13 @@ function App() {
     const next = deleteView(current, id);
     if (!next) return;
     setCatalog(next);
-    if (wasShown && view.type === 'list') {
+    setListSelection(m => dropListSelection(m, id));
+    if (wasShown) {
       const shown = findView(next, next.activeViewId);
-      applyListAnchorKey(shown?.type === 'list' ? (shown.list?.listAnchorKey ?? null) : null);
+      if (shown?.type === 'list') {
+        applyListAnchorKey(shown.list?.listAnchorKey ?? null);
+        setPauseMode(prev => pauseModeOnListArrival(prev, shown.list?.listFollow ?? true));
+      }
     }
   }, [commitListAnchorReport, applyListAnchorKey]);
 
@@ -1364,9 +1405,13 @@ function App() {
   // ── Telegram list marks + selection (#310) ─────────────────────────────────
   // Lifted above the conditionally-rendered panels so they survive main-panel
   // navigation. Rail marks and mouse selection are independent.
+  // Marks and their colours stay global (a marked telegram is force-included
+  // in every list); mouse selection and the Δt flags below are per list view.
   const [markedTelegramKeys, setMarkedTelegramKeys] = useState<string[]>([]);
-  const [mouseSelectedTelegramKeys, setMouseSelectedTelegramKeys] = useState<string[]>([]);
-  const [lastSelectedTelegramKey, setLastSelectedTelegramKey] = useState<string | null>(null);
+  const mouseSelectedTelegramKeys = listSelection.mouseSelectedKeys;
+  const lastSelectedTelegramKey = listSelection.lastSelectedKey;
+  const setMouseSelectedTelegramKeys = useViewSetter(patchSelection, listCtxId, LIST_SELECTION_ACCESSORS.mouseSelectedKeys);
+  const setLastSelectedTelegramKey = useViewSetter(patchSelection, listCtxId, LIST_SELECTION_ACCESSORS.lastSelectedKey);
   // Write-to-bus "go to": center this telegram in the list. The table marks it
   // only when the current filters still show that exact telegram.
   const listGotoSeq = useRef(0);
@@ -1390,11 +1435,14 @@ function App() {
   // context window around itself regardless of the active filters.
   // Per-side (− before / + after); both lists are lifted so they survive
   // main-panel navigation.
-  const [flaggedBeforeKeys, setFlaggedBeforeKeys] = useState<string[]>([]);
-  const [flaggedAfterKeys, setFlaggedAfterKeys] = useState<string[]>([]);
-  // Global "all" state: every filter match anchors a window. Off, only the
-  // flagged telegrams do.
-  const [contextForAllMatches, setContextForAllMatches] = useState(true);
+  const flaggedBeforeKeys = listSelection.flaggedBeforeKeys;
+  const flaggedAfterKeys = listSelection.flaggedAfterKeys;
+  const setFlaggedBeforeKeys = useViewSetter(patchSelection, listCtxId, LIST_SELECTION_ACCESSORS.flaggedBeforeKeys);
+  const setFlaggedAfterKeys = useViewSetter(patchSelection, listCtxId, LIST_SELECTION_ACCESSORS.flaggedAfterKeys);
+  // "All" state of the list: every filter match anchors a window. Off, only
+  // the flagged telegrams do.
+  const contextForAllMatches = listSelection.contextForAllMatches;
+  const setContextForAllMatches = useViewSetter(patchSelection, listCtxId, LIST_SELECTION_ACCESSORS.contextForAllMatches);
   // Row icon-rail colours (palette index per telegram), lifted like the marks.
   const [markColorIndices, setMarkColorIndices] = useState<MarkColorIndexMap>({});
   // Header focus controls open the Focus pane on the matching tab.
@@ -1547,29 +1595,37 @@ function App() {
   // that telegram. An unmarked row is rail-marked and painted with the goto
   // colour so a filtered row is force-included before the table scrolls to it.
   // An already marked row keeps its colour.
+  // The list that receives the jump is the active target when that is a list,
+  // otherwise the fixed list (M8) — not whichever list happens to be shown.
   const handleGotoTelegram = useCallback((telegram: Telegram) => {
     const key = anchorKey(telegram);
-    handleListFollowChange(false);
+    const gotoListId = gotoListViewId(catalogRef.current);
+    markGoto(key);
+    openView(gotoListId);
+    // Jumping away from the live edge unfollows the receiving list; the pause
+    // coupling is the same as for a scroll-away (after openView so the
+    // arrival sync does not undo it).
+    patchList(gotoListId, l => (l.listFollow ? { ...l, listFollow: false } : l));
+    setPauseMode(prev => pauseModeForListFollow(prev, false));
     // Drop a restored anchor so mounting the list does not pin a different row
     // after this jump. The table captures a new anchor once it has centered.
     applyListAnchorKey(null);
-    markGoto(key);
-    openView(listCtxId);
     listGotoSeq.current += 1;
     setListGoto({ id: listGotoSeq.current, telegram });
-  }, [handleListFollowChange, applyListAnchorKey, markGoto, openView, listCtxId]);
+  }, [patchList, applyListAnchorKey, markGoto, openView]);
 
   // Click a time/dot on a visualization chart: same goto as every other jump
   // (#308). Each visible series contributes its last telegram at or before the
   // click; the list goes to the latest of those.
   const handleChartTimeClick = useCallback((ms: number, chartTargets?: string[]) => {
     const scope = chartTargets?.length ? chartTargets : plottedTargets;
-    const previous = findPreviousVisibleVisualizationTelegrams(visuTelegrams, scope, ms);
+    // Hidden series are the shown visualization's own (M6).
+    const previous = findPreviousVisibleVisualizationTelegrams(visuTelegrams, scope, ms, visuCtxId);
     if (previous.length === 0) return;
     const time = (t: Telegram) => new Date(t.timestamp).getTime();
     const latest = previous.reduce((best, item) => (time(item.telegram) > time(best.telegram) ? item : best));
     handleGotoTelegram(latest.telegram);
-  }, [visuTelegrams, plottedTargets, handleGotoTelegram]);
+  }, [visuTelegrams, plottedTargets, handleGotoTelegram, visuCtxId]);
 
   const handleAltSend = useCallback(() => {
     setWorkspaceSel(sel => {
@@ -2103,6 +2159,22 @@ function App() {
   const navigateToVisualizer = useCallback(() => {
     openView(FIXED_VISU_ID);
   }, [openView]);
+  // Focus pane: its Focus-Filter lives on the fixed list, so Alt opens that list.
+  const navigateFocusPaneFilter = useCallback((mode: 'ga' | 'pa', armed: boolean) => {
+    openView(FIXED_LIST_ID);
+    if (!armed) return;
+    if (mode === 'pa') setFixedSourceFocusOn(true);
+    else setFixedTargetFocusOn(true);
+  }, [openView, setFixedSourceFocusOn, setFixedTargetFocusOn]);
+  const navigateFocusPaneToList = useCallback(() => openView(FIXED_LIST_ID), [openView]);
+  // Focus-pane Clear, plot / visualized-devices part: the shown visualization
+  // (fixed one while a list is shown), not always the fixed one (M2). The
+  // pane's Visualize toggles themselves stay on the fixed visualization.
+  const handleClearVisualized = useCallback((mode: 'ga' | 'pa') => {
+    patchVisu(visuCtxId, v => (mode === 'ga'
+      ? (v.plot.length === 0 ? v : { ...v, plot: [] })
+      : (v.visualizedDevices.length === 0 ? v : { ...v, visualizedDevices: [] })));
+  }, [patchVisu, visuCtxId]);
   const openFocusPane = useCallback(() => setIsFocusOpen(true), []);
 
   // The buffer holds at most `loadLimit` (newest) telegrams; once it is at
@@ -3445,6 +3517,7 @@ function App() {
                     <div style={{ flex: 1, minHeight: 0, minWidth: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
                   <Visualizer
                     key={visuCtxId}
+                    viewId={visuCtxId}
                     // SP match set only: chart series are GAs that pass the
                     // side-panel filter (visualize toggles ∩ SP targets).
                     telegrams={visuTelegrams}
@@ -3659,12 +3732,12 @@ function App() {
                   onFocusGasChange={setFocusGas}
                   focusDevices={focusDevices}
                   onFocusDevicesChange={setFocusDevices}
-                  focusFilterGas={focusFilterGas}
-                  onFocusFilterGasChange={setFocusFilterGas}
-                  focusFilterDevices={focusFilterDevices}
-                  onFocusFilterDevicesChange={setFocusFilterDevices}
-                  sourceFocusOn={sourceFocusOn}
-                  targetFocusOn={targetFocusOn}
+                  focusFilterGas={fixedList.focusFilterGas}
+                  onFocusFilterGasChange={setFixedFocusFilterGas}
+                  focusFilterDevices={fixedList.focusFilterDevices}
+                  onFocusFilterDevicesChange={setFixedFocusFilterDevices}
+                  sourceFocusOn={fixedList.sourceFocusOn}
+                  targetFocusOn={fixedList.targetFocusOn}
                   focusGaSearch={focusGaSearch}
                   onFocusGaSearchChange={setFocusGaSearch}
                   focusDeviceSearch={focusDeviceSearch}
@@ -3689,13 +3762,9 @@ function App() {
                   onVisualizedGasChange={setSelectedVisualizationTargets}
                   visualizedDevices={visualizedDevices}
                   onVisualizedDevicesChange={setVisualizedDevices}
-                  onNavigateList={navigateToList}
-                  onFocusFilterNavigate={(armed) => {
-                    navigateToList();
-                    if (!armed) return;
-                    if (focusTab === 'pa') setSourceFocusOn(true);
-                    else setTargetFocusOn(true);
-                  }}
+                  onClearVisualized={handleClearVisualized}
+                  onNavigateList={navigateFocusPaneToList}
+                  onFocusFilterNavigate={(armed) => navigateFocusPaneFilter(focusTab, armed)}
                   onNavigateVisualizer={navigateToVisualizer}
                   onNavigateLastSeen={navigateToTarget}
                   onNavigateFocus={openFocusPane}
