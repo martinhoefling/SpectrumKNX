@@ -2459,6 +2459,11 @@ test('only the mid pane has a horizontal scrollbar host (GA and status stay pinn
   expect(container.querySelector('.wtb-mid-h-scroll')).toBeTruthy();
   expect(container.querySelector('.wtb-mid-clip')).toBeTruthy();
   expect(container.querySelector('.wtb-rows-grid')).toBeTruthy();
+  // scrollbar-width would swap the rounded Spectrum thumb for the OS bar.
+  const css = container.querySelector('style')?.textContent ?? '';
+  expect(css).not.toMatch(/scrollbar-width/);
+  expect(css).toMatch(/\.wtb-scrollport::-webkit-scrollbar-thumb[\s\S]*background:\s*var\(--scrollbar-thumb\)/);
+  expect(css).toMatch(/border-radius:\s*10px/);
 });
 
 test('header Reset cancels all jobs and clears the panel to one empty row', async () => {

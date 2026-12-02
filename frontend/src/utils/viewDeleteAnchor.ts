@@ -7,6 +7,8 @@ export interface PinBoxInput {
   paneLeft: number;
   paneRight: number;
   viewportWidth: number;
+  /** When set, `top` is shifted so the control also stays inside the window. */
+  viewportHeight?: number;
   size: number;
 }
 
@@ -30,5 +32,12 @@ export function pinBoxToVisibleEdge(input: PinBoxInput): PinBox {
   if (left < 0) left = 0;
   const maxLeft = Math.max(0, viewW - size);
   if (left > maxLeft) left = maxLeft;
-  return { top: input.slotTop, left };
+  let top = input.slotTop;
+  if (input.viewportHeight != null) {
+    const viewH = Math.max(0, input.viewportHeight);
+    const maxTop = Math.max(0, viewH - size);
+    if (top < 0) top = 0;
+    if (top > maxTop) top = maxTop;
+  }
+  return { top, left };
 }

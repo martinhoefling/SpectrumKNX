@@ -35,6 +35,7 @@ export function ViewDeleteButton(props: ButtonHTMLAttributes<HTMLButtonElement>)
         paneLeft,
         paneRight,
         viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
         size: btn.offsetWidth || 28,
       });
       btn.style.position = 'fixed';

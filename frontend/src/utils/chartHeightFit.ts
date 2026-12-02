@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, type MouseEvent as ReactMouseEvent } from 'react';
 import { applyFitKeepTotalWidth } from './fitTelegramColumnWidth';
-import { clampChartHeight, MIN_CHART_HEIGHT } from './chartHeight';
+import { MIN_CHART_HEIGHT } from './chartHeight';
 
 /**
  * Double-click on a chart's vertical resize handle, same split as a telegram
@@ -52,7 +52,9 @@ function handleOrder(keyOrder?: readonly string[]): string[] {
 function applyHeight(key: string, height: number): void {
   const slot = slots.get(key);
   if (!slot) return;
-  const next = clampChartHeight(height);
+  // The card clamps to one GA .. every GA. A global floor here would keep a
+  // short chart taller than the rows it actually has.
+  const next = Math.round(height);
   if (next === slot.current()) return;
   slot.apply(next);
 }
@@ -65,7 +67,7 @@ export function fitChartHeights(
 ): void {
   const keys = handleOrder(keyOrder);
   if (!keys.includes(originKey)) return;
-  const contentOf = (key: string) => clampChartHeight(slots.get(key)!.content());
+  const contentOf = (key: string) => Math.round(slots.get(key)!.content());
 
   if (gesture === 'all') {
     for (const key of keys) applyHeight(key, contentOf(key));

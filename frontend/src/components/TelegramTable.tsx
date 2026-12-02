@@ -20,6 +20,7 @@ import type { SendCorrespondenceKey } from '../utils/sendCorrespondence';
 import type { BusPayload, ValueDisplayMode } from '../utils/dptValues';
 import { DATE_TIME_FACETS, type DateTimeFacet } from '../utils/timeFormat';
 import { GotoTimeControl } from './GotoTimeControl';
+import { layoutEdgePills, type EdgePillLayout } from '../utils/edgePills';
 import { indexAgainstTimeSort } from '../utils/gotoTime';
 import { telegramTimeMs } from '../utils/telegramTime';
 import { bindListSelectionKeys, nextListSelection, selectionTargets } from '../utils/listSelectionKeys';
@@ -644,12 +645,16 @@ interface NewerPillProps {
   isManualPause: boolean;
   onJump: (e: React.MouseEvent) => void;
   attachWheel: (node: HTMLElement | null) => (() => void) | undefined;
+  /** Measured row. `null` until the host has laid the pills out. */
+  layout: EdgePillLayout | null;
 }
 
 /** Jump-to-live pill: how many telegrams are newer than what is on screen. */
-function NewerPill({ store, liveEdge, isManualPause, onJump, attachWheel }: NewerPillProps) {
+function NewerPill({ store, liveEdge, isManualPause, onJump, attachWheel, layout }: NewerPillProps) {
   const count = useSyncExternalStore(store.subscribe, store.get);
   if (count <= 0) return null;
+  const newerLeft = layout?.newerLeft;
+  const shifted = newerLeft != null;
   return (
     <button
       onClick={onJump}
@@ -658,8 +663,11 @@ function NewerPill({ store, liveEdge, isManualPause, onJump, attachWheel }: Newe
       ref={attachWheel}
       data-edge={liveEdge}
       style={{
-        position: 'absolute', left: '50%', transform: 'translateX(-50%)',
-        [liveEdge]: '1rem', zIndex: 20,
+        position: 'absolute',
+        zIndex: 20,
+        left: shifted ? newerLeft : '50%',
+        transform: shifted ? undefined : 'translateX(-50%)',
+        [liveEdge]: layout ? layout.newerEdge : '1rem',
       }}
       title={isManualPause
         ? 'Jump to the newest telegram. Ctrl-click resumes.'
@@ -4735,6 +4743,55 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     return () => node.removeEventListener('wheel', onWheel);
   }, []);
 
+  const pillHostRef = useRef<HTMLDivElement>(null);
+  const [edgePills, setEdgePills] = useState<EdgePillLayout | null>(null);
+  useLayoutEffect(() => {
+    const host = pillHostRef.current;
+    if (!host) return;
+    const measure = () => {
+      const newer = host.querySelector<HTMLElement>('[data-jump-to-live-pill]');
+      const marks = host.querySelector<HTMLElement>('[data-marks-pill]');
+      const rootPx = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+      const next = layoutEdgePills({
+        containerWidth: host.clientWidth,
+        newerWidth: newer?.offsetWidth ?? 0,
+        marksWidth: marks?.offsetWidth ?? 0,
+        newerHeight: newer?.offsetHeight ?? 0,
+        marksHeight: marks?.offsetHeight ?? 0,
+        inset: Number.isFinite(rootPx) ? rootPx : 16,
+      });
+      setEdgePills(prev => (
+        prev
+        && prev.newerLeft === next.newerLeft
+        && prev.marksLeft === next.marksLeft
+        && prev.newerEdge === next.newerEdge
+        && prev.marksEdge === next.marksEdge
+          ? prev
+          : next
+      ));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(host);
+    const watchPills = () => {
+      const newer = host.querySelector('[data-jump-to-live-pill]');
+      const marks = host.querySelector('[data-marks-pill]');
+      if (newer) ro.observe(newer);
+      if (marks) ro.observe(marks);
+    };
+    watchPills();
+    const mo = new MutationObserver(() => {
+      watchPills();
+      measure();
+    });
+    // Direct children only: pill mount/unmount. Pill text growth is a resize.
+    mo.observe(host, { childList: true });
+    return () => {
+      ro.disconnect();
+      mo.disconnect();
+    };
+  }, []);
+
   /**
    * The scroll range a user-driven write of ours may use. While a backlog is
    * being fed in, the fill slot is not part of it: the write stops on the edge
@@ -7339,7 +7396,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
 
       {/* Body area — relative wrapper so the jump-to-live pill (#202) anchors
           below the header, not over it. */}
-      <div style={{ flex: 1, position: 'relative', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      <div ref={pillHostRef} style={{ flex: 1, position: 'relative', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
 
       {/* Jump-to-live pill — telegrams newer than the newest one on screen
           (including pause-buffer backlog while follow is still on). */}
@@ -7352,6 +7409,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
           isManualPause={!!isManualPause}
           onJump={e => jumpToLive(e.ctrlKey, !e.ctrlKey)}
           attachWheel={attachPillWheel}
+          layout={edgePills}
         />
       )}
 
@@ -7383,8 +7441,15 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
         <div
           className="marks-pill"
           data-marks-pill=""
+          data-edge={liveEdge}
           ref={attachPillWheel}
-          style={{ position: 'absolute', right: '1rem', top: '0.75rem', zIndex: 20 }}
+          style={{
+            position: 'absolute',
+            zIndex: 20,
+            ...(edgePills?.marksLeft != null
+              ? { left: edgePills.marksLeft, [liveEdge]: edgePills.marksEdge }
+              : { right: '1rem', [liveEdge]: edgePills ? edgePills.marksEdge : '1rem' }),
+          }}
         >
           <button onClick={() => jumpToMark(-1)} disabled={markedIndices.length === 0} title="Jump to previous mark">
             <ChevronUp size={14} />
@@ -7871,11 +7936,8 @@ style.textContent = `
     height: 0;
   }
 
-  /* Dedicated horizontal track (shown when the sheet overflows). */
-  .tt-h-scroll {
-    scrollbar-width: thin;
-    scrollbar-color: var(--scrollbar-thumb) var(--bg-dark);
-  }
+  /* Dedicated horizontal track (shown when the sheet overflows).
+     No scrollbar-width/color: Chromium would drop the rounded thumb for the OS bar. */
   .tt-h-scroll::-webkit-scrollbar {
     height: ${LIST_SB_WIDTH_PX}px;
   }
@@ -8085,7 +8147,7 @@ style.textContent = `
 
   .jump-to-live-pill:hover {
     filter: brightness(1.08);
-    transform: translateX(-50%) scale(1.03);
+    transform: scale(1.03);
   }
 
   .marks-pill {

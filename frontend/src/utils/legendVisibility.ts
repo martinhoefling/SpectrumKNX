@@ -6,6 +6,23 @@
 // Optional `scope` isolates hide state per chart plot / Untergruppe.
 
 const hidden = new Set<string>();
+let hiddenRev = 0;
+const hiddenListeners = new Set<() => void>();
+
+/** Bumps when a GA is shown or hidden, so the shared gutter can follow. */
+export function seriesHiddenRevision(): number {
+  return hiddenRev;
+}
+
+export function subscribeSeriesHidden(listener: () => void): () => void {
+  hiddenListeners.add(listener);
+  return () => hiddenListeners.delete(listener);
+}
+
+function notifyHidden(): void {
+  hiddenRev += 1;
+  for (const listener of hiddenListeners) listener();
+}
 
 function hideKey(address: string, scope?: string): string {
   return scope ? `${scope}\0${address}` : address;
@@ -33,8 +50,10 @@ export function isSeriesHidden(address: string, scope?: string): boolean {
 
 export function setSeriesHidden(address: string, value: boolean, scope?: string): void {
   const key = hideKey(address, scope);
+  const had = hidden.has(key);
   if (value) hidden.add(key);
   else hidden.delete(key);
+  if (hidden.has(key) !== had) notifyHidden();
 }
 
 /**
@@ -64,7 +83,12 @@ export function hiddenAddressesInChart(addresses: readonly string[], chartKey: s
  * target is deselected so that reselecting it shows the series again (#205). */
 export function clearSeriesHidden(addresses: Iterable<string>): void {
   const want = new Set(addresses);
+  let changed = false;
   for (const key of [...hidden]) {
-    if (want.has(addressFromKey(key))) hidden.delete(key);
+    if (want.has(addressFromKey(key))) {
+      hidden.delete(key);
+      changed = true;
+    }
   }
+  if (changed) notifyHidden();
 }

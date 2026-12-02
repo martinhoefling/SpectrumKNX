@@ -1,7 +1,10 @@
 import { expect, test } from 'vitest';
 import {
-  LABEL_GUTTER, MAX_LABEL_GUTTER, MIN_METRIC_LEGEND,
-  fitShareInsets, gutterWidthFor, labelGutterWidth, legendContentWidth, metricAxisWidth, metricLegendWidth, sharedLeftGutter,
+  LABEL_GUTTER, MAX_LABEL_GUTTER, MIN_METRIC_LEGEND, MIN_PLOT_WIDTH,
+  clampPlotGutter, clockClearanceGutter, fitShareInsets, gutterWidthFor, labelGutterWidth,
+  legendContentWidth, maxOpenPlotGutter, metricAxisWidth, metricLegendWidth,
+  namesAndButtonsGutter, scaleAndLegendFloor, sharedLeftGutter,
+  LEGEND_BUTTON_STRIP, MIN_LEGEND_BESIDE_SCALE,
 } from './chartGutter';
 import type { ChartBucket } from '../hooks/useChartData';
 
@@ -91,6 +94,55 @@ test('the label gutter grows with the longest GA name, within limits (#521)', ()
   expect(labelGutterWidth(named('x'.repeat(80)), measure)).toBe(MAX_LABEL_GUTTER);
   // without a canvas: the fixed minimum
   expect(labelGutterWidth(named('Wohnzimmer Deckenlicht Status'), () => null)).toBe(LABEL_GUTTER);
+});
+
+test('a double-click fit keeps every GA name and the action buttons, with no ellipsis cap', () => {
+  const timeline = bucket({ isBinary: true, series: named('Licht', 'x'.repeat(80)) });
+  const nameOnly = labelGutterWidth(timeline.series, measure);
+  expect(nameOnly).toBe(MAX_LABEL_GUTTER);
+  // 80 chars, plus the row chrome, plus the hover buttons — past the ellipsis cap.
+  expect(namesAndButtonsGutter([timeline], measure)).toBe(80 * 7 + 40 + LEGEND_BUTTON_STRIP);
+  // a short name still reserves the button strip beside the minimum gutter
+  expect(namesAndButtonsGutter([bucket({ isBinary: true, series: named('Licht') })], measure))
+    .toBe(LABEL_GUTTER + LEGEND_BUTTON_STRIP);
+  // a metric chart adds its tick labels beside that legend
+  const metrics = bucket({
+    series: named('x'.repeat(40)).map(s => ({ ...s, data: [23.4] })),
+  });
+  expect(namesAndButtonsGutter([metrics], measure)).toBe(40 * 7 + 40 + 65 + LEGEND_BUTTON_STRIP);
+  // the open plot still wins when the caller clamps
+  const fit = namesAndButtonsGutter([timeline], measure);
+  expect(clampPlotGutter(fit, 189, maxOpenPlotGutter(640, 160, MIN_PLOT_WIDTH))).toBe(360);
+  expect(namesAndButtonsGutter([], measure)).toBe(0);
+});
+
+test('the gutter follows the charts that are shown, not every chart', () => {
+  const short = bucket({ isBinary: true, series: named('Licht') });
+  const long = bucket({ isBinary: true, series: named('Wohnzimmer Deckenlicht Status') });
+  expect(sharedLeftGutter([short], measure)).toBe(LABEL_GUTTER);
+  expect(sharedLeftGutter([short, long], measure)).toBe(243);
+});
+
+test('dragging stops at the clock clearance and at a still-open plot', () => {
+  // "2026-12-02 14:38:57" is not measured here; the caller passes the width.
+  expect(clockClearanceGutter(140, 6, 44, 1)).toBe(189);
+  expect(maxOpenPlotGutter(640, 160, MIN_PLOT_WIDTH)).toBe(360);
+  // between the two limits
+  expect(clampPlotGutter(200, 189, 360)).toBe(200);
+  // not so far left that the clock loses its gap in front of the brush
+  expect(clampPlotGutter(40, 189, 360)).toBe(189);
+  // not so far right that the plot closes
+  expect(clampPlotGutter(900, 189, 360)).toBe(360);
+  // a tiny window: the open plot wins, the clock clips rather than covering the chart
+  expect(clampPlotGutter(200, 189, 80)).toBe(80);
+});
+
+test('the left stop keeps the y-scale, the icons, and a peek of the name', () => {
+  const metrics = bucket({}, [23.4]);
+  expect(scaleAndLegendFloor([metrics], measure)).toBe(65 + MIN_LEGEND_BESIDE_SCALE);
+  expect(scaleAndLegendFloor([bucket({ isBinary: true })], measure)).toBe(MIN_LEGEND_BESIDE_SCALE);
+  expect(MIN_LEGEND_BESIDE_SCALE).toBeGreaterThan(LEGEND_BUTTON_STRIP);
+  expect(scaleAndLegendFloor([], measure)).toBe(0);
 });
 
 test('a shared chart shrinks into the window instead of keeping a minimum width', () => {

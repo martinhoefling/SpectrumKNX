@@ -4,7 +4,9 @@ import {
 import { createPortal } from 'react-dom';
 import { ChevronDown, Crosshair, LineChart, List, Plus, Trash2 } from 'lucide-react';
 
+import { KeepInWindow } from '../hooks/useFitInWindow';
 import { PORTAL_MENU_Z } from '../hooks/useValuehelpField';
+import { fitBoxInWindow } from '../utils/fitInWindow';
 import { onPaneDragEnd } from '../utils/paneDragLock';
 import {
   canDeleteView,
@@ -454,12 +456,9 @@ export function MonitorEars({
     const width = ADD_VIEW_MENU_W;
     const rows = (useOverflowChevron ? overflowExtraIds.length + 1 : 0) + ADD_VIEW_OPTIONS.length;
     const est = rows * 34 + 16;
-    let top = anchor.bottom + 4;
-    if (top + est > window.innerHeight - 8) top = Math.max(8, anchor.top - 4 - est);
-    let left = anchor.left;
-    if (left + width > window.innerWidth - 8) left = Math.max(8, window.innerWidth - 8 - width);
-    if (left < 8) left = 8;
-    return { top, left, width };
+    const height = menuRef.current?.offsetHeight || est;
+    const fitted = fitBoxInWindow({ top: anchor.bottom + 4, left: anchor.left, width, height });
+    return { top: fitted.top, left: fitted.left, width: Math.min(width, fitted.maxWidth) };
   }, [useOverflowChevron, overflowExtraIds.length]);
 
   const openChooser = useCallback(() => {
@@ -754,6 +753,7 @@ export function MonitorEars({
             zIndex: PORTAL_MENU_Z,
           }}
         >
+          <KeepInWindow boxRef={menuRef} />
           {useOverflowChevron && overflowExtraIds.map(id => {
             const view = catalog.views.find(v => v.id === id);
             if (!view) return null;

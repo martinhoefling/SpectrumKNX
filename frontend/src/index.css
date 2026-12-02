@@ -989,23 +989,43 @@ button[data-bus-pulse="Outgoing"] {
 }
 
 /*
- * Scrollbars float over content and never reserve layout gutter (width/height
- * measurements stay stable). Native bars are hidden; visible thumbs come from
- * TelegramTable's overlay / FloatingScrollArea (`.overlay-scroll-thumb`).
+ * Spectrum scrollbar: 8px rounded thumb, transparent track, same tokens as
+ * `.overlay-scroll-thumb`. Do not set `scrollbar-width` or `scrollbar-color`
+ * here — in Chromium either one replaces these pseudos with the OS bar.
+ * Ports that paint their own thumb hide the native bar below.
  */
-* {
-  scrollbar-width: none;
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
 }
-*::-webkit-scrollbar {
-  width: 0;
-  height: 0;
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 10px;
+}
+::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:active {
+  background: var(--scrollbar-thumb-hover);
 }
 
-/* Belt-and-suspenders: FloatingScrollArea ports never show native bars. */
-.overlay-scroll-port {
+/* Firefox has no ::-webkit-scrollbar. Thin bar, same thumb token (no hover API). */
+@supports not selector(::-webkit-scrollbar-thumb) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+}
+
+/* Painted thumbs (FloatingScrollArea, telegram list). Native bar would double up. */
+.overlay-scroll-port,
+.custom-scrollbar {
   scrollbar-width: none;
 }
-.overlay-scroll-port::-webkit-scrollbar {
+.overlay-scroll-port::-webkit-scrollbar,
+.custom-scrollbar::-webkit-scrollbar {
   width: 0;
   height: 0;
 }

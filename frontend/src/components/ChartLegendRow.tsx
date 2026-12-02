@@ -1,5 +1,6 @@
 /* eslint-disable react-hooks/refs -- the hover callback stays current for the pointer tracker */
-import React, { useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
+import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Crosshair, Filter, LineChart, List, Search } from 'lucide-react';
 import { TARGET_TOGGLE_LABEL, targetToggleTitle, useMonitorTargetName } from './monitorTargetContext';
 import { SendToGaPopover } from './SendToGaPopover';
@@ -10,6 +11,8 @@ import {
   type LegendListActions,
 } from './legendListActions';
 import { toggleTitle as actionToggleTitle, invokeToggle } from '../utils/toggleClick';
+import { KeepInWindow } from '../hooks/useFitInWindow';
+import { LEGEND_BUTTON_STRIP } from '../utils/chartGutter';
 
 interface ChartLegendRowProps {
   address: string;
@@ -77,10 +80,35 @@ function rememberLegendPointerLeave(e: PointerEvent) {
   if (e.relatedTarget == null && legendPointer) legendPointer.inside = false;
 }
 
+/** Nearest ancestor that can actually move on a vertical wheel. */
+function scrollableAncestor(from: HTMLElement): HTMLElement | null {
+  let node = from.parentElement;
+  while (node) {
+    const oy = getComputedStyle(node).overflowY;
+    if ((oy === 'auto' || oy === 'scroll') && node.scrollHeight > node.clientHeight + 1) return node;
+    node = node.parentElement;
+  }
+  return null;
+}
+
+function wheelPixels(e: WheelEvent, port: HTMLElement): number {
+  if (e.deltaMode === WheelEvent.DOM_DELTA_LINE) return e.deltaY * 16;
+  if (e.deltaMode === WheelEvent.DOM_DELTA_PAGE) return e.deltaY * port.clientHeight;
+  return e.deltaY;
+}
+
 function legendRowAtPointer(): Element | null {
   if (!legendPointer?.inside || typeof document.elementFromPoint !== 'function') return null;
   const hit = document.elementFromPoint(legendPointer.x, legendPointer.y);
-  return hit instanceof Element ? hit.closest('[data-legend-row]') : null;
+  if (!(hit instanceof Element)) return null;
+  const row = hit.closest('[data-legend-row]');
+  if (row) return row;
+  // The full name is portaled out of the clipped row, so a hit there still belongs to that GA.
+  const address = hit.closest('[data-legend-flyout], [data-legend-cover]')
+    ?.getAttribute('data-legend-flyout')
+    ?? hit.closest('[data-legend-cover]')?.getAttribute('data-legend-cover');
+  if (!address) return null;
+  return document.querySelector(`[data-legend-row="${CSS.escape(address)}"]`);
 }
 
 function useLegendPointer() {
@@ -138,10 +166,49 @@ export function legendBarHeight(showValue: boolean): number {
 /** Same accent wash for every GA — hover is stronger, selection a dimmer echo. */
 export const LEGEND_HOVER_BG = 'color-mix(in srgb, var(--accent-primary) 28%, transparent)';
 export const LEGEND_SELECTED_BG = 'color-mix(in srgb, var(--accent-primary) 14%, transparent)';
-/** Opaque stand-in for the wash so the action strip hides the name under it. */
-const STRIP_HOVER = 'color-mix(in srgb, var(--accent-primary) 28%, var(--bg-dark))';
-const STRIP_SELECTED = 'color-mix(in srgb, var(--accent-primary) 14%, var(--bg-dark))';
-const STRIP_IDLE = 'var(--bg-dark)';
+
+type RailReport = {
+  rowWidth: number;
+  neededPx: number;
+  active: boolean;
+};
+
+type LegendRail = {
+  /** Shared width of selected and hovered GAs when the divider cannot hold icons. */
+  overlayWidth: number | null;
+  report: (id: string, report: RailReport | null) => void;
+};
+
+const LegendRailContext = React.createContext<LegendRail | null>(null);
+
+/**
+ * One icon column for every GA in a chart legend. Icons sit on the legend's
+ * right edge (the y-scale, or the divider when there is no scale) while the
+ * names fit. When the divider is too tight, selected and hovered GAs share
+ * one wider strip drawn over the plot.
+ */
+export function LegendActionRail({ children }: { children: ReactNode }) {
+  const reports = useRef(new Map<string, RailReport>());
+  const [overlayWidth, setOverlayWidth] = useState<number | null>(null);
+  const report = useCallback((id: string, next: RailReport | null) => {
+    const map = reports.current;
+    if (next == null) map.delete(id);
+    else map.set(id, next);
+    let needed = 0;
+    let width = 0;
+    let any = false;
+    for (const item of map.values()) {
+      if (item.rowWidth > width) width = item.rowWidth;
+      if (!item.active || item.rowWidth <= 0 || item.neededPx <= 0) continue;
+      any = true;
+      needed = Math.max(needed, item.neededPx);
+    }
+    const overlay = any && width > 0 && needed > width + 1 ? Math.ceil(needed) : null;
+    setOverlayWidth(prev => (prev === overlay ? prev : overlay));
+  }, []);
+  const value = useMemo(() => ({ overlayWidth, report }), [overlayWidth, report]);
+  return <LegendRailContext.Provider value={value}>{children}</LegendRailContext.Provider>;
+}
 
 /**
  * One GA in the legend left of a visualization chart: colour dot, name and,
@@ -155,9 +222,19 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
 }) => {
   const targetName = useMonitorTargetName();
   const [hovered, setHovered] = useState(false);
+  const [nameHot, setNameHot] = useState(false);
+  const [tipAt, setTipAt] = useState<{ left: number; top: number } | null>(null);
+  const [coverAt, setCoverAt] = useState<{ left: number; top: number; nameLeft: number } | null>(null);
+  const [nameOverAt, setNameOverAt] = useState<{ left: number; top: number } | null>(null);
+  const tipRef = useRef<HTMLDivElement>(null);
+  const nameOverRef = useRef<HTMLDivElement>(null);
   const [sendOpen, setSendOpen] = useState(false);
   const localRef = React.useRef<HTMLDivElement | null>(null);
   const hoverRef = React.useRef(false);
+  const sendOpenRef = React.useRef(false);
+  sendOpenRef.current = sendOpen;
+  const selectedRef = React.useRef(selected);
+  selectedRef.current = selected;
   const onHoverChangeRef = React.useRef(onHoverChange);
   onHoverChangeRef.current = onHoverChange;
   useLegendPointer();
@@ -174,8 +251,134 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
   // pointer never receives mouseenter, so it must not wait for the chart.
   const hot = highlighted || hovered;
   const wash = hot ? LEGEND_HOVER_BG : selected ? LEGEND_SELECTED_BG : 'transparent';
-  const stripBg = hot ? STRIP_HOVER : selected ? STRIP_SELECTED : STRIP_IDLE;
-  const showActions = !!actions && (hovered || selected || sendOpen);
+  // Selected GAs keep their icons on the legend's right edge. Hovering the
+  // visible piece of any GA name draws that name in full across the icons
+  // and the plot. An unselected GA that does not fit, hovered off its name,
+  // opens the shared strip instead.
+  const rail = useContext(LegendRailContext);
+  const reportRail = rail?.report;
+  const [nameRoom, setNameRoom] = useState<'open' | 'icons-hidden' | 'truncated'>('icons-hidden');
+  const [neededPx, setNeededPx] = useState(0);
+  const [rowWidth, setRowWidth] = useState(0);
+  const dockable = !!actions && !hug && !alignEnd;
+  const iconsPinned = selected || sendOpen;
+  const active = hovered || iconsPinned;
+  const tight = dockable && rowWidth > 0 && neededPx > rowWidth + 1;
+  const coverWidth = rail?.overlayWidth ?? (tight ? neededPx : null);
+  const measured = rowWidth > 0;
+  const showNameOver = nameHot && measured && nameRoom !== 'open';
+  const cover = dockable && hovered && !nameHot && !iconsPinned && coverWidth != null && (rail?.overlayWidth != null || tight);
+  const showDock = dockable && !cover && measured && (iconsPinned || hovered);
+  const showFlyout = !!actions && !cover && !showDock && !showNameOver && active && (!dockable || nameRoom !== 'open');
+
+  useLayoutEffect(() => {
+    const row = localRef.current;
+    if (!row || !dockable) {
+      setNameRoom('icons-hidden');
+      return;
+    }
+    const measure = () => {
+      const text = row.querySelector('[data-legend-name-text]');
+      if (!(text instanceof HTMLElement) || row.clientWidth === 0) {
+        setNameRoom('icons-hidden');
+        return;
+      }
+      const box = text.getBoundingClientRect();
+      const nameLeft = box.left - row.getBoundingClientRect().left;
+      const room = row.clientWidth - nameLeft;
+      // An inline span reports scrollWidth 0; its box is the real text width.
+      const textWidth = Math.max(text.scrollWidth, Math.ceil(box.width));
+      const next: 'open' | 'icons-hidden' | 'truncated' = textWidth <= room - LEGEND_BUTTON_STRIP + 1
+        ? 'open'
+        : textWidth <= room + 1
+          ? 'icons-hidden'
+          : 'truncated';
+      setNameRoom(prev => (prev === next ? prev : next));
+      const width = row.clientWidth;
+      const needed = Math.ceil(nameLeft + textWidth + LEGEND_BUTTON_STRIP);
+      setRowWidth(prev => (prev === width ? prev : width));
+      setNeededPx(prev => (prev === needed ? prev : needed));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(row);
+    return () => ro.disconnect();
+  }, [dockable, name]);
+
+  useLayoutEffect(() => {
+    if (!reportRail || !dockable) return;
+    reportRail(address, rowWidth > 0 ? {
+      rowWidth,
+      neededPx,
+      active: hovered && !iconsPinned,
+    } : null);
+    return () => reportRail(address, null);
+  }, [reportRail, dockable, address, rowWidth, neededPx, active]);
+
+  // The hover strip is portaled out of the clipped name, so the wheel never
+  // reaches the legend scrollport. Forward it from the row.
+  useEffect(() => {
+    const el = tipRef.current;
+    const row = localRef.current;
+    if (!el || !row) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY === 0) return;
+      const port = scrollableAncestor(row);
+      if (!port) return;
+      const prev = port.scrollTop;
+      port.scrollTop += wheelPixels(e, port);
+      if (port.scrollTop !== prev) e.preventDefault();
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [showFlyout, tipAt, cover, coverAt]);
+
+  useLayoutEffect(() => {
+    const row = localRef.current;
+    if (!row || !cover) {
+      setCoverAt(null);
+      return;
+    }
+    const place = () => {
+      const text = row.querySelector('[data-legend-name-text]');
+      const rect = (text instanceof HTMLElement ? text : row).getBoundingClientRect();
+      const rowRect = row.getBoundingClientRect();
+      const next = { left: rect.left, top: rect.top, nameLeft: rect.left - rowRect.left };
+      setCoverAt(prev => (
+        prev && prev.left === next.left && prev.top === next.top && prev.nameLeft === next.nameLeft
+          ? prev
+          : next
+      ));
+    };
+    place();
+    window.addEventListener('scroll', place, true);
+    window.addEventListener('resize', place);
+    return () => {
+      window.removeEventListener('scroll', place, true);
+      window.removeEventListener('resize', place);
+    };
+  }, [cover, coverWidth, name]);
+
+  useLayoutEffect(() => {
+    const row = localRef.current;
+    if (!row || !showNameOver) {
+      setNameOverAt(null);
+      return;
+    }
+    const place = () => {
+      const text = row.querySelector('[data-legend-name-text]');
+      const rect = (text instanceof HTMLElement ? text : row).getBoundingClientRect();
+      const next = { left: rect.left, top: rect.top };
+      setNameOverAt(prev => (prev && prev.left === next.left && prev.top === next.top ? prev : next));
+    };
+    place();
+    window.addEventListener('scroll', place, true);
+    window.addEventListener('resize', place);
+    return () => {
+      window.removeEventListener('scroll', place, true);
+      window.removeEventListener('resize', place);
+    };
+  }, [showNameOver, name]);
   const dotStyle: React.CSSProperties = {
     width: size,
     height: size,
@@ -206,9 +409,40 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
     const changed = hoverRef.current !== hovering;
     hoverRef.current = hovering;
     if (changed) setHovered(hovering);
+    if (hovering) {
+      const nameEl = el.querySelector('[data-legend-name-text]') ?? el.querySelector('[data-legend-name]');
+      const rect = (nameEl instanceof HTMLElement ? nameEl : el).getBoundingClientRect();
+      setTipAt({ left: rect.left, top: rect.top });
+    } else if (changed && !sendOpenRef.current && !selectedRef.current) {
+      setTipAt(null);
+    }
     // Re-notify while still under the pointer so a shifted row index stays hot.
     if (changed || hovering) onHoverChangeRef.current?.(hovering);
   }, [listKey]);
+
+  // A selected GA keeps its buttons after the pointer leaves. Follow the name
+  // when the legend scrolls, so the strip does not stay at the old spot.
+  useLayoutEffect(() => {
+    const el = localRef.current;
+    if (!el || !actions) return;
+    if (!selected) {
+      if (!hoverRef.current && !sendOpenRef.current) setTipAt(null);
+      return;
+    }
+    const place = () => {
+      const nameEl = el.querySelector('[data-legend-name-text]') ?? el.querySelector('[data-legend-name]');
+      const rect = (nameEl instanceof HTMLElement ? nameEl : el).getBoundingClientRect();
+      const next = { left: rect.left, top: rect.top };
+      setTipAt(prev => (prev && prev.left === next.left && prev.top === next.top ? prev : next));
+    };
+    place();
+    window.addEventListener('scroll', place, true);
+    window.addEventListener('resize', place);
+    return () => {
+      window.removeEventListener('scroll', place, true);
+      window.removeEventListener('resize', place);
+    };
+  }, [selected, actions]);
 
   useEffect(() => () => {
     if (!hoverRef.current) return;
@@ -241,17 +475,25 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
       onMouseEnter={(e) => {
         legendPointer = { x: e.clientX, y: e.clientY, inside: true };
         hoverRef.current = true;
+        const nameEl = e.currentTarget.querySelector('[data-legend-name-text]') ?? e.currentTarget.querySelector('[data-legend-name]');
+        const rect = (nameEl instanceof HTMLElement ? nameEl : e.currentTarget).getBoundingClientRect();
+        setTipAt({ left: rect.left, top: rect.top });
         setHovered(true);
         onHoverChange?.(true);
       }}
-      onMouseLeave={() => {
+      onMouseLeave={(e) => {
+        const next = e.relatedTarget;
+        if (next instanceof Node && (e.currentTarget.contains(next) || tipRef.current?.contains(next))) return;
+        if (sendOpenRef.current) return;
         hoverRef.current = false;
         setHovered(false);
+        if (!selected) setTipAt(null);
         onHoverChange?.(false);
       }}
       onClick={onSelect ? (e) => {
-        // Dot show/hide, value facet cycle, and the action icons own their clicks.
-        if ((e.target as HTMLElement).closest('button, [role="button"], .legend-ga-actions')) return;
+        // The colour dot, the value facet, and the hover buttons own their clicks.
+        // The name under the hover strip still selects the row.
+        if ((e.target as HTMLElement).closest('button, [role="button"]')) return;
         onSelect(e);
       } : undefined}
       style={{
@@ -268,7 +510,7 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
         opacity: hidden ? 0.5 : 1,
         // Flex parents default min-height:auto; lock to content slots / caller height.
         minHeight: 0,
-        overflow: clip ? 'hidden' : 'visible',
+        overflow: clip ? 'clip' : 'visible',
         background: wash,
         cursor: onSelect ? 'pointer' : undefined,
         userSelect: 'none',
@@ -320,7 +562,7 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
           <span aria-hidden style={dotStyle} />
         </div>
       ))}
-      <div style={{ minWidth: 0, overflow: clip ? 'hidden' : 'visible', ...(packEnd ? { gridColumn: 3 } : null) }}>
+      <div style={{ minWidth: 0, overflow: clip ? 'clip' : 'visible', ...(packEnd ? { gridColumn: 3 } : null) }}>
         <div
           style={{
             position: 'relative',
@@ -330,91 +572,189 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
           }}
         >
           <div
+            data-legend-name=""
+            onMouseEnter={() => setNameHot(true)}
+            onMouseLeave={(e) => {
+              const next = e.relatedTarget;
+              if (next instanceof Node && nameOverRef.current?.contains(next)) return;
+              setNameHot(false);
+            }}
             style={{
-              overflow: clip ? 'hidden' : 'visible',
+              overflow: clip ? 'clip' : 'visible',
               textOverflow: clip ? 'ellipsis' : undefined,
               whiteSpace: 'nowrap',
               textAlign: alignEnd ? 'right' : undefined,
               pointerEvents: 'auto',
+              paddingRight: showDock ? LEGEND_BUTTON_STRIP : undefined,
             }}
-            title={`${name} (${address})`}
           >
-            {name}
+            <span data-legend-name-text="">{name}</span>
           </div>
-          {actions && (
+          {showDock && (
             <div
               className="legend-ga-actions"
-              data-legend-actions={showActions ? '1' : '0'}
+              data-legend-actions="1"
+              data-legend-actions-dock=""
               style={{
                 position: 'absolute',
                 right: 0,
                 top: 0,
-                height: NAME_LINE,
+                zIndex: 2,
                 display: 'flex',
                 alignItems: 'center',
-                gap: 1,
-                paddingLeft: 4,
-                background: stripBg,
-                visibility: showActions ? 'visible' : 'hidden',
-                pointerEvents: showActions ? 'auto' : 'none',
+                justifyContent: 'flex-end',
+                gap: 4,
+                height: NAME_LINE,
+                width: LEGEND_BUTTON_STRIP,
+                pointerEvents: 'auto',
               }}
             >
-              {flags?.canSend && (
-                <SendToGaPopover
-                  address={address}
-                  name={name}
-                  dptMain={dptMain}
-                  dptSub={dptSub}
-                  triggerId={address}
-                  suppressTriggerFocus
-                />
-              )}
-              <ActionButton
-                className={`quick-filter-btn ${flags?.filterOn ? 'active' : ''}`}
-                label="Toggle target filter (Visualization)"
-                title={actionToggleTitle('Toggle target filter (Visualization)', 'the filter panel')}
-                pressed={!!flags?.filterOn}
-                onClick={fire('filter')}
-              >
-                <Filter className="filter-icon" size={12} />
-              </ActionButton>
-              <ActionButton
-                className={`quick-focus-btn ${flags?.focusOn ? 'active' : ''}`}
-                label="Focus this group address"
-                title={actionToggleTitle('Focus this group address', 'Focus')}
-                pressed={!!flags?.focusOn}
-                onClick={fire('focus')}
-              >
-                <Search size={12} />
-              </ActionButton>
-              <ActionButton
-                className={`quick-filter-btn focus-filter-btn ${flags?.focusFilterOn ? 'active' : ''}`}
-                label="Focus filter this GA"
-                title={actionToggleTitle('Focus filter this GA', 'the telegram list')}
-                pressed={!!flags?.focusFilterOn}
-                onClick={fire('focusFilter')}
-              >
-                <List size={12} />
-              </ActionButton>
-              <ActionButton
-                className={`quick-visualize-btn ${flags?.visualizeOn ? 'active' : ''}`}
-                label="Visualize this GA"
-                title={actionToggleTitle('Visualize this GA', 'Visualization')}
-                pressed={!!flags?.visualizeOn}
-                onClick={fire('visualize')}
-              >
-                <LineChart size={12} />
-              </ActionButton>
-              <ActionButton
-                className={`quick-target-btn ${flags?.targetOn ? 'active' : ''}`}
-                label={TARGET_TOGGLE_LABEL}
-                title={targetToggleTitle(targetName)}
-                pressed={!!flags?.targetOn}
-                onClick={fire('target')}
-              >
-                <Crosshair size={12} />
-              </ActionButton>
+              <LegendActionButtons
+                address={address}
+                name={name}
+                dptMain={dptMain}
+                dptSub={dptSub}
+                flags={flags}
+                fire={fire}
+                targetName={targetName}
+              />
             </div>
+          )}
+          {actions && !showDock && !showFlyout && !cover && <div data-legend-actions="0" hidden />}
+          {cover && coverAt && coverWidth != null && createPortal(
+            <div
+              ref={tipRef}
+              className="legend-ga-actions"
+              data-legend-actions="1"
+              data-legend-cover={address}
+              onMouseLeave={(e) => {
+                const next = e.relatedTarget;
+                const row = localRef.current;
+                if (next instanceof Node && row?.contains(next)) return;
+                if (sendOpenRef.current) return;
+                hoverRef.current = false;
+                setHovered(false);
+                if (!selectedRef.current) setTipAt(null);
+                onHoverChangeRef.current?.(false);
+              }}
+              style={{
+                position: 'fixed',
+                left: coverAt.left,
+                top: coverAt.top,
+                width: Math.max(LEGEND_BUTTON_STRIP, coverWidth - coverAt.nameLeft),
+                zIndex: 80,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 4,
+                height: NAME_LINE,
+                paddingRight: 2,
+                boxSizing: 'border-box',
+                background: `linear-gradient(${wash}, ${wash}), var(--bg-panel)`,
+                pointerEvents: 'auto',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <KeepInWindow boxRef={tipRef} />
+              <span style={{
+                flex: '1 1 auto',
+                minWidth: 0,
+                overflow: 'hidden',
+                color: 'var(--text-main)',
+                fontSize: '0.75rem',
+                lineHeight: `${NAME_LINE}px`,
+              }}
+              >
+                {name}
+              </span>
+              <LegendActionButtons
+                address={address}
+                name={name}
+                dptMain={dptMain}
+                dptSub={dptSub}
+                flags={flags}
+                fire={fire}
+                targetName={targetName}
+              />
+            </div>,
+            document.body,
+          )}
+          {showNameOver && nameOverAt && createPortal(
+            <div
+              ref={nameOverRef}
+              data-legend-name-over={address}
+              style={{
+                position: 'fixed',
+                left: nameOverAt.left,
+                top: nameOverAt.top,
+                zIndex: 90,
+                height: NAME_LINE,
+                width: 'max-content',
+                paddingRight: 6,
+                boxSizing: 'border-box',
+                color: 'var(--text-main)',
+                fontSize: '0.75rem',
+                lineHeight: `${NAME_LINE}px`,
+                whiteSpace: 'nowrap',
+                background: `linear-gradient(${wash}, ${wash}), var(--bg-panel)`,
+                // The visible name sliver keeps the hover. This copy must not take it.
+                pointerEvents: 'none',
+              }}
+            >
+              <KeepInWindow boxRef={nameOverRef} />
+              {name}
+            </div>,
+            document.body,
+          )}
+          {showFlyout && tipAt && createPortal(
+            <div
+              ref={tipRef}
+              className="legend-ga-actions"
+              data-legend-actions="1"
+              data-legend-flyout={address}
+              onMouseLeave={(e) => {
+                const next = e.relatedTarget;
+                const row = localRef.current;
+                if (next instanceof Node && row?.contains(next)) return;
+                if (sendOpenRef.current) return;
+                hoverRef.current = false;
+                setHovered(false);
+                if (!selectedRef.current) setTipAt(null);
+                onHoverChangeRef.current?.(false);
+              }}
+              style={{
+                position: 'fixed',
+                left: tipAt.left,
+                top: tipAt.top,
+                zIndex: 80,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 4,
+                height: NAME_LINE,
+                width: 'max-content',
+                paddingRight: 2,
+                background: 'linear-gradient(var(--bg-panel), var(--bg-panel)), var(--bg-dark)',
+                border: '1px solid var(--border-color)',
+                borderRadius: 4,
+                boxShadow: 'var(--shadow-lg)',
+                pointerEvents: 'auto',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <KeepInWindow boxRef={tipRef} />
+              <span style={{ color: 'var(--text-main)', fontSize: '0.75rem', lineHeight: `${NAME_LINE}px` }}>
+                {name}
+              </span>
+              <LegendActionButtons
+                address={address}
+                name={name}
+                dptMain={dptMain}
+                dptSub={dptSub}
+                flags={flags}
+                fire={fire}
+                targetName={targetName}
+              />
+            </div>,
+            document.body,
           )}
         </div>
         {showValue && <div
@@ -422,7 +762,7 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
             marginTop: VALUE_GAP,
             height: VALUE_LINE,
             lineHeight: `${VALUE_LINE}px`,
-            overflow: clip ? 'hidden' : 'visible',
+            overflow: clip ? 'clip' : 'visible',
             textOverflow: clip ? 'ellipsis' : undefined,
             whiteSpace: 'nowrap',
             pointerEvents: 'auto',
@@ -440,6 +780,78 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
     </div>
   );
 };
+
+function LegendActionButtons({
+  address, name, dptMain, dptSub, flags, fire, targetName,
+}: {
+  address: string;
+  name: string;
+  dptMain?: number | null;
+  dptSub?: number | null;
+  flags: ReturnType<typeof legendRowFlags> | null;
+  fire: (kind: LegendActionKind) => (e: React.MouseEvent) => void;
+  targetName: string;
+}) {
+  return (
+    <>
+      {flags?.canSend && (
+        <SendToGaPopover
+          address={address}
+          name={name}
+          dptMain={dptMain}
+          dptSub={dptSub}
+          triggerId={address}
+          suppressTriggerFocus
+        />
+      )}
+      <ActionButton
+        className={`quick-filter-btn ${flags?.filterOn ? 'active' : ''}`}
+        label="Toggle target filter (Visualization)"
+        title={actionToggleTitle('Toggle target filter (Visualization)', 'the filter panel')}
+        pressed={!!flags?.filterOn}
+        onClick={fire('filter')}
+      >
+        <Filter className="filter-icon" size={12} />
+      </ActionButton>
+      <ActionButton
+        className={`quick-focus-btn ${flags?.focusOn ? 'active' : ''}`}
+        label="Focus this group address"
+        title={actionToggleTitle('Focus this group address', 'Focus')}
+        pressed={!!flags?.focusOn}
+        onClick={fire('focus')}
+      >
+        <Search size={12} />
+      </ActionButton>
+      <ActionButton
+        className={`quick-filter-btn focus-filter-btn ${flags?.focusFilterOn ? 'active' : ''}`}
+        label="Focus filter this GA"
+        title={actionToggleTitle('Focus filter this GA', 'the telegram list')}
+        pressed={!!flags?.focusFilterOn}
+        onClick={fire('focusFilter')}
+      >
+        <List size={12} />
+      </ActionButton>
+      <ActionButton
+        className={`quick-visualize-btn ${flags?.visualizeOn ? 'active' : ''}`}
+        label="Visualize this GA"
+        title={actionToggleTitle('Visualize this GA', 'Visualization')}
+        pressed={!!flags?.visualizeOn}
+        onClick={fire('visualize')}
+      >
+        <LineChart size={12} />
+      </ActionButton>
+      <ActionButton
+        className={`quick-target-btn ${flags?.targetOn ? 'active' : ''}`}
+        label={TARGET_TOGGLE_LABEL}
+        title={targetToggleTitle(targetName)}
+        pressed={!!flags?.targetOn}
+        onClick={fire('target')}
+      >
+        <Crosshair size={12} />
+      </ActionButton>
+    </>
+  );
+}
 
 function ActionButton({
   className, label, title, pressed, onClick, children,

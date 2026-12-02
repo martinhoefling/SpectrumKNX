@@ -10,7 +10,8 @@ import { ChartCollapseHeader } from './ChartCollapseHeader';
 import { ChartLockButton } from './ChartLockButton';
 import { ChartGroupSelect } from './ChartGroupSelect';
 import { ChartGroupedShell } from './ChartGroupedShell';
-import { ChartLegendRow, legendBarHeight } from './ChartLegendRow';
+import { ChartLegendRow, LegendActionRail, legendBarHeight } from './ChartLegendRow';
+import { OverflowScrollport } from './FloatingScrollArea';
 import { ChartBusValue } from './ChartBusValue';
 import { useChartSections } from '../hooks/useChartSections';
 import type { ChartGroupBy, ChartGroupIndex } from '../utils/chartGrouping';
@@ -47,8 +48,9 @@ import { CHART_HEIGHT_HANDLE_TITLE, useChartHeightFit } from '../utils/chartHeig
 import {
   CHART_RESIZE_HANDLE_CSS,
   DEFAULT_CHART_HEIGHT,
-  clampChartHeight,
+  clampChartSpan,
   readChartHeight,
+  resolveChartViewport,
   writeChartHeight,
 } from '../utils/chartHeight';
 import { observeContentBox } from '../utils/observeContentBox';
@@ -355,9 +357,14 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
   // One legend row plus the binary lane gap. Without the value line the
   // stack is shorter, so a card that grew to fit the legend can shrink.
   const legendPitch = legendBarHeight(legendValue) + 4;
-  const legendFit = PLOT_TOP + series.length * legendPitch + PLOT_BOTTOM
-    + (showTimeAxis && bandMode !== 'right' ? X_AXIS_SIZE : 0) + 8;
-  const cardHeight = userHeight ?? defaultHeight;
+  const axisChrome = (showTimeAxis && bandMode !== 'right' ? X_AXIS_SIZE : 0) + 8;
+  const oneGaHeight = PLOT_TOP + legendPitch + PLOT_BOTTOM + axisChrome;
+  const legendFit = PLOT_TOP + series.length * legendPitch + PLOT_BOTTOM + axisChrome;
+  // Binary keeps a fixed plot, so the card may grow to that plot as well as
+  // the legend. Metrics share one scale: the card stops at the legend stack.
+  const allGaHeight = Math.max(oneGaHeight, legendFit, isBinary ? defaultHeight : 0);
+  const heightBounds = { min: oneGaHeight, max: allGaHeight };
+  const cardHeight = resolveChartViewport(userHeight, oneGaHeight, allGaHeight);
   const embeddedHeight = frameHeight > 0 ? frameHeight : Math.max(defaultHeight, legendFit);
   const plotFillsCard = !embedded && !isBinary;
   const height = embedded ? embeddedHeight : plotFillsCard ? cardHeight : defaultHeight;
@@ -377,9 +384,9 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
     current: () => viewportHeightRef.current,
     content: () => fitContentRef.current,
     apply: (next) => {
-      const height = clampChartHeight(next);
+      const height = clampChartSpan(next, oneGaHeight, allGaHeight);
       setUserHeight(height);
-      if (heightKey) writeChartHeight(heightKey, height);
+      if (heightKey) writeChartHeight(heightKey, height, heightBounds);
     },
   });
   const dragRef = useRef<{ startY: number; startHeight: number } | null>(null);
@@ -393,13 +400,13 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
   const handleResizeMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag) return;
-    setUserHeight(clampChartHeight(drag.startHeight + e.clientY - drag.startY));
+    setUserHeight(clampChartSpan(drag.startHeight + e.clientY - drag.startY, oneGaHeight, allGaHeight));
   };
   const handleResizeEnd = () => {
     if (!dragRef.current) return;
     dragRef.current = null;
     setResizing(false);
-    if (heightKey && userHeight !== null) writeChartHeight(heightKey, userHeight);
+    if (heightKey && userHeight !== null) writeChartHeight(heightKey, userHeight, heightBounds);
   };
   // The tick labels take the right part of the gutter, the legend what is left of it.
   const axisWidth = useMemo(
@@ -1421,7 +1428,7 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
         minWidth: 0,
         height: embedded ? undefined : viewportHeight,
         flexShrink: embedded ? undefined : 0,
-        overflowY: (!embedded && !plotFillsCard && contentHeight > viewportHeight) ? 'auto' : undefined,
+        overflowY: (!embedded && !plotFillsCard && contentHeight > viewportHeight + 1) ? 'auto' : 'hidden',
         ...(embedded ? { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' as const } : null),
       }}>
       <div style={{
@@ -1434,39 +1441,51 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
           stays put while hovering, unlike uPlot's native legend, and shows
           each GA's value at the hovered x-position. The dot shows or hides
           the series. Metrics keep the plot full-height; a longer legend scrolls. */}
-      {showLegend && <div
+      {showLegend && (() => {
+        const legendBox = {
+          position: 'absolute' as const,
+          top: embedded ? 0 : PLOT_TOP,
+          width: embedded
+            ? 'max-content'
+            : Math.max(0, ((legendPlace === 'left' || legendPlace === 'right') ? legendWidth : legendListWidth) - 4),
+          maxWidth: embedded ? '100%' : undefined,
+          zIndex: legendOver ? 13 : 10,
+          outline: 'none' as const,
+          ...(legendPlace === 'right'
+            ? { right: embedded ? 0 : 4 }
+            : legendPlace === 'over-left'
+              ? { left: embedded ? 0 : 4, ...legendBackdrop }
+              : legendPlace === 'over-right'
+                ? { right: embedded ? 0 : 4, ...legendBackdrop }
+                : legendPlace === 'in-left'
+                  ? { left: plotGutter + (embedded ? 0 : 4), ...legendBackdrop }
+                  : legendPlace === 'in-right'
+                    ? { right: bandPad + (embedded ? 0 : 4), ...legendBackdrop }
+                    : { left: embedded ? 0 : 4 }),
+        };
+        const legendRows = {
+          display: 'flex' as const,
+          flexDirection: 'column' as const,
+          gap: '0.15rem',
+          outline: 'none' as const,
+          ...(plotFillsCard ? {
+            height: 'auto' as const,
+            maxHeight: Math.max(0, viewportHeight - PLOT_TOP - xAxisSize),
+            overflowY: (series.length * legendPitch > viewportHeight - PLOT_TOP - xAxisSize + 1
+              ? 'auto' : 'hidden') as const,
+          } : null),
+        };
+        return (
+      <OverflowScrollport
         ref={legendSelection.rootRef}
+        active={plotFillsCard}
         tabIndex={embedded ? undefined : -1}
         data-legend-list=""
         onMouseDownCapture={embedded ? undefined : legendSelection.onMouseDownCapture}
-        style={{
-        position: 'absolute',
-        top: embedded ? 0 : PLOT_TOP,
-        width: embedded
-          ? 'max-content'
-          : Math.max(0, ((legendPlace === 'left' || legendPlace === 'right') ? legendWidth : legendListWidth) - 4),
-        maxWidth: embedded ? '100%' : undefined,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '0.15rem',
-        zIndex: legendOver ? 13 : 10,
-        outline: 'none',
-        ...(plotFillsCard ? {
-          maxHeight: Math.max(0, viewportHeight - PLOT_TOP - xAxisSize),
-          overflowY: 'auto' as const,
-        } : null),
-        ...(legendPlace === 'right'
-          ? { right: embedded ? 0 : 4 }
-          : legendPlace === 'over-left'
-            ? { left: embedded ? 0 : 4, ...legendBackdrop }
-            : legendPlace === 'over-right'
-              ? { right: embedded ? 0 : 4, ...legendBackdrop }
-              : legendPlace === 'in-left'
-                ? { left: plotGutter + (embedded ? 0 : 4), ...legendBackdrop }
-                : legendPlace === 'in-right'
-                  ? { right: bandPad + (embedded ? 0 : 4), ...legendBackdrop }
-                  : { left: embedded ? 0 : 4 }),
-      }}>
+        frameStyle={plotFillsCard ? legendBox : undefined}
+        style={plotFillsCard ? legendRows : { ...legendBox, ...legendRows }}
+      >
+        <LegendActionRail>
         {series.map((s, sIdx) => {
           // Idle / right-band: value at the right TB handle (or live edge).
           // Plot cursor: value at the hovered time.
@@ -1506,11 +1525,14 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
               listKey={seriesAddresses.join('\0')}
               hidden={isSeriesHidden(s.address, hideScope)}
               toggleTitle={legendSwatchTitle(!!targetColors[s.address], true, isSeriesHidden(s.address, hideScope))}
-              style={{ flexShrink: 0, padding: embedded ? 0 : '0.1rem 0.25rem', borderRadius: 4, transition: 'background 0.1s' }}
+              style={{ flexShrink: 0, padding: embedded ? 0 : '0.1rem 0', borderRadius: 4, transition: 'background 0.1s' }}
             />
           );
         })}
-      </div>}
+        </LegendActionRail>
+      </OverflowScrollport>
+        );
+      })()}
       <div ref={containerRef} data-chart-root style={{
         width: '100%', minWidth: 0, overflow: 'hidden', position: 'relative',
         ...(embedded ? { flex: 1, minHeight: 0, height: '100%' } : null),

@@ -116,6 +116,86 @@ export function sharedLeftGutter(buckets: ChartBucket[], measure?: Measure): num
 }
 
 /**
+ * Gutter that shows every visible GA name in full and the action buttons
+ * beside it. No ellipsis cap: the caller stops at the open plot.
+ */
+export function namesAndButtonsGutter(buckets: ChartBucket[], measure?: Measure): number {
+  const text = measure ?? measureGaLabel;
+  let widest = 0;
+  for (const bucket of buckets) {
+    const lane = bucket.isBinary || bucket.isEvents || bucket.isScenes;
+    const legend = legendWidth(
+      bucket.series,
+      lane ? LABEL_GUTTER : MIN_METRIC_LEGEND,
+      text,
+      Number.POSITIVE_INFINITY,
+    );
+    const axis = lane ? 0 : metricAxisWidth(bucket.series, bucket.unit, measure);
+    widest = Math.max(widest, legend + axis + LEGEND_BUTTON_STRIP);
+  }
+  return widest;
+}
+
+/**
+ * Hover strip to the right of a full GA name: send, then five 14px icons,
+ * each with the flyout's 4px gap, plus its padding and border.
+ * ChartLegendRow's `[data-legend-flyout]`.
+ */
+export const LEGEND_BUTTON_STRIP = 14 + 4 + 5 * 14 + 5 * 4 + 2 + 2;
+/**
+ * How much of a selected GA name must stay visible beside its permanent icons.
+ * The divider drag cannot go narrower than this sliver.
+ */
+export const SELECTED_NAME_PEEK = 16;
+/**
+ * Narrowest legend beside the y-scale, or the whole gutter when a chart has
+ * no scale: the legend inset, the colour dot, a peek of the name, and the
+ * icons that stay on a selected GA.
+ */
+export const MIN_LEGEND_BESIDE_SCALE = 4 + LEGEND_CONTENT_EXTRA + SELECTED_NAME_PEEK + LEGEND_BUTTON_STRIP;
+/** Plot that must stay open when the gutter is dragged right. */
+export const MIN_PLOT_WIDTH = 120;
+
+/**
+ * Narrowest gutter the divider drag may reach. Metric charts keep their
+ * y-scale. Every chart keeps the permanent icons and a peek of the GA name.
+ */
+export function scaleAndLegendFloor(buckets: ChartBucket[], measure?: Measure): number {
+  if (buckets.length === 0) return 0;
+  let axis = 0;
+  for (const bucket of buckets) {
+    if (bucket.isBinary || bucket.isEvents || bucket.isScenes) continue;
+    axis = Math.max(axis, metricAxisWidth(bucket.series, bucket.unit, measure));
+  }
+  return axis + MIN_LEGEND_BESIDE_SCALE;
+}
+
+/**
+ * Smallest gutter whose header column still fits the clock, the gap it has
+ * today, and the icon slot in front of the TimeBrush.
+ */
+export function clockClearanceGutter(
+  dateWidth: number,
+  gapPx: number,
+  iconSlot: number,
+  cardInset: number,
+): number {
+  return Math.max(0, Math.ceil(dateWidth + gapPx + iconSlot - cardInset));
+}
+
+/** Widest gutter that still leaves `minPlot` of the chart open beside `band`. */
+export function maxOpenPlotGutter(sheetInner: number, band: number, minPlot: number): number {
+  return Math.max(0, sheetInner - band - minPlot);
+}
+
+/** Clamp a gutter so the clock clearance and the open plot both hold. */
+export function clampPlotGutter(gutter: number, min: number, max: number): number {
+  const hi = Math.max(0, max);
+  const lo = Math.min(Math.max(0, min), hi);
+  return Math.min(hi, Math.max(lo, gutter));
+}
+
+/**
  * Fit a shared chart into the window it is drawn in. A small browser or iframe
  * wins: the gutter, the legend and the value band shrink instead of forcing
  * the card wider than that window.

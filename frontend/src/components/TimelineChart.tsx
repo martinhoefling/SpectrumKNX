@@ -10,7 +10,7 @@ import { ChartCollapseHeader } from './ChartCollapseHeader';
 import { ChartLockButton } from './ChartLockButton';
 import { ChartGroupSelect } from './ChartGroupSelect';
 import { ChartGroupedShell } from './ChartGroupedShell';
-import { ChartLegendRow, legendBarHeight } from './ChartLegendRow';
+import { ChartLegendRow, LegendActionRail, legendBarHeight } from './ChartLegendRow';
 import { ChartBusValue } from './ChartBusValue';
 import { useChartSections } from '../hooks/useChartSections';
 import { usePacedChartHover } from '../hooks/usePacedChartHover';
@@ -21,6 +21,8 @@ import {
   ChartHoverTimeStrip,
   hoverTimeFromCursor,
 } from './ChartHoverTimePill';
+import { PinnedTimeAxis } from './PinnedTimeAxis';
+import { OverflowScrollport } from './FloatingScrollArea';
 import { allocateChartSeriesColors, seriesColorWash } from '../utils/seriesColors';
 import { useTargetColors } from '../utils/targetColors';
 import { spansMultipleDays, formatAxisTime, formatFullTime } from '../utils/timeFormat';
@@ -55,9 +57,9 @@ import {
 import type { MarkColorIndexMap } from '../utils/markColors';
 import {
   CHART_RESIZE_HANDLE_CSS,
-  DEFAULT_CHART_HEIGHT,
-  clampChartHeight,
+  clampChartSpan,
   readChartHeight,
+  resolveChartViewport,
   writeChartHeight,
 } from '../utils/chartHeight';
 interface TimelineChartProps {
@@ -150,7 +152,8 @@ interface TimelineChartProps {
 
 /** Gap between binary bar lanes. The lane itself follows the legend row. */
 const ROW_GAP = 4;
-const PLOT_TOP = 10;
+/** The first GA sits on the header; the lane gap stays between rows. */
+const PLOT_TOP = 0;
 /** Height of the time axis below the plot (tick + single-line label). */
 const X_AXIS_SIZE = 30;
 
@@ -222,6 +225,8 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
   };
   const containerRef = useRef<HTMLDivElement>(null);
   const plotRef = useRef<uPlot | null>(null);
+  const axisPlotRef = useRef<uPlot | null>(null);
+  const lanesScrollRef = useRef<HTMLDivElement>(null);
   const detachPointerRef = useRef<(() => void) | null>(null);
   const [width, setWidth] = useState(800);
   const themeTick = useThemeTick();
@@ -366,9 +371,9 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
   const legendSpan = legendOutsideLeft ? (leftGutter ?? legendListWidth) : 12;
   const legendRight = legendOutsideRight ? legendListWidth : 0;
   const xAxisSize = showTimeAxis ? X_AXIS_SIZE : 0;
-  // Chart height (#185): same default as the metric charts; drag to remember.
+  // Chart height (#185). Never resized: the standard height. A drag stays
+  // between one GA and every GA, and the lanes stay packed at the top.
   const [userHeight, setUserHeight] = useState<number | null>(() => (heightKey ? readChartHeight(heightKey) : null));
-  const height = userHeight ?? DEFAULT_CHART_HEIGHT;
   const dragRef = useRef<{ startY: number; startHeight: number } | null>(null);
   const [resizing, setResizing] = useState(false);
   const bandFloor = bandMin ?? RIGHT_VALUE_BAND;
@@ -380,17 +385,24 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
   const bandPad = fit.band;
   const rightPad = bandPad + fit.rightLegend;
 
-  // Preferred lane size always — resize only changes the card viewport;
-  // content keeps layout/size and scrolls when taller (#185).
+  // Preferred lane size always — resize only changes the card viewport (#185).
+  // The time axis stays on the resize handle; only the lanes above it scroll.
   // Hiding the legend value line shortens the row, and the bar with it.
   const rowHeight = legendBarHeight(legendValue);
   const rowPitch = rowHeight + ROW_GAP;
   const rowGap = ROW_GAP;
   const rowsHeight = series.length * rowPitch;
-  const contentHeight = PLOT_TOP + rowsHeight + xAxisSize;
-  const viewportHeight = embedded ? contentHeight : height;
-  /** uPlot canvas = content (not the viewport) so resize never changes lane zoom. */
-  const chartHeight = contentHeight;
+  const lanesHeight = PLOT_TOP + rowsHeight;
+  const contentHeight = lanesHeight + xAxisSize;
+  const oneGaHeight = PLOT_TOP + rowPitch + xAxisSize;
+  const allGaHeight = Math.max(contentHeight, oneGaHeight);
+  const heightBounds = { min: oneGaHeight, max: allGaHeight };
+  const viewportHeight = (embedded || flowBand)
+    ? contentHeight
+    : resolveChartViewport(userHeight, oneGaHeight, allGaHeight);
+  const pinTimeAxis = !embedded && !flowBand && xAxisSize > 0;
+  /** uPlot canvas = lanes (the pinned axis is a separate strip) so resize never changes lane zoom. */
+  const chartHeight = pinTimeAxis ? lanesHeight : contentHeight;
   const contentHeightRef = useRef(contentHeight);
   contentHeightRef.current = contentHeight;
   const viewportHeightRef = useRef(viewportHeight);
@@ -401,9 +413,9 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
     current: () => viewportHeightRef.current,
     content: () => contentHeightRef.current,
     apply: (next) => {
-      const height = clampChartHeight(next);
+      const height = clampChartSpan(next, oneGaHeight, allGaHeight);
       setUserHeight(height);
-      if (heightKey) writeChartHeight(heightKey, height);
+      if (heightKey) writeChartHeight(heightKey, height, heightBounds);
     },
   });
   // Read inside the stable draw plugin and pointer hooks.
@@ -419,13 +431,13 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
   const handleResizeMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag) return;
-    setUserHeight(clampChartHeight(drag.startHeight + e.clientY - drag.startY));
+    setUserHeight(clampChartSpan(drag.startHeight + e.clientY - drag.startY, oneGaHeight, allGaHeight));
   };
   const handleResizeEnd = () => {
     if (!dragRef.current) return;
     dragRef.current = null;
     setResizing(false);
-    if (heightKey && userHeight !== null) writeChartHeight(heightKey, userHeight);
+    if (heightKey && userHeight !== null) writeChartHeight(heightKey, userHeight, heightBounds);
   };
 
   // Rebuild `options` only on structural changes (size, theme, series identity),
@@ -437,7 +449,7 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
   // the chart every second. The row size and card height are left out too (see
   // layoutRef): a drag would otherwise rebuild the chart on every pixel.
   const structureKey = [
-    themeTick, showDots, showVlines, LEFT_GUTTER, multiDay, fixedRange, xAxisSize, rightPad, hGrid, vGrid, textTone,
+    themeTick, showDots, showVlines, LEFT_GUTTER, multiDay, fixedRange, xAxisSize, pinTimeAxis ? 1 : 0, rightPad, hGrid, vGrid, textTone,
     series.map(s => s.name).join('|'),
   ].join('§');
 
@@ -752,10 +764,15 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
           // Wider tick spacing for the longer "MM-DD HH:mm" labels so the ruler
           // stays readable instead of overlapping when zoomed out (#314).
           space: multiDay ? 95 : 55,
-          size: xAxisSize,
+          // Pinned axis is drawn under the scrollport. Size 0 keeps this
+          // chart's vertical grid without painting a second ruler.
+          size: pinTimeAxis ? 0 : xAxisSize,
           stroke: axisStroke,
           grid: vGrid ? { stroke: gridStroke } : { show: false },
-          values: (_u, splits) => splits.map(v => formatAxisTime(v * 1000, multiDay))
+          ...(pinTimeAxis ? { ticks: { show: false as const } } : null),
+          values: pinTimeAxis
+            ? () => []
+            : (_u, splits) => splits.map(v => formatAxisTime(v * 1000, multiDay))
         },
         {
           show: true,
@@ -815,16 +832,23 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
   // so FF-to-now lands before paint; `data` in the deps covers setData resets.
   // Bars fill to the plot's physical right edge in the draw plugin, so a
   // clock-driven maxTime follows live now without rewriting series data.
+  const applyXScaleRef = useRef<(minMs: number, maxMs: number) => void>(() => {});
+  applyXScaleRef.current = (minMs, maxMs) => {
+    const scale = { min: minMs / 1000, max: maxMs / 1000 };
+    plotRef.current?.setScale('x', scale);
+    axisPlotRef.current?.setScale('x', scale);
+  };
+
   useLayoutEffect(() => {
     const live = getChartLive();
     const minMs = live?.[0] ?? minTime;
     const maxMs = live?.[1] ?? maxTime;
     if (minMs == null || maxMs == null) return;
-    plotRef.current?.setScale('x', { min: minMs / 1000, max: maxMs / 1000 });
+    applyXScaleRef.current(minMs, maxMs);
   }, [minTime, maxTime, data]);
 
   useLayoutEffect(() => subscribeChartScale((minMs, maxMs) => {
-    plotRef.current?.setScale('x', { min: minMs / 1000, max: maxMs / 1000 });
+    applyXScaleRef.current(minMs, maxMs);
   }), []);
 
   // Legend / Focus colours / marks are read from refs in the draw plugin —
@@ -840,16 +864,39 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
         position: 'relative',
         width: '100%',
         // Card viewport: resize handle changes this only (siblings stay put).
+        // Pinned time axis is the bottom strip; lanes scroll in the rest.
         height: (!embedded && !flowBand) ? viewportHeight : undefined,
         flexShrink: (!embedded && !flowBand) ? 0 : undefined,
         minWidth: 0,
-        overflowY: (!embedded && !flowBand && contentHeight > viewportHeight) ? 'auto' : undefined,
-        overflowX: bandMode != null ? 'hidden' : undefined,
+        ...(pinTimeAxis ? {
+          display: 'flex' as const,
+          flexDirection: 'column' as const,
+          overflow: 'hidden' as const,
+        } : {
+          overflowY: (!embedded && !flowBand && contentHeight > viewportHeight) ? 'auto' as const : undefined,
+          overflowX: bandMode != null ? 'hidden' as const : undefined,
+        }),
       }}>
+      <OverflowScrollport
+        ref={lanesScrollRef}
+        active={pinTimeAxis}
+        data-chart-scroll={pinTimeAxis ? '' : undefined}
+        frameStyle={pinTimeAxis ? { flex: '1 1 auto', minHeight: 0, minWidth: 0 } : undefined}
+        style={pinTimeAxis ? {
+          display: 'flex',
+          flexDirection: 'column',
+          justifyContent: 'flex-start',
+          overflowY: lanesHeight > viewportHeight - xAxisSize ? 'auto' : 'hidden',
+        } : { display: 'contents' }}
+      >
       <div ref={containerRef} style={{
         position: 'relative', width: '100%',
-        height: (!embedded && !flowBand) ? contentHeight : undefined,
-        minHeight: (!embedded && !flowBand) ? contentHeight : undefined,
+        flex: pinTimeAxis ? '0 0 auto' : undefined,
+        height: (!embedded && !flowBand) ? (pinTimeAxis ? lanesHeight : contentHeight) : undefined,
+        minHeight: (!embedded && !flowBand) ? (pinTimeAxis ? lanesHeight : contentHeight) : undefined,
+        // The legend starts one row-gap down so it lines up with the bars, and
+        // that gap must not lengthen the scrollport once every GA is in view.
+        overflow: pinTimeAxis ? 'hidden' : undefined,
         minWidth: 0,
         overflow: bandMode != null ? 'hidden' : undefined,
         display: flowBand ? 'flex' : undefined,
@@ -868,7 +915,7 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
           width: embedded
             ? 'max-content'
             : legendPlace === 'left' || legendPlace === 'right'
-              ? (legendPlace === 'left' ? (flowBand ? LEFT_GUTTER : LEFT_GUTTER - 16) : fit.rightLegend)
+              ? (legendPlace === 'left' ? (flowBand ? LEFT_GUTTER : LEFT_GUTTER - 4) : fit.rightLegend)
               : legendListWidth,
           maxWidth: embedded ? '100%' : undefined,
           height: flowBand ? undefined : rowsHeight,
@@ -883,13 +930,14 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
                   ? { left: flowBand ? undefined : LEFT_GUTTER + 4, ...legendBackdrop }
                   : legendPlace === 'in-right'
                     ? { right: flowBand ? undefined : bandPad + 4, ...legendBackdrop }
-                    : { left: flowBand ? undefined : 8 }),
+                    : { left: flowBand ? undefined : 4 }),
           display: 'flex',
           flexDirection: 'column',
           pointerEvents: 'none',
           zIndex: legendOver ? 13 : 10,
           outline: 'none',
         }}>
+          <LegendActionRail>
           {series.map((s, sIdx) => {
             // Idle: value at the right TB handle / live edge (`maxTime`).
             const edgeIdx = maxTime != null ? floorDataIdx(timestamps, maxTime) : s.views.length - 1;
@@ -934,6 +982,7 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
               />
             );
           })}
+          </LegendActionRail>
         </div>}
         {/* Each row's current state, in the band right of the plot. */}
         {showCurrentValueBand && bandMode !== 'chart' && (
@@ -1048,6 +1097,34 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
           <div style={{ position: 'absolute', top: 0, bottom: 0, right: bandPad + fit.rightLegend, width: 1, background: 'var(--border-subtle)', pointerEvents: 'none' }} />
         )}
       </div>
+      </OverflowScrollport>
+      {pinTimeAxis && (
+        <PinnedTimeAxis
+          axisRef={axisPlotRef}
+          plotRef={plotRef}
+          width={width}
+          size={xAxisSize}
+          left={LEFT_GUTTER}
+          right={rightPad}
+          minTime={minTime}
+          maxTime={maxTime}
+          multiDay={multiDay}
+          textTone={textTone}
+          themeTick={themeTick}
+          xs={data[0] as number[]}
+          onTimeClick={ms => latestRef.current.onTimeClick?.(ms)}
+          onResetZoom={() => {
+            latestRef.current.onZoomRangeChange?.(null);
+            latestRef.current.onResumeLive?.();
+          }}
+          onWheel={(e) => {
+            const el = lanesScrollRef.current;
+            if (!el || el.scrollHeight <= el.clientHeight + 1) return;
+            el.scrollTop += e.deltaY;
+            e.preventDefault();
+          }}
+        />
+      )}
       </div>
         {/* Viewport resize — outside the scrollport so the handle stays put. */}
         {!embedded && <div

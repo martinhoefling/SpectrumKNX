@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { KeepInWindow } from '../hooks/useFitInWindow';
 import { DateTimeInline } from './TelegramWhenJump';
 
 /** Cursor time plus the plot box the pill must stay inside. */
@@ -35,7 +36,13 @@ export function ChartHoverPill({
   children: ReactNode;
   style?: CSSProperties;
 }) {
-  return <span style={{ ...chartHoverPillStyle, ...style }}>{children}</span>;
+  const ref = useRef<HTMLSpanElement>(null);
+  return (
+    <span ref={ref} style={{ ...chartHoverPillStyle, ...style }}>
+      <KeepInWindow boxRef={ref} />
+      {children}
+    </span>
+  );
 }
 
 /**
@@ -109,6 +116,7 @@ export function ChartHoverTimeStrip({
             pointerEvents: 'none',
           }}
         >
+          <KeepInWindow boxRef={pillRef} />
           <ChartHoverPill>
             <DateTimeInline timestamp={placed.ms} style={{ fontSize: '0.72rem' }} />
           </ChartHoverPill>

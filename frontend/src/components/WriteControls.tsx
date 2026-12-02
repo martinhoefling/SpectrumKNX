@@ -19,7 +19,9 @@ import {
 } from '../utils/dptValues';
 import { boolBtn, primaryBtn } from '../utils/buttonStyles';
 import { focusVisible, useRetainFocusThroughDisabled } from '../hooks/useRetainFocusThroughDisabled';
+import { KeepInWindow } from '../hooks/useFitInWindow';
 import { PORTAL_MENU_Z, useValuehelpField } from '../hooks/useValuehelpField';
+import { fitBoxInWindow } from '../utils/fitInWindow';
 import { selectAllMouseDown, selectInputText } from '../utils/selectInputText';
 import { FIELD_CLEAR_SLOT_PX, FieldClearButton, FieldClearSlot } from './FieldClearButton';
 import { SuggestionList, type SuggestionRow } from './SuggestionList';
@@ -1132,9 +1134,13 @@ function ValueChoiceSelect({
     if (!el) return;
     const r = el.getBoundingClientRect();
     const width = Math.max(r.width, 200);
-    let left = r.left;
-    if (left + width > window.innerWidth - 8) left = Math.max(8, window.innerWidth - width - 8);
-    setBox({ top: r.bottom + 4, left, width });
+    const height = menuRef.current?.offsetHeight ?? 0;
+    const fitted = fitBoxInWindow({ top: r.bottom + 4, left: r.left, width, height });
+    setBox({
+      top: fitted.top,
+      left: fitted.left,
+      width: Math.min(width, fitted.maxWidth),
+    });
   };
 
   useLayoutEffect(() => {
@@ -1243,6 +1249,7 @@ function ValueChoiceSelect({
             borderRadius: 8, boxShadow: 'var(--shadow-lg)', padding: '0.25rem',
           }}
         >
+          <KeepInWindow boxRef={menuRef} />
           {choices.map((choice, i) => (
             <button
               type="button"

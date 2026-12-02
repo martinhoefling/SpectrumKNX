@@ -24,6 +24,19 @@ describe('pinBoxToVisibleEdge', () => {
     expect(box).toEqual({ top: 85, left: 287 });
   });
 
+  test('shifts up when the slot would hang below the window', () => {
+    const box = pinBoxToVisibleEdge({
+      slotTop: 900,
+      paneLeft: 0,
+      paneRight: 400,
+      viewportWidth: 400,
+      viewportHeight: 300,
+      size: 28,
+    });
+    expect(box.top).toBe(272);
+    expect(box.left).toBe(372);
+  });
+
   test('does not hang off the left of a very narrow visible pane', () => {
     const box = pinBoxToVisibleEdge({
       slotTop: 10,

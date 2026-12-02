@@ -1,5 +1,6 @@
 import React, {
   forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState,
+  type CSSProperties, type ReactNode,
 } from 'react';
 
 const THUMB_MIN = 24;
@@ -28,6 +29,8 @@ export type FloatingScrollAreaProps = Omit<React.HTMLAttributes<HTMLDivElement>,
    * so idle side lists do not show a permanent vertical bar over badges.
    */
   autoHideThumbs?: boolean;
+  /** Chart lanes pin the vertical thumb to the left edge. Every other list stays on the right. */
+  verticalThumbOnLeft?: boolean;
 };
 
 /**
@@ -37,7 +40,7 @@ export type FloatingScrollAreaProps = Omit<React.HTMLAttributes<HTMLDivElement>,
 export const FloatingScrollArea = forwardRef<HTMLDivElement, FloatingScrollAreaProps>(
   function FloatingScrollArea({
     children, className, style, frameStyle, frameProps, onScroll,
-    autoHideThumbs = true, ...rest
+    autoHideThumbs = true, verticalThumbOnLeft = false, ...rest
   }, ref) {
     const portRef = useRef<HTMLDivElement>(null);
     useImperativeHandle(ref, () => portRef.current!, []);
@@ -64,8 +67,15 @@ export const FloatingScrollArea = forwardRef<HTMLDivElement, FloatingScrollAreaP
     const sync = useCallback(() => {
       const el = portRef.current;
       if (!el) return;
-      setV(thumbMetrics(el.clientHeight, el.scrollHeight, el.scrollTop));
-      setH(thumbMetrics(el.clientWidth, el.scrollWidth, el.scrollLeft));
+      const overflow = getComputedStyle(el);
+      const scrollsY = overflow.overflowY === 'auto' || overflow.overflowY === 'scroll';
+      const scrollsX = overflow.overflowX === 'auto' || overflow.overflowX === 'scroll';
+      setV(scrollsY
+        ? thumbMetrics(el.clientHeight, el.scrollHeight, el.scrollTop)
+        : { offset: 0, size: 0, needed: false });
+      setH(scrollsX
+        ? thumbMetrics(el.clientWidth, el.scrollWidth, el.scrollLeft)
+        : { offset: 0, size: 0, needed: false });
     }, []);
 
     useEffect(() => {
@@ -171,7 +181,12 @@ export const FloatingScrollArea = forwardRef<HTMLDivElement, FloatingScrollAreaP
           <div
             data-floating-scroll-thumb="v"
             className="overlay-scroll-thumb overlay-scroll-thumb--v"
-            style={{ top: v.offset, height: v.size, width: THICKNESS }}
+            style={{
+              top: v.offset,
+              height: v.size,
+              width: THICKNESS,
+              ...(verticalThumbOnLeft ? { left: 0, right: 'auto' } : { right: 0 }),
+            }}
             onPointerDown={e => startDrag('v', e)}
           />
         )}
@@ -183,7 +198,40 @@ export const FloatingScrollArea = forwardRef<HTMLDivElement, FloatingScrollAreaP
             onPointerDown={e => startDrag('h', e)}
           />
         )}
-      </div>
+    </div>
+  );
+  },
+);
+
+/**
+ * Overlay thumb only while the content is taller than the viewport.
+ * `active` false is a layout-transparent wrapper (embedded charts, no card).
+ * Native bars stay hidden by the global scrollbar reset.
+ */
+export const OverflowScrollport = forwardRef<HTMLDivElement, {
+  active: boolean;
+  frameStyle?: CSSProperties;
+  children: ReactNode;
+} & Omit<React.HTMLAttributes<HTMLDivElement>, 'children'>>(
+  function OverflowScrollport({ active, frameStyle, style, children, ...rest }, ref) {
+    if (!active) {
+      return (
+        <div ref={ref} style={{ display: 'contents', ...style }} {...rest}>
+          {children}
+        </div>
+      );
+    }
+    return (
+      <FloatingScrollArea
+        ref={ref}
+        autoHideThumbs={false}
+        verticalThumbOnLeft
+        frameStyle={frameStyle}
+        style={style}
+        {...rest}
+      >
+        {children}
+      </FloatingScrollArea>
     );
   },
 );

@@ -59,16 +59,45 @@ function readAll(): Record<string, number> {
   return {};
 }
 
+/** Clamp into [min, max]. The ends may arrive reversed. */
+export function clampChartSpan(height: number, minHeight: number, maxHeight: number): number {
+  const lo = Math.min(minHeight, maxHeight);
+  const hi = Math.max(minHeight, maxHeight);
+  return Math.round(Math.min(hi, Math.max(lo, height)));
+}
+
+/**
+ * Card viewport. A chart the user has never resized keeps the standard height
+ * (or one GA, when a single row is taller than that). A height they set stays
+ * between one GA and every GA.
+ */
+export function resolveChartViewport(
+  userHeight: number | null,
+  oneGa: number,
+  allGas: number,
+): number {
+  const one = Math.round(Math.min(oneGa, allGas));
+  if (userHeight == null) return Math.max(DEFAULT_CHART_HEIGHT, one);
+  return clampChartSpan(userHeight, oneGa, allGas);
+}
+
 /** The height the user gave this chart, or null to use the chart's default. */
 export function readChartHeight(key: string): number | null {
   const stored = readAll()[key];
-  return typeof stored === 'number' && Number.isFinite(stored) ? clampChartHeight(stored) : null;
+  return typeof stored === 'number' && Number.isFinite(stored) ? stored : null;
 }
 
-/** Remembers a chart's height; null forgets it, returning the chart to its default. */
-export function writeChartHeight(key: string, height: number | null): void {
+/** Remembers a chart's height; null forgets it, returning the chart to its default.
+ *  `bounds` is the one-GA / all-GA span; without it the global card range applies. */
+export function writeChartHeight(
+  key: string,
+  height: number | null,
+  bounds?: { min: number; max: number },
+): void {
   const all = readAll();
   if (height === null) delete all[key];
-  else all[key] = clampChartHeight(height);
+  else all[key] = bounds
+    ? clampChartSpan(height, bounds.min, bounds.max)
+    : clampChartHeight(height);
   setPref(CHART_HEIGHTS_PREF, JSON.stringify(all));
 }

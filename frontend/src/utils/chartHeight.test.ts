@@ -4,7 +4,9 @@ import {
   MAX_CHART_HEIGHT,
   MIN_CHART_HEIGHT,
   clampChartHeight,
+  clampChartSpan,
   readChartHeight,
+  resolveChartViewport,
   writeChartHeight,
 } from './chartHeight';
 import { setPref } from './prefs';
@@ -48,5 +50,25 @@ describe('chart heights (#185)', () => {
     expect(readChartHeight('°C')).toBeNull();
     setPref('chartHeights', '{"°C":"tall"}');
     expect(readChartHeight('°C')).toBeNull();
+  });
+
+  it('keeps a resized chart between one GA and every GA', () => {
+    expect(clampChartSpan(10, 70, 180)).toBe(70);
+    expect(clampChartSpan(900, 70, 180)).toBe(180);
+    expect(clampChartSpan(120.4, 70, 180)).toBe(120);
+    // Never shown: the standard height, even when every GA would fit in less.
+    expect(resolveChartViewport(null, 70, 180)).toBe(DEFAULT_CHART_HEIGHT);
+    // A single row taller than the standard height still has to fit.
+    expect(resolveChartViewport(null, 420, 420)).toBe(420);
+    expect(resolveChartViewport(800, 70, 180)).toBe(180);
+    expect(resolveChartViewport(40, 70, 180)).toBe(70);
+    expect(resolveChartViewport(250, 70, 400)).toBe(250);
+  });
+
+  it('remembers a one-GA span outside the global card range', () => {
+    writeChartHeight('scenes', 80, { min: 64, max: 80 });
+    expect(readChartHeight('scenes')).toBe(80);
+    writeChartHeight('scenes', 4000, { min: 64, max: 1600 });
+    expect(readChartHeight('scenes')).toBe(1600);
   });
 });

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { X } from 'lucide-react';
+import { KeepInWindow } from '../hooks/useFitInWindow';
 import { FIX_COLUMN_RAIL_ONLY } from '../utils/freezeBoundary';
 import { COLUMN_SETTINGS_DIALOG_W, columnSettingLabel } from './columnSettings';
 
@@ -291,6 +292,7 @@ export function ColumnSettingsDialog({
         overflow: 'hidden',
       }}
     >
+      <KeepInWindow boxRef={dialogRef} />
       <div
         data-column-settings-drag=""
         role="group"
