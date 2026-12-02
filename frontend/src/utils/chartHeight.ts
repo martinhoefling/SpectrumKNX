@@ -35,17 +35,24 @@ export function clampChartSpan(height: number, minHeight: number, maxHeight: num
 }
 
 /**
- * Card viewport. A chart the user has never resized keeps the standard height
- * (or one GA, when a single row is taller than that). A height they set stays
- * between one GA and every GA.
+ * Card viewport. A chart the user has never resized fits its GA stack up to
+ * the standard height (shorter when few GAs; never taller than DEFAULT unless
+ * one GA itself needs more). `freshContent` overrides the stack used for that
+ * default (binary: legend only, while resize may still reach a taller max).
+ * A height they set stays between one GA and every GA.
  */
 export function resolveChartViewport(
   userHeight: number | null,
   oneGa: number,
   allGas: number,
+  freshContent?: number,
 ): number {
   const one = Math.round(Math.min(oneGa, allGas));
-  if (userHeight == null) return Math.max(DEFAULT_CHART_HEIGHT, one);
+  const all = Math.round(Math.max(oneGa, allGas));
+  if (userHeight == null) {
+    const fit = Math.round(freshContent != null ? freshContent : all);
+    return Math.max(one, Math.min(DEFAULT_CHART_HEIGHT, fit));
+  }
   return clampChartSpan(userHeight, oneGa, allGas);
 }
 

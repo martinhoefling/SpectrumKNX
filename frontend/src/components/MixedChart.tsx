@@ -348,9 +348,9 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
     [seriesAddresses, colorOf, strokeOf],
   );
 
-  // Chart height (#185). Binary lanes keep a fixed plot and scroll.
-  // Metrics stretch the y-scale to the card, so the time axis stays on the
-  // resize handle, including while the handle is dragged.
+  // Chart height (#185). Binary lanes fit the legend stack (capped at the
+  // standard height when fresh). Metrics keep a readable plot floor and
+  // stretch the y-scale to the card so the time axis stays on the resize handle.
   const defaultHeight = DEFAULT_CHART_HEIGHT;
   const [userHeight, setUserHeight] = useState<number | null>(() => (heightKey ? readChartHeight(heightKey) : null));
   // One legend row plus the binary lane gap. Without the value line the
@@ -359,19 +359,31 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
   const axisChrome = (showTimeAxis && bandMode !== 'right' ? X_AXIS_SIZE : 0) + 8;
   const oneGaHeight = PLOT_TOP + legendPitch + PLOT_BOTTOM + axisChrome;
   const legendFit = PLOT_TOP + series.length * legendPitch + PLOT_BOTTOM + axisChrome;
-  // Binary keeps a fixed plot, so the card may grow to that plot as well as
-  // the legend. Metrics share one scale: the card stops at the legend stack.
-  const allGaHeight = Math.max(oneGaHeight, legendFit, isBinary ? defaultHeight : 0);
+  const legendStack = Math.max(oneGaHeight, legendFit);
+  // Resize may reach at least the standard plot. Metrics also use that floor
+  // as the fresh size; binary starts at the legend stack (can be shorter).
+  const allGaHeight = Math.max(legendStack, defaultHeight);
   const heightBounds = { min: oneGaHeight, max: allGaHeight };
-  const cardHeight = resolveChartViewport(userHeight, oneGaHeight, allGaHeight);
+  const cardHeight = resolveChartViewport(
+    userHeight,
+    oneGaHeight,
+    allGaHeight,
+    isBinary ? legendStack : undefined,
+  );
   const embeddedHeight = frameHeight > 0 ? frameHeight : Math.max(defaultHeight, legendFit);
   const plotFillsCard = !embedded && !isBinary;
-  const height = embedded ? embeddedHeight : plotFillsCard ? cardHeight : defaultHeight;
+  // Binary plot tracks the card when few GAs shrink it; otherwise stays at
+  // the standard plot size while a longer legend scrolls inside the card.
+  const height = embedded
+    ? embeddedHeight
+    : plotFillsCard
+      ? cardHeight
+      : Math.min(defaultHeight, cardHeight);
   const contentHeight = embedded
     ? embeddedHeight
     : plotFillsCard
       ? cardHeight
-      : Math.max(defaultHeight, legendFit);
+      : Math.max(height, legendFit);
   const viewportHeight = embedded ? contentHeight : cardHeight;
   const fitContentRef = useRef(legendFit);
   fitContentRef.current = plotFillsCard ? legendFit : contentHeight;

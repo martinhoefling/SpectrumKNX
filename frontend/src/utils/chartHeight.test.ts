@@ -56,8 +56,13 @@ describe('chart heights (#185)', () => {
     expect(clampChartSpan(10, 70, 180)).toBe(70);
     expect(clampChartSpan(900, 70, 180)).toBe(180);
     expect(clampChartSpan(120.4, 70, 180)).toBe(120);
-    // Never shown: the standard height, even when every GA would fit in less.
-    expect(resolveChartViewport(null, 70, 180)).toBe(DEFAULT_CHART_HEIGHT);
+    // Fresh chart: fit the GA stack, capped at the standard height.
+    expect(resolveChartViewport(null, 70, 180)).toBe(180);
+    expect(resolveChartViewport(null, 70, 70)).toBe(70);
+    expect(resolveChartViewport(null, 70, 500)).toBe(DEFAULT_CHART_HEIGHT);
+    // Binary: fresh size follows the legend stack while resize max stays taller.
+    expect(resolveChartViewport(null, 70, 300, 90)).toBe(90);
+    expect(resolveChartViewport(120, 70, 300, 90)).toBe(120);
     // A single row taller than the standard height still has to fit.
     expect(resolveChartViewport(null, 420, 420)).toBe(420);
     expect(resolveChartViewport(800, 70, 180)).toBe(180);
