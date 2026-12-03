@@ -6,7 +6,7 @@ import React, {
 import { flushSync, createPortal } from 'react-dom';
 import { elementScroll, useVirtualizer, type Virtualizer } from '@tanstack/react-virtual';
 import type { Telegram } from '../hooks/useWebSocket';
-import { useCollapse } from '../hooks/useCollapse';
+import { COLLAPSE_MS, useCollapse } from '../hooks/useCollapse';
 import { useThrottledValue } from '../hooks/useThrottledValue';
 import { ChevronUp, ChevronDown, Filter, LineChart, List, X, Clock, Crosshair, Minus, Plus, Search, Settings } from 'lucide-react';
 import { targetToggleTitle, useMonitorTargetName } from './monitorTargetContext';
@@ -2399,13 +2399,38 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
       ? 0
       : PANE_HEADER_H;
   useLayoutEffect(() => {
-    const report = () => {
+    let raf = 0;
+    let collapseTimer = 0;
+    let lastSeamTop: number | null = null;
+    let lastFadeTop: number | null = null;
+    let lastChromeH = -1;
+
+    const publishSeamTop = (top: number) => {
+      if (lastSeamTop === top) return;
+      lastSeamTop = top;
+      onFilterStatusSeamTopChange?.(top);
+    };
+    const publishFadeTop = (top: number | null) => {
+      if (lastFadeTop === top) return;
+      lastFadeTop = top;
+      setStatusRuleFadeTop(top);
+    };
+
+    const reportNow = () => {
       const chrome = chromeRef.current;
       const root = tableRootRef.current;
-      const clearFade = () => setStatusRuleFadeTop(null);
       if (!chrome) {
-        onFilterStatusSeamTopChange?.(PANE_HEADER_H);
-        clearFade();
+        publishSeamTop(PANE_HEADER_H);
+        publishFadeTop(null);
+        return;
+      }
+      // QI/QF height animation would otherwise re-render App every frame.
+      if (chrome.querySelector('[data-collapse-phase]')) {
+        window.clearTimeout(collapseTimer);
+        collapseTimer = window.setTimeout(() => {
+          collapseTimer = 0;
+          reportNow();
+        }, COLLAPSE_MS + 16);
         return;
       }
       const chromeTop = chrome.getBoundingClientRect().top;
@@ -2413,21 +2438,19 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
       const publish = (chromeRelTop: number, ruleEl: HTMLElement | null) => {
         const paneRel = chromeRelTop + seamPaneHeaderOffset;
         const top = paneRel > 0 ? paneRel : PANE_HEADER_H;
-        // Hard vertical seam and center orange wash share this top.
-        onFilterStatusSeamTopChange?.(top);
+        publishSeamTop(top);
         if (ruleEl) {
-          // Horizontal fade overlay is positioned on the table root.
-          setStatusRuleFadeTop(Math.round(ruleEl.getBoundingClientRect().bottom - rootTop));
+          publishFadeTop(Math.round(ruleEl.getBoundingClientRect().bottom - rootTop));
         } else {
-          clearFade();
+          publishFadeTop(null);
         }
       };
       if (qfOwnsStatusRule) {
         const bar = qfBarRef.current;
         // Open + power off still shows a dark rule, not the orange/gray status line.
         if (!bar || bar.getBoundingClientRect().height < 1) {
-          onFilterStatusSeamTopChange?.(PANE_HEADER_H);
-          clearFade();
+          publishSeamTop(PANE_HEADER_H);
+          publishFadeTop(null);
           return;
         }
         publish(Math.round(bar.getBoundingClientRect().bottom - chromeTop), bar);
@@ -2436,26 +2459,56 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
       if (colHeaderOwnsStatusRule) {
         const col = colHRef.current;
         if (!col || col.getBoundingClientRect().height < 1) {
-          onFilterStatusSeamTopChange?.(PANE_HEADER_H);
-          clearFade();
+          publishSeamTop(PANE_HEADER_H);
+          publishFadeTop(null);
           return;
         }
         publish(Math.round(col.getBoundingClientRect().bottom - chromeTop), col);
         return;
       }
-      onFilterStatusSeamTopChange?.(PANE_HEADER_H);
-      clearFade();
+      publishSeamTop(PANE_HEADER_H);
+      publishFadeTop(null);
     };
-    report();
+
+    const schedule = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        reportNow();
+      });
+    };
+
+    reportNow();
     const chrome = chromeRef.current;
     const bar = qfBarRef.current;
     const col = colHRef.current;
     if (!chrome) return;
-    const ro = new ResizeObserver(report);
+    const ro = new ResizeObserver(entries => {
+      // Chrome width changes (column drag / sheet minWidth) must not churn
+      // seam reporting — only height moves the meet-point.
+      let run = false;
+      for (const entry of entries) {
+        if (entry.target !== chrome) {
+          run = true;
+          break;
+        }
+        const h = entry.contentRect.height;
+        if (h !== lastChromeH) {
+          lastChromeH = h;
+          run = true;
+          break;
+        }
+      }
+      if (run) schedule();
+    });
     ro.observe(chrome);
     if (bar) ro.observe(bar);
     if (col) ro.observe(col);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      if (raf) cancelAnimationFrame(raf);
+      window.clearTimeout(collapseTimer);
+    };
   }, [
     onFilterStatusSeamTopChange, qfOwnsStatusRule, colHeaderOwnsStatusRule,
     quickFold.mounted, infoOpen, seamPaneHeaderOffset,

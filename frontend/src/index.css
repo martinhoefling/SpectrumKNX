@@ -940,12 +940,6 @@ button[data-bus-pulse="Outgoing"] {
   display: flex;
   flex-direction: column;
 }
-/* Open + settled: never let min-height:0 shrink QI/QF below content (filter
-   power / seam overlays must not clip framed field text). During collapse
-   animation and while collapsed, keep the 0 minimum so 0fr can close. */
-.collapse:not([data-collapsed]):not([data-collapse-phase]) > .collapse-inner {
-  min-height: max-content;
-}
 /* The bottom edge stays put: the content unfolds upward. */
 .collapse-end > .collapse-inner {
   justify-content: flex-end;

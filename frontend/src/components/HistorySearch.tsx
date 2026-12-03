@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import type { ListQfDelta } from '../utils/monitorViews';
 import { applyToggleMany, flashLoss, lossGesture, soloExclusiveTurnOn, type ToggleGesture } from '../utils/toggleClick';
 import { TelegramTable, type ListGotoRequest, type SortConfig, type SortKey } from './TelegramTable';
@@ -355,6 +355,9 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
   const showCenterHardSeam = !isFilterOpen;
   // Measured from TelegramTable so the seam meets the QF rule exactly.
   const [listFilterSeamTop, setListFilterSeamTop] = useState(PANE_HEADER_H);
+  const onFilterStatusSeamTopChange = useCallback((top: number) => {
+    setListFilterSeamTop(prev => (prev === top ? prev : top));
+  }, []);
   const filterPaneSeamTop = (isVisualizerOpen || telegrams.length === 0)
     ? PANE_HEADER_H
     : listFilterSeamTop;
@@ -674,7 +677,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
                 projectLoaded={projectLoaded === true}
                 infoBarOpen={infoBarOpen}
                 onInfoBarOpenChange={setInfoBarOpen}
-                onFilterStatusSeamTopChange={setListFilterSeamTop}
+                onFilterStatusSeamTopChange={onFilterStatusSeamTopChange}
               />
             </GaReadPhaseProvider>
           )}

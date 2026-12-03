@@ -32,6 +32,8 @@ export function filterPaneSeamColor(enabled: boolean, filtering: boolean): strin
 export const FILTER_STATUS_SEAM_FADE_PX = 28;
 
 const WARNING_SEAM = 'var(--warning)';
+/** `#f59e0b` / `--warning` — fixed rgba stops (no `color-mix` paint cost). */
+const WARNING_RGB = '245, 158, 11';
 
 /** True when the status seam should paint the soft orange content fade. */
 export function isFilterStatusSeamOrange(color: string): boolean {
@@ -43,8 +45,12 @@ export function isFilterStatusSeamOrange(color: string): boolean {
  * `--warning` or the hard border + fade read as two parallel lines.
  */
 export function filterStatusSeamFadeGradient(direction: 'right' | 'bottom'): string {
-  return `linear-gradient(to ${direction}, color-mix(in srgb, ${WARNING_SEAM} 42%, transparent) 0%, color-mix(in srgb, ${WARNING_SEAM} 16%, transparent) 10%, color-mix(in srgb, ${WARNING_SEAM} 6%, transparent) 28%, color-mix(in srgb, ${WARNING_SEAM} 2%, transparent) 55%, transparent 100%)`;
+  return `linear-gradient(to ${direction}, rgba(${WARNING_RGB}, 0.42) 0%, rgba(${WARNING_RGB}, 0.16) 10%, rgba(${WARNING_RGB}, 0.06) 28%, rgba(${WARNING_RGB}, 0.02) 55%, transparent 100%)`;
 }
+
+const SEAM_FADE_RIGHT = filterStatusSeamFadeGradient('right');
+const SEAM_FADE_BOTTOM = filterStatusSeamFadeGradient('bottom');
+const RULE_FADE_BOTTOM = `linear-gradient(to bottom, ${WARNING_SEAM} 0px, ${WARNING_SEAM} 1px, rgba(${WARNING_RGB}, 0.42) 1px, rgba(${WARNING_RGB}, 0.16) calc(1px + 10%), rgba(${WARNING_RGB}, 0.06) calc(1px + 28%), rgba(${WARNING_RGB}, 0.02) calc(1px + 55%), transparent 100%)`;
 
 /** Hard status edge is always a solid 1px token — never a wide gradient strip. */
 export function filterStatusSeamFill(color: string): string {
@@ -64,9 +70,12 @@ export function filterStatusSeamFadeStyle(topPx: number): React.CSSProperties {
     top: topPx,
     bottom: 0,
     width: FILTER_STATUS_SEAM_FADE_PX - 1,
-    background: filterStatusSeamFadeGradient('right'),
+    background: SEAM_FADE_RIGHT,
     pointerEvents: 'none',
     zIndex: PANE_SEAM_Z,
+    // Own compositor layer — scrolling list content stays cheap underneath.
+    transform: 'translateZ(0)',
+    contain: 'paint',
   };
 }
 
@@ -83,9 +92,11 @@ export function filterStatusRuleFadeStyle(topPx: number): React.CSSProperties {
     right: 0,
     top: topPx - 1,
     height: FILTER_STATUS_SEAM_FADE_PX + 1,
-    background: `linear-gradient(to bottom, ${WARNING_SEAM} 0px, ${WARNING_SEAM} 1px, color-mix(in srgb, ${WARNING_SEAM} 42%, transparent) 1px, color-mix(in srgb, ${WARNING_SEAM} 16%, transparent) calc(1px + 10%), color-mix(in srgb, ${WARNING_SEAM} 6%, transparent) calc(1px + 28%), color-mix(in srgb, ${WARNING_SEAM} 2%, transparent) calc(1px + 55%), transparent 100%)`,
+    background: RULE_FADE_BOTTOM,
     pointerEvents: 'none',
     zIndex: PANE_SEAM_Z,
+    transform: 'translateZ(0)',
+    contain: 'paint',
   };
 }
 
@@ -101,9 +112,11 @@ export function filterStatusSearchNarrowFadeStyle(): React.CSSProperties {
     right: 0,
     top: 0,
     height: FILTER_STATUS_SEAM_FADE_PX,
-    background: filterStatusSeamFadeGradient('bottom'),
+    background: SEAM_FADE_BOTTOM,
     pointerEvents: 'none',
     zIndex: 1,
+    transform: 'translateZ(0)',
+    contain: 'paint',
   };
 }
 

@@ -1909,6 +1909,9 @@ function App() {
   const seamIsOrange = isFilterStatusSeamOrange(seamColor);
   const showCenterHardSeam = !isFilterOpen;
   const [listFilterSeamTop, setListFilterSeamTop] = useState(PANE_HEADER_H);
+  const onFilterStatusSeamTopChange = useCallback((top: number) => {
+    setListFilterSeamTop(prev => (prev === top ? prev : top));
+  }, []);
   const filterPaneSeamTop = activeView.type === 'list' ? listFilterSeamTop : PANE_HEADER_H;
   const showCenterFadeSeam = seamIsOrange;
   const selectEar = useCallback((id: string) => {
@@ -3631,7 +3634,7 @@ function App() {
                     onInfoBarOpenChange={setInfoBarOpen}
                     gotoRequest={listGoto}
                     onGotoMark={markGoto}
-                    onFilterStatusSeamTopChange={setListFilterSeamTop}
+                    onFilterStatusSeamTopChange={onFilterStatusSeamTopChange}
                     onSheetMinWidthChange={setTableSheetMinWidth}
                   />
                     </AfterPaint>
