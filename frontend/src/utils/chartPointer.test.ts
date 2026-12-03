@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type uPlot from 'uplot';
-import { CURSOR_BIND_NO_DBLCLICK_RESET, attachChartPointer, chartCursorSyncKey, pickDotTime, selectedTimeRange } from './chartPointer';
+import {
+  CURSOR_BIND_NO_DBLCLICK_RESET,
+  attachChartPointer,
+  chartCursorSyncKey,
+  pickDotTime,
+  selectedTimeRange,
+  timeRangeFromSelectPx,
+} from './chartPointer';
 
 // A chart 600 x 200 px whose plot area spans x 100..440 and y 10..170. One
 // pixel is one second, the plot's left edge is t = 1000 s.
@@ -21,10 +28,13 @@ function fakeChart(xs: number[] = [1050, 1100, 1200]) {
     data: [xs, xs.map(() => 1)],
     cursor: { left: -10, top: -10 },
     select: { left: 0, top: 0, width: 0, height: 0 },
+    scales: { x: { min: 1000, max: 1340 } },
     posToVal: (pos: number) => 1000 + pos,
     valToPos: (val: number) => val - 1000,
     setCursor: vi.fn((pos: { left: number; top: number }) => { u.cursor = pos; }),
-    setSelect: vi.fn(),
+    setSelect: vi.fn((opts: { left: number; width: number; top: number; height: number }) => {
+      u.select = { ...u.select, ...opts };
+    }),
   };
   return u;
 }
@@ -52,6 +62,22 @@ describe('chartCursorSyncKey', () => {
 describe('CURSOR_BIND_NO_DBLCLICK_RESET', () => {
   it('disables uPlot\'s built-in dblclick autorange', () => {
     expect(CURSOR_BIND_NO_DBLCLICK_RESET.dblclick()).toBeNull();
+  });
+});
+
+describe('timeRangeFromSelectPx', () => {
+  it('maps pixels with an explicit scale (drag-start), not a later scale', () => {
+    // 340 px plot, scale 1000..1340 s → 1 px = 1 s (same as fakeChart).
+    expect(timeRangeFromSelectPx(20, 100, 340, 1000, 1340)).toEqual([1_020_000, 1_120_000]);
+    // After a bogus scale jump to a 60 s window, the same pixels must still
+    // mean the drag-start window — not a slice that can sit after an event.
+    expect(timeRangeFromSelectPx(20, 100, 340, 1100, 1160)).not.toEqual(
+      timeRangeFromSelectPx(20, 100, 340, 1000, 1340),
+    );
+  });
+
+  it('ignores a drag still within click slop', () => {
+    expect(timeRangeFromSelectPx(20, 4, 340, 1000, 1340)).toBeNull();
   });
 });
 
@@ -110,6 +136,7 @@ describe('attachChartPointer', () => {
     onTimeClick: vi.fn(),
     onResetZoom: vi.fn(),
     onRightBandHover: vi.fn(),
+    onZoomRange: vi.fn(),
   };
 
   beforeEach(() => {
@@ -201,5 +228,25 @@ describe('attachChartPointer', () => {
     click(u.over, 200, 90);
     vi.advanceTimersByTime(1000);
     expect(handlers.onTimeClick).not.toHaveBeenCalled();
+  });
+
+  it('commits crosshair zoom from the mousedown scale and clears the selection first', () => {
+    u.root.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 120, clientY: 90 }));
+    // Scale jumps as if React already applied a prior zoom — commit must ignore it.
+    u.scales.x = { min: 1100, max: 1160 };
+    u.select = { left: 20, top: 0, width: 100, height: 160 };
+    window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    expect(handlers.onZoomRange).toHaveBeenCalledWith([1_020_000, 1_120_000]);
+    expect(u.setSelect).toHaveBeenCalledWith(
+      { left: 0, width: 0, top: 0, height: 0 },
+      false,
+    );
+  });
+
+  it('does not zoom when the selection is only click slop', () => {
+    u.root.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 120, clientY: 90 }));
+    u.select = { left: 20, top: 0, width: 4, height: 160 };
+    window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    expect(handlers.onZoomRange).not.toHaveBeenCalled();
   });
 });

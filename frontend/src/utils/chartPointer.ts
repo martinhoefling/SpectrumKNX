@@ -45,18 +45,50 @@ const CLICK_DELAY_MS = 250;
 const DOT_RADIUS = 8;
 
 /**
- * The drag selection as a time range in ms, clamped to the plot area. Null
- * when nothing is selected (or the drag is still within click slop).
+ * Map a horizontal selection (CSS px in the plot) to a time range in ms using
+ * an explicit x-scale. Used so crosshair zoom is computed against the scale
+ * from drag-start — not a scale that already jumped to the new window.
  */
-export function selectedTimeRange(u: uPlot): [number, number] | null {
-  if (Math.abs(u.select.width) < MIN_ZOOM_SELECT_PX) return null;
-  const plotWidth = u.over.clientWidth;
+export function timeRangeFromSelectPx(
+  selectLeft: number,
+  selectWidth: number,
+  plotWidth: number,
+  scaleMinSec: number,
+  scaleMaxSec: number,
+): [number, number] | null {
+  if (Math.abs(selectWidth) < MIN_ZOOM_SELECT_PX) return null;
   if (plotWidth <= 0) return null;
-  const a = u.select.left;
-  const b = u.select.left + u.select.width;
+  if (!(scaleMaxSec > scaleMinSec) || !Number.isFinite(scaleMinSec) || !Number.isFinite(scaleMaxSec)) {
+    return null;
+  }
+  const a = selectLeft;
+  const b = selectLeft + selectWidth;
   const left = Math.max(0, Math.min(plotWidth, Math.min(a, b)));
   const right = Math.max(left, Math.min(plotWidth, Math.max(a, b)));
-  return [u.posToVal(left, 'x') * 1000, u.posToVal(right, 'x') * 1000];
+  const span = scaleMaxSec - scaleMinSec;
+  return [
+    (scaleMinSec + (left / plotWidth) * span) * 1000,
+    (scaleMinSec + (right / plotWidth) * span) * 1000,
+  ];
+}
+
+/**
+ * The drag selection as a time range in ms, clamped to the plot area. Null
+ * when nothing is selected (or the drag is still within click slop).
+ * Prefer {@link timeRangeFromSelectPx} with a captured drag-start scale when
+ * committing a crosshair zoom.
+ */
+export function selectedTimeRange(u: uPlot): [number, number] | null {
+  const min = u.scales.x?.min;
+  const max = u.scales.x?.max;
+  if (min == null || max == null) return null;
+  return timeRangeFromSelectPx(
+    u.select.left,
+    u.select.width,
+    u.over.clientWidth,
+    min,
+    max,
+  );
 }
 
 /**
@@ -94,6 +126,11 @@ export interface ChartPointerHandlers {
   onResetZoom: () => void;
   /** The pointer entered or left the current-value band right of the plot. */
   onRightBandHover: (active: boolean) => void;
+  /**
+   * Crosshair drag-zoom committed on pointer-up. Range is mapped with the
+   * x-scale from mousedown so a React scale update cannot shift the window.
+   */
+  onZoomRange?: (range: [number, number]) => void;
 }
 
 /**
@@ -106,9 +143,10 @@ export interface ChartPointerHandlers {
  */
 export function attachChartPointer(u: uPlot, handlers: ChartPointerHandlers): () => void {
   let clickTimer: ReturnType<typeof setTimeout> | null = null;
-  let clearFrame: number | null = null;
   let down: { x: number; y: number } | null = null;
   let inRightBand = false;
+  /** X-scale at mousedown — zoom maps selection pixels with this, not a post-commit scale. */
+  let dragScale: { min: number; max: number } | null = null;
 
   const cancelClick = () => {
     if (clickTimer === null) return;
@@ -140,20 +178,16 @@ export function attachChartPointer(u: uPlot, handlers: ChartPointerHandlers): ()
     };
   };
 
-  // The x-range is applied without rebuilding the chart, so the selection box
-  // of a drag-zoom would stay on screen. Deferred a frame so uPlot has read
-  // the selection for the zoom first.
-  const clearSelection = () => {
+  const clearSelectNow = () => {
     if (Math.abs(u.select.width) < 0.5 && Math.abs(u.select.height) < 0.5) return;
-    if (clearFrame !== null) return;
-    clearFrame = window.requestAnimationFrame(() => {
-      clearFrame = null;
-      u.setSelect({ left: 0, width: 0, top: 0, height: 0 }, false);
-    });
+    u.setSelect({ left: 0, width: 0, top: 0, height: 0 }, false);
   };
 
   const onMouseDown = (e: MouseEvent) => {
     down = { x: e.clientX, y: e.clientY };
+    const min = u.scales.x?.min;
+    const max = u.scales.x?.max;
+    dragScale = min != null && max != null && max > min ? { min, max } : null;
   };
 
   const onMouseUp = (e: MouseEvent) => {
@@ -182,6 +216,25 @@ export function attachChartPointer(u: uPlot, handlers: ChartPointerHandlers): ()
         handlers.onTimeClick(ms);
       }, CLICK_DELAY_MS);
     }
+  };
+
+  // After uPlot's mouseup has painted the selection: commit zoom from the
+  // drag-start scale, then clear select before React applies the new x window
+  // (otherwise the same pixels remap to a slice that can sit after an event).
+  const onWindowMouseUp = () => {
+    const scale = dragScale;
+    dragScale = null;
+    const range = scale
+      ? timeRangeFromSelectPx(
+        u.select.left,
+        u.select.width,
+        u.over.clientWidth,
+        scale.min,
+        scale.max,
+      )
+      : null;
+    clearSelectNow();
+    if (range) handlers.onZoomRange?.(range);
   };
 
   const onDoubleClick = (e: MouseEvent) => {
@@ -220,18 +273,18 @@ export function attachChartPointer(u: uPlot, handlers: ChartPointerHandlers): ()
   u.root.addEventListener('dblclick', onDoubleClick);
   u.root.addEventListener('mousemove', onMouseMove);
   u.root.addEventListener('mouseleave', onMouseLeave);
-  window.addEventListener('mouseup', clearSelection);
+  window.addEventListener('mouseup', onWindowMouseUp);
 
   return () => {
     cancelClick();
-    if (clearFrame !== null) window.cancelAnimationFrame(clearFrame);
     setRightBand(false);
+    dragScale = null;
     u.root.removeEventListener('mousedown', onMouseDown);
     u.root.removeEventListener('mouseup', onMouseUp);
     u.root.removeEventListener('dblclick', onDoubleClick);
     u.root.removeEventListener('mousemove', onMouseMove);
     u.root.removeEventListener('mouseleave', onMouseLeave);
-    window.removeEventListener('mouseup', clearSelection);
+    window.removeEventListener('mouseup', onWindowMouseUp);
   };
 }
 

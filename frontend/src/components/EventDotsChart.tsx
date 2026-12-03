@@ -40,9 +40,14 @@ import {
 } from '../utils/chartCollapsed';
 import { CHART_HEIGHT_HANDLE_TITLE, useChartHeightFit, useChartResizeGesture } from '../utils/chartHeightFit';
 import { cursorFloorDataIdx, floorDataIdx } from '../utils/chartCursor';
+import {
+  markedDotTimeSecAtColumn,
+  paintPrecedingEventHover,
+  precedingEventHoverKey,
+} from '../utils/chartHoverEventDot';
 import { getChartLive, subscribeChartScale } from '../utils/chartLiveScale';
 import { isRightSideHoverActive } from '../utils/rightSideHoverSync';
-import { CURSOR_BIND_NO_DBLCLICK_RESET, RIGHT_VALUE_BAND, attachChartPointer, chartCursorSyncKey, pickDotTime, selectedTimeRange } from '../utils/chartPointer';
+import { CURSOR_BIND_NO_DBLCLICK_RESET, RIGHT_VALUE_BAND, attachChartPointer, chartCursorSyncKey, pickDotTime } from '../utils/chartPointer';
 import { thinPlotVlineXs, VLINE_MIN_GAP_CSS } from '../utils/chartVlines';
 import { useLegendListSelection } from '../hooks/useLegendListSelection';
 import { commitLegendSwatch, legendSwatchAction, legendSwatchTitle } from '../utils/chartColorGroups';
@@ -507,6 +512,7 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
     series.map(s => s.name).join('|'),
   ].join('§');
 
+  const hoverEventKeyRef = useRef('');
   const writeLegend = (u: uPlot) => {
     const hovering = !isRightSideHoverActive() && (u.cursor.left ?? -1) >= 0;
     const overThisCard = pointerOverRef.current;
@@ -518,6 +524,10 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
     commitHover(idx, nextPill);
     if (!overThisCard) {
       if (hotSeriesIdxRef.current !== -1 || legendHoverIdxRef.current >= 0) clearGaHighlight();
+      if (hoverEventKeyRef.current !== '') {
+        hoverEventKeyRef.current = '';
+        plotRef.current?.redraw(false);
+      }
       return;
     }
     if (legendHoverIdxRef.current >= 0) return;
@@ -531,11 +541,17 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
         if (row >= 0 && row < n) hot = row;
       }
     }
-    if (hotSeriesIdxRef.current !== hot) {
+    const eventKey = hovering
+      ? precedingEventHoverKey(u, seriesCountRef.current, i => realRef.current[i])
+      : '';
+    const hotChanged = hotSeriesIdxRef.current !== hot;
+    const eventChanged = hoverEventKeyRef.current !== eventKey;
+    if (hotChanged) {
       hotSeriesIdxRef.current = hot;
       setHotSeriesIdx(hot);
-      plotRef.current?.redraw();
     }
+    if (eventChanged) hoverEventKeyRef.current = eventKey;
+    if (hotChanged || eventChanged) plotRef.current?.redraw(false);
   };
 
   // A click on an event dot. Rows share the plot's height evenly, as drawn below.
@@ -719,6 +735,35 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
             },
           );
 
+          // Hover: ring centered on the last real/marked event at or before the cursor.
+          if ((u.cursor.left ?? -1) >= 0) {
+            paintPrecedingEventHover(u, ctx, {
+              seriesCount,
+              realAt: i => realRef.current[i],
+              showNormalDots: true,
+              isMarked: (i, col) => !!hideNormalDotRef.current[i]?.[col],
+              laneDots: true,
+              scenes: scenesMode,
+              colored: i => !!colorsForDots[addressesRefForMarks.current[i] ?? ''],
+              strokeOf: i => colorFor(series[i]?.address ?? String(i)),
+              centerAt: (i, col, marked) => {
+                const addr = addressesRefForMarks.current[i] ?? '';
+                let tSec = xs[col]!;
+                if (marked) {
+                  const markSec = markedDotTimeSecAtColumn(
+                    addr, col, xs, timestampsMsRef.current,
+                    keysRef.current[i]?.[col], markedDotsRef.current,
+                  );
+                  if (markSec != null) tSec = markSec;
+                }
+                return {
+                  x: u.valToPos(tSec, 'x', true),
+                  y: top + i * rowSlot + rowSlot / 2,
+                };
+              },
+            });
+          }
+
           ctx.restore();
         }]
       }
@@ -733,20 +778,16 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
       legend: { show: false },
       cursor: {
         sync: { key: uPlot.sync(chartCursorSyncKey(mode === 'scenes' ? 'scenes' : 'events')).key },
-        // Hover column: preceding telegram, not nearest (#391).
+        // Hover column: preceding telegram, not nearest (#391). No uPlot hover
+        // points — only real event/scene dots on the plot.
         dataIdx: cursorFloorDataIdx,
+        points: { show: false },
         drag: { x: true, y: false, setScale: false },
         // Keep brush window; do not autorange x to the sample extent.
         bind: CURSOR_BIND_NO_DBLCLICK_RESET,
       },
       hooks: {
         setCursor: [(u) => latestRef.current.writeLegend(u)],
-        setSelect: [
-          (u) => {
-            const range = selectedTimeRange(u);
-            if (range) latestRef.current.onZoomRangeChange?.(range);
-          }
-        ],
       },
       plugins: [eventsPlugin()],
       scales: {
@@ -848,6 +889,7 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
         applyVisibleXScaleRef.current();
       },
       onRightBandHover: setRightBandHovering,
+      onZoomRange: range => latestRef.current.onZoomRangeChange?.(range),
     });
     // Zoomed remounts keep resetScales off — pin x before the first paint.
     applyVisibleXScaleRef.current();

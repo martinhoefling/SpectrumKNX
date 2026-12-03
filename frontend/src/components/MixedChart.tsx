@@ -58,6 +58,7 @@ import {
 } from '../utils/chartHeight';
 import { observeContentBox } from '../utils/observeContentBox';
 import { cursorFloorDataIdx, floorDataIdx } from '../utils/chartCursor';
+import { markedDotTimeSecAtColumn, paintPrecedingEventHover } from '../utils/chartHoverEventDot';
 import { getChartLive, isChartScaleLive, subscribeChartScale } from '../utils/chartLiveScale';
 import {
   columnHidesNormalDot,
@@ -71,7 +72,7 @@ import {
 } from '../utils/chartMarkedDots';
 import type { MarkColorIndexMap } from '../utils/markColors';
 import { isRightSideHoverActive } from '../utils/rightSideHoverSync';
-import { CURSOR_BIND_NO_DBLCLICK_RESET, RIGHT_VALUE_BAND, attachChartPointer, chartCursorSyncKey, pickDotTime, selectedTimeRange } from '../utils/chartPointer';
+import { CURSOR_BIND_NO_DBLCLICK_RESET, RIGHT_VALUE_BAND, attachChartPointer, chartCursorSyncKey, pickDotTime } from '../utils/chartPointer';
 import { thinPlotVlineXs, VLINE_MIN_GAP_CSS } from '../utils/chartVlines';
 import { paintHoldToPlotRightEdge } from '../utils/chartHoldToEdge';
 import { groupValueBandMarks, VALUE_BAND_COLOR_DASH_CSS, valueBandColorRuns } from '../utils/chartValueBand';
@@ -685,28 +686,66 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
     if (!ctx) return;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (bandOnly) return;
     const tops = topDrawIdxsRef.current;
-    if (bandOnly || tops.length === 0) return;
     const px = uPlot.pxRatio || 1;
     const { left, top, width: plotWidth, height: plotHeight } = u.bbox;
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(left, top, plotWidth, plotHeight);
-    ctx.clip();
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'round';
-    ctx.lineWidth = CHART_SERIES_WIDTH_HOVER_CSS * px;
-    for (const sIdx of tops) {
-      const s = u.series[sIdx + 1] as (uPlot.Series & {
-        _paths?: { stroke?: Path2D | null };
-        _stroke?: CanvasRenderingContext2D['strokeStyle'];
-      }) | undefined;
-      if (!s?.show || !s._paths?.stroke) continue;
-      const addr = series[sIdx]?.address;
-      ctx.strokeStyle = s._stroke ?? (addr ? strokeOf(addr) : '#fff');
-      ctx.stroke(s._paths.stroke);
+    if (tops.length > 0) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(left, top, plotWidth, plotHeight);
+      ctx.clip();
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.lineWidth = CHART_SERIES_WIDTH_HOVER_CSS * px;
+      for (const sIdx of tops) {
+        const s = u.series[sIdx + 1] as (uPlot.Series & {
+          _paths?: { stroke?: Path2D | null };
+          _stroke?: CanvasRenderingContext2D['strokeStyle'];
+        }) | undefined;
+        if (!s?.show || !s._paths?.stroke) continue;
+        const addr = series[sIdx]?.address;
+        ctx.strokeStyle = s._stroke ?? (addr ? strokeOf(addr) : '#fff');
+        ctx.stroke(s._paths.stroke);
+      }
+      ctx.restore();
     }
-    ctx.restore();
+    // Ring on the last real/marked event at or before the cursor (visible only).
+    // centerAt must match drawMarkedDots / uPlot points so the ring stays concentric.
+    if (pointerOverRef.current && (u.cursor.left ?? -1) >= 0) {
+      const xs = u.data[0] as number[];
+      paintPrecedingEventHover(u, ctx, {
+        seriesCount: series.length,
+        realAt: i => seriesRef.current[i]?.real,
+        skipSeries: i => isSeriesHidden(seriesRef.current[i]?.address ?? '', hideScope),
+        showNormalDots: showDots,
+        isMarked: (i, col) => {
+          const s = seriesRef.current[i];
+          if (!s) return false;
+          return columnHidesNormalDot(
+            s.address, col, xs, timestampsMsRef.current, s.keys[col],
+            markedKeySetRef.current, markTimesByAddrRef.current, markedDotsRef.current,
+          );
+        },
+        centerAt: (i, col, marked) => {
+          const s = seriesRef.current[i];
+          const ys = u.data[i + 1] as (number | null)[] | undefined;
+          if (!s || !ys) return null;
+          let tSec = xs[col]!;
+          if (marked) {
+            const markSec = markedDotTimeSecAtColumn(
+              s.address, col, xs, timestampsMsRef.current, s.keys[col], markedDotsRef.current,
+            );
+            if (markSec != null) tSec = markSec;
+          }
+          const yCol = marked ? Math.max(0, floorDataIdx(xs, tSec)) : col;
+          const yv = ys[yCol];
+          if (yv == null) return null;
+          return { x: u.valToPos(tSec, 'x', true), y: u.valToPos(yv, 'y', true) };
+        },
+        strokeOf: i => strokeOf(seriesRef.current[i]?.address ?? ''),
+      });
+    }
   };
   emphasisPaintRef.current = paintEmphasisOverlay;
 
@@ -1316,8 +1355,10 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
         // right value band via chartPointer).
         x: true,
         y: true,
-        // Hover dots / series lookup: preceding telegram, not nearest (#391).
+        // Series lookup: preceding telegram, not nearest (#391). No uPlot hover
+        // points — only real telegram dots (series.points) when Dots is on.
         dataIdx: cursorFloorDataIdx,
+        points: { show: false },
         drag: { x: true, y: false, setScale: false },
         // Keep brush window; do not autorange x to the sample extent.
         bind: CURSOR_BIND_NO_DBLCLICK_RESET,
@@ -1371,12 +1412,6 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
           onPlotCursorRef.current(u);
         }],
         setScale: [(u) => { syncYFacetOverlayRef.current(u); }],
-        setSelect: [
-          (u) => {
-            const range = selectedTimeRange(u);
-            if (range) latestRef.current.onZoomRangeChange?.(range);
-          }
-        ],
       },
       scales: {
         x: {
@@ -1489,6 +1524,7 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
         applyVisibleXScale();
       },
       onRightBandHover: setRightBandHovering,
+      onZoomRange: range => latestRef.current.onZoomRangeChange?.(range),
     });
     // Zoomed remounts keep resetScales off — pin x before the first paint.
     applyVisibleXScale();

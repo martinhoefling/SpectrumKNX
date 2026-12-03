@@ -40,9 +40,14 @@ import {
 } from '../utils/chartCollapsed';
 import { CHART_HEIGHT_HANDLE_TITLE, useChartHeightFit, useChartResizeGesture } from '../utils/chartHeightFit';
 import { cursorFloorDataIdx, floorDataIdx } from '../utils/chartCursor';
+import {
+  markedDotTimeSecAtColumn,
+  paintPrecedingEventHover,
+  precedingEventHoverKey,
+} from '../utils/chartHoverEventDot';
 import { getChartLive, subscribeChartScale } from '../utils/chartLiveScale';
 import { isRightSideHoverActive } from '../utils/rightSideHoverSync';
-import { CURSOR_BIND_NO_DBLCLICK_RESET, RIGHT_VALUE_BAND, attachChartPointer, chartCursorSyncKey, pickDotTime, selectedTimeRange } from '../utils/chartPointer';
+import { CURSOR_BIND_NO_DBLCLICK_RESET, RIGHT_VALUE_BAND, attachChartPointer, chartCursorSyncKey, pickDotTime } from '../utils/chartPointer';
 import { thinPlotVlineXs, VLINE_MIN_GAP_CSS } from '../utils/chartVlines';
 import { formatBusValueForDpt } from '../utils/dptValues';
 import type { ChartValueView } from '../hooks/useChartData';
@@ -499,6 +504,7 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
   };
   setLegendRowHoverRef.current = setLegendRowHover;
 
+  const hoverEventKeyRef = useRef('');
   const writeLegend = (u: uPlot) => {
     const hovering = !isRightSideHoverActive() && (u.cursor.left ?? -1) >= 0;
     const overThisCard = pointerOverRef.current;
@@ -510,6 +516,10 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
     commitHover(idx, nextPill);
     if (!overThisCard) {
       clearGaHighlight();
+      if (hoverEventKeyRef.current !== '') {
+        hoverEventKeyRef.current = '';
+        plotRef.current?.redraw(false);
+      }
       return;
     }
     // Legend-row hover owns the wash; plot cursor fills it otherwise.
@@ -522,10 +532,17 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
         if (row >= 0 && row < series.length) hot = row;
       }
     }
-    if (hotSeriesIdxRef.current !== hot) {
+    const eventKey = hovering
+      ? precedingEventHoverKey(u, series.length, i => realRef.current[i])
+      : '';
+    const hotChanged = hotSeriesIdxRef.current !== hot;
+    const eventChanged = hoverEventKeyRef.current !== eventKey;
+    if (hotChanged) {
       hotSeriesIdxRef.current = hot;
       setHotSeriesIdx(hot);
     }
+    if (eventChanged) hoverEventKeyRef.current = eventKey;
+    if (eventChanged) plotRef.current?.redraw(false);
   };
 
   // A click on a telegram dot. Without dots there is nothing to hit.
@@ -753,6 +770,34 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
             },
           );
 
+          // Hover: ring centered on the last real/marked event at or before the cursor.
+          if ((u.cursor.left ?? -1) >= 0) {
+            paintPrecedingEventHover(u, ctx, {
+              seriesCount,
+              realAt: i => realRef.current[i],
+              showNormalDots: showDots,
+              isMarked: (i, col) => !!hideNormalDotRef.current[i]?.[col],
+              metricPointRadiusCss: 2.5,
+              strokeOf: i => colorOfRef.current(addressesRef.current[i] ?? ''),
+              centerAt: (i, col, marked) => {
+                const addr = addressesRef.current[i] ?? '';
+                let tSec = xs[col]!;
+                if (marked) {
+                  const markSec = markedDotTimeSecAtColumn(
+                    addr, col, xs, timestampsMsRef.current,
+                    keysRef.current[i]?.[col], markedDotsRef.current,
+                  );
+                  if (markSec != null) tSec = markSec;
+                }
+                const yTop = top + i * rowPitch + lay.rowGap * px;
+                return {
+                  x: u.valToPos(tSec, 'x', true),
+                  y: yTop + rowHeight / 2,
+                };
+              },
+            });
+          }
+
           ctx.restore();
         }]
       }
@@ -767,19 +812,15 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
       legend: { show: false },
       cursor: {
         sync: { key: uPlot.sync(chartCursorSyncKey('binary')).key },
-        // Hover column: preceding telegram, not nearest (#391).
+        // Hover column: preceding telegram, not nearest (#391). No uPlot hover
+        // points — only real telegram dots when Dots is on.
         dataIdx: cursorFloorDataIdx,
+        points: { show: false },
         drag: { x: true, y: false, setScale: false },
         bind: CURSOR_BIND_NO_DBLCLICK_RESET,
       },
       hooks: {
         setCursor: [(u) => latestRef.current.writeLegend(u)],
-        setSelect: [
-          (u) => {
-            const range = selectedTimeRange(u);
-            if (range) latestRef.current.onZoomRangeChange?.(range);
-          }
-        ],
       },
       plugins: [timelinePlugin()],
       scales: {
@@ -881,6 +922,7 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
         applyVisibleXScale();
       },
       onRightBandHover: setRightBandHovering,
+      onZoomRange: range => latestRef.current.onZoomRangeChange?.(range),
     });
     // Zoomed remounts keep resetScales off — pin x before the first paint.
     applyVisibleXScale();

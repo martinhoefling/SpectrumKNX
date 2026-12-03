@@ -34,9 +34,9 @@ export function nearestDataIdx(xs: readonly number[], val: number): number {
 
 /**
  * uPlot `cursor.dataIdx`: map the hover column to the last sample at or before
- * the cursor time (same rule as {@link floorDataIdx}), so `.u-cursor-pt` dots
- * and series value lookups do not snap forward to a nearer future telegram.
- * Returns null when that series has no value at the floored column.
+ * the cursor time (same rule as {@link floorDataIdx}), so legend / value-band
+ * lookups do not snap forward to a nearer future telegram. Returns null when
+ * that series has no value at the floored column.
  */
 export function cursorFloorDataIdx(
   u: { data: ArrayLike<ArrayLike<number | null | undefined> | undefined> },
