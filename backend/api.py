@@ -1517,13 +1517,22 @@ async def export_telegrams(
     limit: int = 500_000,
     format: str = "xml",
     delimiter: str = "comma",
+    tz: str = "UTC",
 ):
-    """Streams matching telegrams as an ETS6-compatible CommunicationLog XML file or as CSV (#522)."""
+    """Streams matching telegrams as an ETS6-compatible CommunicationLog XML file or as CSV (#522).
+
+    ``tz`` (an IANA zone such as ``Europe/Berlin``) sets the zone of the CSV's
+    ``date`` and ``time`` columns (#537); ``timestamp`` stays UTC."""
     if format not in ("xml", "csv"):
         raise HTTPException(status_code=400, detail="format must be 'xml' or 'csv'")
     if delimiter not in telegram_export.CSV_DELIMITERS:
         raise HTTPException(status_code=400, detail="delimiter must be 'comma' or 'semicolon'")
-    csv_delimiter = telegram_export.CSV_DELIMITERS[delimiter]
+    try:
+        csv_writer = telegram_export.CsvWriter(
+            telegram_export.CSV_DELIMITERS[delimiter], telegram_export.csv_timezone(tz)
+        )
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
     type_map_reverse = {"Write": "GroupValueWrite", "Read": "GroupValueRead", "Response": "GroupValueResponse"}
     query = TelegramQuery(
         sources=[s.strip() for s in source_address.split(",")] if source_address else [],
@@ -1540,7 +1549,7 @@ async def export_telegrams(
 
     def render_page(telegrams: list) -> str:
         if format == "csv":
-            return telegram_export.csv_rows(_build_telegram_response(telegrams), csv_delimiter)
+            return csv_writer.rows(_build_telegram_response(telegrams))
         return "".join(
             format_telegram_element(record, connection_name="Spectrum KNX Export")
             for telegram in telegrams
@@ -1548,7 +1557,7 @@ async def export_telegrams(
         )
 
     async def generate():
-        yield telegram_export.csv_header(csv_delimiter) if format == "csv" else COMMUNICATION_LOG_HEADER
+        yield csv_writer.header() if format == "csv" else COMMUNICATION_LOG_HEADER
         offset = 0
         while offset < limit:
             page = dataclasses.replace(query, limit=min(EXPORT_PAGE_SIZE, limit - offset), offset=offset)

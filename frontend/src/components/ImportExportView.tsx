@@ -289,6 +289,9 @@ export function TelegramExportSection() {
     if (exportFormat === 'csv') {
       params.set('format', 'csv');
       params.set('delimiter', csvDelimiter);
+      // date/time columns in the browser's zone (#537)
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      if (tz) params.set('tz', tz);
     }
     const qs = params.toString();
     window.location.href = apiUrl(`/api/export${qs ? `?${qs}` : ''}`);
@@ -335,8 +338,8 @@ export function TelegramExportSection() {
           <Field label="CSV delimiter">
             <select value={csvDelimiter} onChange={(e) => setCsvDelimiter(e.target.value as 'comma' | 'semicolon')}
               aria-label="CSV delimiter" className="glass-input" style={{ padding: '0.5rem', width: '100%' }}>
-              <option value="semicolon">Semicolon ( ; ), decimal comma — e.g. German Excel</option>
-              <option value="comma">Comma ( , )</option>
+              <option value="semicolon">Semicolon ( ; ) for Excel — decimal comma, addresses as text</option>
+              <option value="comma">Comma ( , ) — plain CSV</option>
             </select>
           </Field>
         )}
