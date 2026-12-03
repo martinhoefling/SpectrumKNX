@@ -6,9 +6,9 @@ import { DEFAULT_PANE_WIDTH_PX, MIN_PANE_WIDTH, clampPaneWidth } from '../utils/
 
 const DEFAULT_WIDTH = 'clamp(260px, 18vw, 340px)';
 /**
- * A drag handle at the right edge gets its own gutter instead of lying on
- * top of the content: overlaid, it covered most of the content's scrollbar,
- * so grabbing the scrollbar resized the pane instead (#533).
+ * Drag-handle hit target. Overlaid on the pane edge — side lists use
+ * FloatingScrollArea (no native scrollbar under the handle), so content stays
+ * flush to the telegram-list seam (no end-edge gutter).
  */
 const HANDLE_WIDTH = 6;
 
@@ -28,6 +28,85 @@ export function filterPaneSeamColor(enabled: boolean, filtering: boolean): strin
   return filtering ? 'var(--warning)' : 'var(--text-dim)';
 }
 
+/** Soft fade width for orange active-filter status seams into the content. */
+export const FILTER_STATUS_SEAM_FADE_PX = 28;
+
+const WARNING_SEAM = 'var(--warning)';
+
+/** True when the status seam should paint the soft orange content fade. */
+export function isFilterStatusSeamOrange(color: string): boolean {
+  return color === WARNING_SEAM;
+}
+
+/**
+ * Near-log wash that continues a 1px hard rule — must not start at full
+ * `--warning` or the hard border + fade read as two parallel lines.
+ */
+export function filterStatusSeamFadeGradient(direction: 'right' | 'bottom'): string {
+  return `linear-gradient(to ${direction}, color-mix(in srgb, ${WARNING_SEAM} 42%, transparent) 0%, color-mix(in srgb, ${WARNING_SEAM} 16%, transparent) 10%, color-mix(in srgb, ${WARNING_SEAM} 6%, transparent) 28%, color-mix(in srgb, ${WARNING_SEAM} 2%, transparent) 55%, transparent 100%)`;
+}
+
+/** Hard status edge is always a solid 1px token — never a wide gradient strip. */
+export function filterStatusSeamFill(color: string): string {
+  return color;
+}
+
+/** Hard status edge thickness — always 1px so orange on/off cannot shift layout. */
+export function filterStatusSeamThickness(_color: string): number {
+  return 1;
+}
+
+/** Floating vertical orange wash to the right of a 1px hard edge (center column). */
+export function filterStatusSeamFadeStyle(topPx: number): React.CSSProperties {
+  return {
+    position: 'absolute',
+    left: 1,
+    top: topPx,
+    bottom: 0,
+    width: FILTER_STATUS_SEAM_FADE_PX - 1,
+    background: filterStatusSeamFadeGradient('right'),
+    pointerEvents: 'none',
+    zIndex: PANE_SEAM_Z,
+  };
+}
+
+/**
+ * Floating horizontal status rule: 1px hard orange + wash below.
+ * `topPx` is the outer bottom of the in-flow bar (border box). The overlay
+ * covers that 1px in-flow border slot (transparent while orange) and fades
+ * into the content — no second line, no geometry shift on filter power.
+ */
+export function filterStatusRuleFadeStyle(topPx: number): React.CSSProperties {
+  return {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: topPx - 1,
+    height: FILTER_STATUS_SEAM_FADE_PX + 1,
+    background: `linear-gradient(to bottom, ${WARNING_SEAM} 0px, ${WARNING_SEAM} 1px, color-mix(in srgb, ${WARNING_SEAM} 42%, transparent) 1px, color-mix(in srgb, ${WARNING_SEAM} 16%, transparent) calc(1px + 10%), color-mix(in srgb, ${WARNING_SEAM} 6%, transparent) calc(1px + 28%), color-mix(in srgb, ${WARNING_SEAM} 2%, transparent) calc(1px + 55%), transparent 100%)`,
+    pointerEvents: 'none',
+    zIndex: PANE_SEAM_Z,
+  };
+}
+
+/**
+ * Overlay fade under search-narrow rules. Absolutely positioned at the top of
+ * a `position: relative` content wrapper so it never adds layout gap (in-flow
+ * height + steep transparency read as white space between chrome and list).
+ */
+export function filterStatusSearchNarrowFadeStyle(): React.CSSProperties {
+  return {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 0,
+    height: FILTER_STATUS_SEAM_FADE_PX,
+    background: filterStatusSeamFadeGradient('bottom'),
+    pointerEvents: 'none',
+    zIndex: 1,
+  };
+}
+
 /**
  * Column-header and visualization-ruler height.
  * Matches the Quick-Info bar's content height (two framed lines at
@@ -35,6 +114,15 @@ export function filterPaneSeamColor(enabled: boolean, filtering: boolean): strin
  * overflow-x: hidden turns the extra pixels into a vertical scrollbar.
  */
 export const TABLE_BAR_H = 67;
+
+/**
+ * Quick-filter bar height — locked so filter power / idle↔filtering cannot
+ * shift chrome. Two 24px fields + 4px gap + 8px cell pad + 1px bottom rule.
+ */
+export const QUICK_FILTER_BAR_H = 61;
+
+/** Locked field row height inside the quick-filter bar (text + Δt). */
+export const QUICK_FILTER_FIELD_H = 24;
 
 const readWidth = (prefKey: string): number | null => {
   const n = Number(getPref(prefKey));
@@ -185,10 +273,9 @@ export const ResizablePane: React.FC<ResizablePaneProps> = ({
         flexDirection: 'column',
       }}
     >
-      {/* Fill the outer pane (minWidth may exceed the default clamp). End-edge
-          handle keeps a gutter so it does not cover the scrollbar (#533). */}
+      {/* Fill the outer pane flush to the seam — handle overlays the edge. */}
       <div style={{
-        width: atStart ? '100%' : `calc(100% - ${HANDLE_WIDTH}px)`,
+        width: '100%',
         flex: 1,
         overflow: 'hidden',
         minWidth: 0,
@@ -212,12 +299,13 @@ export const ResizablePane: React.FC<ResizablePaneProps> = ({
                     height: seamTop - PANE_HEADER_H,
                     width: 1,
                     background: 'var(--border-color)',
-                    transition: 'height 0.15s',
                     pointerEvents: 'none',
                     zIndex: PANE_SEAM_Z,
                   }}
                 />
               )}
+              {/* Hard 1px edge only — orange content fade is painted on the
+                  center column so overflow/sibling stacking cannot clip it. */}
               <div
                 aria-hidden
                 data-pane-seam=""
@@ -228,7 +316,9 @@ export const ResizablePane: React.FC<ResizablePaneProps> = ({
                   bottom: 0,
                   width: 1,
                   background: seamColor,
-                  transition: 'top 0.15s, background-color 0.15s',
+                  // No top transition — seam meet-point updates must not animate
+                  // chrome as if content were shifting (filter power / QF toggle).
+                  transition: 'background-color 0.15s',
                   pointerEvents: 'none',
                   zIndex: PANE_SEAM_Z,
                 }}

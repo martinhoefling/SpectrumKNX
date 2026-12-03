@@ -940,6 +940,12 @@ button[data-bus-pulse="Outgoing"] {
   display: flex;
   flex-direction: column;
 }
+/* Open + settled: never let min-height:0 shrink QI/QF below content (filter
+   power / seam overlays must not clip framed field text). During collapse
+   animation and while collapsed, keep the 0 minimum so 0fr can close. */
+.collapse:not([data-collapsed]):not([data-collapse-phase]) > .collapse-inner {
+  min-height: max-content;
+}
 /* The bottom edge stays put: the content unfolds upward. */
 .collapse-end > .collapse-inner {
   justify-content: flex-end;
@@ -1097,3 +1103,7 @@ button[data-bus-pulse="Outgoing"] {
   background: var(--accent-primary);
   opacity: 1;
 }
+
+/* Search-narrow hard edge stays on [data-search-rule="narrows"] border;
+   the soft fade is an in-flow strip in the content below (not ::after — parents
+   with overflow:hidden would clip a hanging pseudo). */

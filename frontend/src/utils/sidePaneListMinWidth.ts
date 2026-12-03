@@ -154,10 +154,10 @@ export function measureAddressListRow(row: HTMLElement): AddressRowMeasure {
 }
 
 /**
- * End-edge ResizablePane handle gutter (content is `calc(100% - gutter)`).
- * Start-edge Focus panes overlay the handle — pass `handleGutterPx: 0`.
+ * Legacy end-edge handle gutter. ResizablePane content is flush to the seam
+ * now (handle overlays); callers should pass `handleGutterPx: 0`.
  */
-export const SIDE_PANE_HANDLE_GUTTER_PX = 6;
+export const SIDE_PANE_HANDLE_GUTTER_PX = 0;
 
 /** @deprecated Use SIDE_PANE_HANDLE_GUTTER_PX; kept for existing tests. */
 export const SIDE_PANE_LIST_CHROME_PX = SIDE_PANE_HANDLE_GUTTER_PX;
@@ -165,7 +165,7 @@ export const SIDE_PANE_LIST_CHROME_PX = SIDE_PANE_HANDLE_GUTTER_PX;
 export type SidePaneMinWidthOpts = {
   /**
    * Outer pane handle gutter to add on top of list + surrounding padding.
-   * Filter (edge=end): 6. Focus (edge=start, overlay handle): 0.
+   * Default 0 — pane content is flush to the telegram-list seam.
    */
   handleGutterPx?: number;
 };

@@ -46,7 +46,7 @@ import {
   type ChartGroupIndex,
 } from '../utils/chartGrouping';
 import { ChartOuterGroup } from './ChartOuterGroup';
-import { TABLE_BAR_H } from './ResizablePane';
+import { TABLE_BAR_H, filterStatusSearchNarrowFadeStyle } from './ResizablePane';
 import type { GroupFoldOpts } from './ChartSectionLabel';
 import { notePeerDeep } from '../utils/branchFold';
 import {
@@ -2059,8 +2059,16 @@ export const Visualizer: React.FC<VisualizerProps> = ({
                 </div>
               )}
             </div>
-
-            {charts}
+            <div style={{ flex: 1, minHeight: 0, position: 'relative', display: 'flex', flexDirection: 'column' }}>
+              {legendSearchNarrows && (
+                <div
+                  aria-hidden
+                  data-search-rule-fade=""
+                  style={{ ...filterStatusSearchNarrowFadeStyle(), zIndex: 5 }}
+                />
+              )}
+              {charts}
+            </div>
             {/* Same flex tracks as the TimeBrush row, so the rule stays on the
                 brush's left edge. Open plots and the headers of expanded chart areas. */}
             <div

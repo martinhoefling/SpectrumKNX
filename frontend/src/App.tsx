@@ -115,7 +115,7 @@ import { MonitorPaneHeader } from './components/MonitorPaneHeader';
 import { FilterPanel, FilterMasterToggle, FILTER_ENABLE_CONTROL_PX, FILTER_SET_NAME_TEXT_INSET, type FilterPanelHandle } from './components/FilterPanel';
 import { FocusPanel } from './components/FocusPanel';
 import { MonitorEars } from './components/MonitorEars';
-import { ResizablePane, PANE_HEADER_H, PANE_SEAM_Z, filterPaneSeamColor } from './components/ResizablePane';
+import { ResizablePane, PANE_HEADER_H, PANE_SEAM_Z, filterPaneSeamColor, filterStatusSeamFadeStyle, filterStatusSeamFill, filterStatusSeamThickness, isFilterStatusSeamOrange } from './components/ResizablePane';
 import {
   measureMountedHeaderFloorPx,
 } from './utils/monitorCenterMinWidth';
@@ -1904,8 +1904,13 @@ function App() {
   // Raw leaf counts can be non-zero with category/set Power off — those must
   // not turn the seam orange. Top is measured from TelegramTable.
   const seamColor = filterPaneSeamColor(filtersEnabled, appliedSets.length > 0);
+  // Hard 1px edge: Filter pane while open, else center. Orange wash on the
+  // center starts at the same top as the hard seam (meets the QF/Focus rule).
+  const seamIsOrange = isFilterStatusSeamOrange(seamColor);
+  const showCenterHardSeam = !isFilterOpen;
   const [listFilterSeamTop, setListFilterSeamTop] = useState(PANE_HEADER_H);
   const filterPaneSeamTop = activeView.type === 'list' ? listFilterSeamTop : PANE_HEADER_H;
+  const showCenterFadeSeam = seamIsOrange;
   const selectEar = useCallback((id: string) => {
     setStatusDevice(null);
     openView(id);
@@ -3399,13 +3404,12 @@ function App() {
                           height: filterPaneSeamTop - PANE_HEADER_H,
                           width: 1,
                           background: 'var(--border-color)',
-                          transition: 'height 0.15s',
                           pointerEvents: 'none',
                           zIndex: PANE_SEAM_Z,
                         }}
                       />
                     )}
-                    {!isFilterOpen && (
+                    {showCenterHardSeam && (
                       <div
                         aria-hidden
                         data-pane-seam=""
@@ -3415,12 +3419,19 @@ function App() {
                           left: 0,
                           top: filterPaneSeamTop,
                           bottom: 0,
-                          width: 1,
-                          background: seamColor,
-                          transition: 'top 0.15s, background-color 0.15s',
+                          width: filterStatusSeamThickness(seamColor),
+                          background: filterStatusSeamFill(seamColor),
+                          transition: 'background-color 0.15s',
                           pointerEvents: 'none',
                           zIndex: PANE_SEAM_Z,
                         }}
+                      />
+                    )}
+                    {showCenterFadeSeam && (
+                      <div
+                        aria-hidden
+                        data-filter-status-seam-fade=""
+                        style={filterStatusSeamFadeStyle(filterPaneSeamTop)}
                       />
                     )}
                     <MonitorPaneHeader leading={listHeaderLeading} trailing={listHeaderTrailing} />
@@ -3480,13 +3491,12 @@ function App() {
                           height: filterPaneSeamTop - PANE_HEADER_H,
                           width: 1,
                           background: 'var(--border-color)',
-                          transition: 'height 0.15s',
                           pointerEvents: 'none',
                           zIndex: PANE_SEAM_Z,
                         }}
                       />
                     )}
-                    {!isFilterOpen && (
+                    {showCenterHardSeam && (
                       <div
                         aria-hidden
                         data-pane-seam=""
@@ -3496,12 +3506,19 @@ function App() {
                           left: 0,
                           top: filterPaneSeamTop,
                           bottom: 0,
-                          width: 1,
-                          background: seamColor,
-                          transition: 'top 0.15s, background-color 0.15s',
+                          width: filterStatusSeamThickness(seamColor),
+                          background: filterStatusSeamFill(seamColor),
+                          transition: 'background-color 0.15s',
                           pointerEvents: 'none',
                           zIndex: PANE_SEAM_Z,
                         }}
+                      />
+                    )}
+                    {showCenterFadeSeam && (
+                      <div
+                        aria-hidden
+                        data-filter-status-seam-fade=""
+                        style={filterStatusSeamFadeStyle(filterPaneSeamTop)}
                       />
                     )}
                     {!isFocusOpen && (

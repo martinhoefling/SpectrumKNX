@@ -111,7 +111,7 @@ import {
   SHEET_FIT_SLACK_PX,
 } from '../utils/freezeBoundary';
 import { TT, ttTypeClass, ttDirectionClass, ttDptDotClass } from '../utils/telegramCellStyles';
-import { PANE_HEADER_H, TABLE_BAR_H } from './ResizablePane';
+import { PANE_HEADER_H, QUICK_FILTER_BAR_H, QUICK_FILTER_FIELD_H, TABLE_BAR_H, filterStatusRuleFadeStyle } from './ResizablePane';
 import {
   classifyReadsInBuffer,
   isGroupRead,
@@ -856,7 +856,7 @@ function QfDeltaMsField({
     if (ms !== valueMs) onCommit(ms);
   };
   return (
-    <div style={{ opacity: dim ? 0.5 : 1, minWidth: 0 }}>
+    <div style={{ opacity: dim ? 0.5 : 1, minWidth: 0, height: QUICK_FILTER_FIELD_H }}>
       <DurationField
         col="qf-delta"
         unit="ms"
@@ -2356,6 +2356,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     (targetFocusOn && targetFilterCount > 0);
   focusIsFilteringRef.current = focusIsFiltering;
   const colHeaderOwnsStatusRule = !qfOwnsStatusRule && focusIsFiltering;
+  const [statusRuleFadeTop, setStatusRuleFadeTop] = useState<number | null>(null);
   // Top stroke is white while QF is closed or its power is off. An open,
   // powered QF keeps the gray or orange status rule as that edge.
   // The left stroke is drawn only while the SP filter is off; the right
@@ -2386,38 +2387,64 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   }, [focusFrameSeamTop]);
 
   // Filter status seam: meet the orange/gray rule (QF bar, else Focus under
-  // the column header). Otherwise the shared pane header.
+  // the column header). Otherwise the shared pane header. Also tracks the
+  // absolute fade overlay top on the table root (unclipped by QF overflow-x).
+  //
+  // Reported tops are pane-relative (from the shared Filter/Focus/list header).
+  // When App hosts MonitorPaneHeader outside TT, chrome starts below that row
+  // — add PANE_HEADER_H so SP vertical seams meet the QF/Focus horizontal rule.
+  // HistorySearch embeds the header inside chrome, so the offset stays 0.
+  const seamPaneHeaderOffset =
+    headerLeading != null || headerCenter != null || headerTrailing != null
+      ? 0
+      : PANE_HEADER_H;
   useLayoutEffect(() => {
-    if (!onFilterStatusSeamTopChange) return;
     const report = () => {
       const chrome = chromeRef.current;
+      const root = tableRootRef.current;
+      const clearFade = () => setStatusRuleFadeTop(null);
       if (!chrome) {
-        onFilterStatusSeamTopChange(PANE_HEADER_H);
+        onFilterStatusSeamTopChange?.(PANE_HEADER_H);
+        clearFade();
         return;
       }
       const chromeTop = chrome.getBoundingClientRect().top;
+      const rootTop = root?.getBoundingClientRect().top ?? chromeTop;
+      const publish = (chromeRelTop: number, ruleEl: HTMLElement | null) => {
+        const paneRel = chromeRelTop + seamPaneHeaderOffset;
+        const top = paneRel > 0 ? paneRel : PANE_HEADER_H;
+        // Hard vertical seam and center orange wash share this top.
+        onFilterStatusSeamTopChange?.(top);
+        if (ruleEl) {
+          // Horizontal fade overlay is positioned on the table root.
+          setStatusRuleFadeTop(Math.round(ruleEl.getBoundingClientRect().bottom - rootTop));
+        } else {
+          clearFade();
+        }
+      };
       if (qfOwnsStatusRule) {
         const bar = qfBarRef.current;
         // Open + power off still shows a dark rule, not the orange/gray status line.
         if (!bar || bar.getBoundingClientRect().height < 1) {
-          onFilterStatusSeamTopChange(PANE_HEADER_H);
+          onFilterStatusSeamTopChange?.(PANE_HEADER_H);
+          clearFade();
           return;
         }
-        const top = Math.round(bar.getBoundingClientRect().bottom - chromeTop);
-        onFilterStatusSeamTopChange(top > 0 ? top : PANE_HEADER_H);
+        publish(Math.round(bar.getBoundingClientRect().bottom - chromeTop), bar);
         return;
       }
       if (colHeaderOwnsStatusRule) {
         const col = colHRef.current;
         if (!col || col.getBoundingClientRect().height < 1) {
-          onFilterStatusSeamTopChange(PANE_HEADER_H);
+          onFilterStatusSeamTopChange?.(PANE_HEADER_H);
+          clearFade();
           return;
         }
-        const top = Math.round(col.getBoundingClientRect().bottom - chromeTop);
-        onFilterStatusSeamTopChange(top > 0 ? top : PANE_HEADER_H);
+        publish(Math.round(col.getBoundingClientRect().bottom - chromeTop), col);
         return;
       }
-      onFilterStatusSeamTopChange(PANE_HEADER_H);
+      onFilterStatusSeamTopChange?.(PANE_HEADER_H);
+      clearFade();
     };
     report();
     const chrome = chromeRef.current;
@@ -2431,7 +2458,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     return () => ro.disconnect();
   }, [
     onFilterStatusSeamTopChange, qfOwnsStatusRule, colHeaderOwnsStatusRule,
-    quickFold.mounted, infoOpen,
+    quickFold.mounted, infoOpen, seamPaneHeaderOffset,
   ]);
   const infoShown = infoFold.mounted;
 
@@ -2578,6 +2605,9 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     () => activeQuickFilter(quickOpen, quickEnabled, currentPatterns, quickColumnEnabled, qfReadOpts),
     [quickOpen, quickEnabled, currentPatterns, quickColumnEnabled, qfReadOpts],
   );
+  // Orange hard edge on QF or col-header; soft fade is a table-root overlay.
+  const statusRuleIsOrange =
+    (qfOwnsStatusRule && (!!pillQuick || focusIsFiltering)) || colHeaderOwnsStatusRule;
   const quickMatch = useMemo(() => {
     if (!pillQuick) return null;
     // Same Power as the applied Δt window (QF, or SP fallback when QF Power is off).
@@ -6551,9 +6581,11 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   };
 
   // QI fields: light frame only — bar background stays unchanged.
+  // flexShrink: 0 so a tight chrome height cannot compress the frames and
+  // clip "Write: 48" / "1 DPT" when filter power toggles the status seam.
   const infoLineStyle: React.CSSProperties = {
     display: 'inline-flex', alignItems: 'center', gap: '0.35rem',
-    width: '100%', minWidth: 0, boxSizing: 'border-box',
+    width: '100%', minWidth: 0, flexShrink: 0, boxSizing: 'border-box',
     border: '1px solid var(--border-subtle)',
     borderRadius: '4px',
     padding: '0.15rem 0.45rem',
@@ -6729,14 +6761,14 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
           data-tt-h-wide=""
           style={{
             // Same surface as the column header below.
-            // No fixed height: overflow-x: hidden computes overflow-y to auto,
-            // and the two framed lines (body line-height 1.5) are taller than
-            // TABLE_BAR_H, which showed a vertical scrollbar. Size to content.
+            // Size to content; minHeight keeps two framed QI lines from being
+            // clipped if a sibling chrome change briefly tightens the fold.
             // Glass stays on the non-scrolling wrapper — backdrop-filter on this
             // sheet would break position:sticky freeze columns.
             display: 'flex', borderBottom: '1px solid var(--border-color)', background: 'var(--bg-tag)',
             flexShrink: 0, boxSizing: 'border-box',
             width: '100%', minWidth: sheetMinWidth,
+            minHeight: TABLE_BAR_H,
           }}
         >
           <div style={{
@@ -6970,7 +7002,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
           if (e.deltaX === 0 || !parentRef.current) return;
           parentRef.current.scrollLeft += e.deltaX;
         }}
-        style={{ overflowX: 'hidden', minWidth: 0 }}
+        style={{ overflow: 'hidden', minWidth: 0 }}
       >
       <div
         data-tt-h-wide=""
@@ -6981,11 +7013,9 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
           zIndex: 10,
           // Glass stays on the non-scrolling wrapper — backdrop-filter on this
           // sheet would break position:sticky freeze columns.
-          // Inline border wins over stylesheet — set the status color here
-          // (same orange/gray rule as the QF bar when Focus owns it).
-          borderBottom: colHeaderOwnsStatusRule
-            ? '1px solid var(--warning)'
-            : '1px solid var(--border-color)',
+          // Always the same 1px structural border — orange is the floating
+          // overlay only (geometry-stable on Focus filter power).
+          borderBottom: '1px solid var(--border-color)',
           height: TABLE_BAR_H,
           boxSizing: 'border-box',
           width: '100%',
@@ -7407,7 +7437,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
             if (e.deltaX === 0 || !parentRef.current) return;
             parentRef.current.scrollLeft += e.deltaX;
           }}
-          style={{ overflowX: 'hidden', minWidth: 0 }}
+          style={{ overflow: 'hidden', minWidth: 0 }}
         >
         <div
           ref={qfBarRef}
@@ -7416,9 +7446,9 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
           data-tt-h-wide=""
           style={{
             display: 'flex', background: 'var(--bg-panel)',
-            // Content height: the Δt fields are taller than the text inputs, and a
-            // fixed bar would overflow into a scrollbar (overflow-x: hidden on the
-            // scroller computes overflow-y to auto).
+            // Fixed height: filter power / idle↔filtering must not resize chrome.
+            // Field rows are locked to QUICK_FILTER_FIELD_H (see CSS + Δt wrapper).
+            height: QUICK_FILTER_BAR_H,
             boxSizing: 'border-box',
             width: '100%', minWidth: sheetMinWidth,
           }}
@@ -8086,6 +8116,13 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
         data-seam-left={focusFrameSeamLeft ? '' : undefined}
         aria-hidden
       />
+      {statusRuleIsOrange && statusRuleFadeTop != null && (
+        <div
+          aria-hidden
+          data-status-rule-fade=""
+          style={filterStatusRuleFadeStyle(statusRuleFadeTop)}
+        />
+      )}
       {columnSettingsOpen && (
         <ColumnSettingsDialog
           visibleColumns={visibleColumns}
@@ -8407,19 +8444,30 @@ style.textContent = `
     border-bottom: 1px solid var(--border-subtle);
     transition: border-color 0.15s;
   }
-  .quick-filter-bar.idle {
+  /* Idle and filtering share the exact same in-flow border — orange is only
+     data-status-rule-fade (covers this 1px). No transparent swap, no height jump. */
+  .quick-filter-bar.idle,
+  .quick-filter-bar.filtering {
     border-bottom-color: var(--text-dim);
   }
-  .quick-filter-bar.filtering {
-    border-bottom-color: var(--warning);
-  }
-  /* Focus filter owns the orange/gray status rule under the column header
-     when QF is off (closed or power off) and Focus is actively filtering. */
-  .tt-col-header-status {
-    transition: border-bottom-color 0.15s;
-  }
+  /* Focus ownership: class still marks state; orange is data-status-rule-fade. */
   .tt-col-header-status.filtering {
-    border-bottom-color: var(--warning);
+    border-bottom-color: var(--border-color);
+  }
+
+  /* Lock QF field rows so Δt DurationField and text inputs share one height. */
+  .quick-filter-bar .quick-filter-bar-input {
+    height: ${QUICK_FILTER_FIELD_H}px;
+    box-sizing: border-box;
+    line-height: 1.2;
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+  .quick-filter-bar [data-duration-field] {
+    height: ${QUICK_FILTER_FIELD_H}px !important;
+    box-sizing: border-box !important;
+    padding-top: 0 !important;
+    padding-bottom: 0 !important;
   }
 
   .quick-filter-bar-toggle {

@@ -60,7 +60,7 @@ import { DurationField } from './DurationField';
 import { FieldClearReserve } from './FieldClearButton';
 import { dptWidthLabel } from '../utils/dpt';
 import { SendToGaPopover } from './SendToGaPopover';
-import { PANE_HEADER_H } from './ResizablePane';
+import { PANE_HEADER_H, filterStatusSearchNarrowFadeStyle } from './ResizablePane';
 import { assignTargetColors, clearTargetColors, nextTargetColor, useTargetColors } from '../utils/targetColors';
 import {
   COLLAPSIBLE_FILTER_SECTION_IDS,
@@ -364,6 +364,7 @@ function searchRuleOf(raw: string, narrows: boolean): SearchRule {
 }
 
 function searchRuleColor(rule: SearchRule): string {
+  // Narrows keeps a hard orange edge; soft fade hangs below via ::after.
   if (rule === 'narrows') return 'var(--warning)';
   if (rule === 'typed') return 'var(--text-dim)';
   return 'var(--border-color)';
@@ -909,27 +910,43 @@ const Section: React.FC<SectionProps> = ({
                 {toolbar}
               </div>
             )}
-            {collapsible && growWhenOpen ? (
-              <FloatingScrollArea
-                frameProps={{ 'data-filter-category-body': id } as React.HTMLAttributes<HTMLDivElement>}
-                frameStyle={{ flex: '0 1 auto', minHeight: 0 }}
-                style={{
-                  padding: toolbar != null ? '0.45rem 0.75rem 0.75rem' : '0 0.75rem 0.75rem',
-                }}
-              >
-                {children}
-              </FloatingScrollArea>
-            ) : (
-              <div
-                data-filter-category-body={id}
-                style={{
-                  flexShrink: 0,
-                  padding: toolbar != null ? '0.45rem 0.75rem 0.75rem' : '0 0.75rem 0.75rem',
-                }}
-              >
-                {children}
-              </div>
-            )}
+            {/* Fade overlays the category body — no in-flow height (avoids a
+                white gap under the search rule when the wash turns transparent). */}
+            <div style={{
+              position: 'relative',
+              ...(fills
+                ? { flex: '0 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column' as const }
+                : { flexShrink: 0 }),
+            }}>
+              {searchRule === 'narrows' && (
+                <div
+                  aria-hidden
+                  data-search-rule-fade=""
+                  style={filterStatusSearchNarrowFadeStyle()}
+                />
+              )}
+              {collapsible && growWhenOpen ? (
+                <FloatingScrollArea
+                  frameProps={{ 'data-filter-category-body': id } as React.HTMLAttributes<HTMLDivElement>}
+                  frameStyle={{ flex: '0 1 auto', minHeight: 0 }}
+                  style={{
+                    padding: toolbar != null ? '0.45rem 0.75rem 0.75rem' : '0 0.75rem 0.75rem',
+                  }}
+                >
+                  {children}
+                </FloatingScrollArea>
+              ) : (
+                <div
+                  data-filter-category-body={id}
+                  style={{
+                    flexShrink: 0,
+                    padding: toolbar != null ? '0.45rem 0.75rem 0.75rem' : '0 0.75rem 0.75rem',
+                  }}
+                >
+                  {children}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -2907,12 +2924,12 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
           ...(options.sources ?? []).map(s => s.address),
           ...(options.targets ?? []).map(t => t.address),
         ]);
-        // End-edge handle gutter is included by default; surrounding body
-        // padding is measured from the painted address row up to the panel.
+        // Content is flush to the seam (handle overlays); no end-edge gutter.
         const next = sidePaneListMinWidthPx(
           root,
           '[data-filter-leaf], [data-filter-branch]',
           fallback,
+          { handleGutterPx: 0 },
         );
         if (next == null || next === contentMinWidthRef.current) return;
         contentMinWidthRef.current = next;

@@ -2,7 +2,7 @@ import { render, fireEvent, screen, waitFor } from '@testing-library/react';
 import { expect, test, vi, beforeAll } from 'vitest';
 import { format } from 'date-fns';
 import { TelegramTable, type SortConfig } from './TelegramTable';
-import { PANE_HEADER_H } from './ResizablePane';
+import { PANE_HEADER_H, QUICK_FILTER_BAR_H } from './ResizablePane';
 import { makeTelegram } from '../test/telegramFactory';
 import type { Telegram } from '../hooks/useWebSocket';
 import { DEFAULT_FILTERS } from '../types/filters';
@@ -672,7 +672,10 @@ test('with QF off, an active Focus filter paints the orange status rule under th
   expect(colHeader).toHaveAttribute('data-col-header-status', 'filtering');
   const colWide = colHeader?.querySelector('[data-tt-h-wide]') as HTMLElement;
   expect(colWide).toHaveClass('tt-col-header-status', 'filtering');
-  expect(colWide.style.borderBottom).toContain('var(--warning)');
+  // In-flow border stays structural; orange hard edge + wash are the floating
+  // data-status-rule-fade overlay — geometry-stable.
+  expect(colWide.style.borderBottom).toContain('var(--border-color)');
+  expect(container.querySelector('[data-status-rule-fade]')).toBeTruthy();
   // jsdom rects share one box; Focus ownership still reports below the pane header.
   expect(onSeam).toHaveBeenCalled();
   expect(onSeam.mock.calls.at(-1)?.[0]).toBeGreaterThan(PANE_HEADER_H);
@@ -754,4 +757,7 @@ test('an open Quick Filter with no pattern is orange while Focus is filtering', 
   const qfBar = container.querySelector('[data-qf-bar-status]');
   expect(qfBar).toHaveAttribute('data-qf-bar-status', 'filtering');
   expect(qfBar).toHaveClass('filtering');
+  // Orange is overlay-only; bar height is pinned (filter power cannot resize it).
+  expect(container.querySelector('[data-status-rule-fade]')).toBeTruthy();
+  expect((qfBar as HTMLElement).style.height).toBe(`${QUICK_FILTER_BAR_H}px`);
 });

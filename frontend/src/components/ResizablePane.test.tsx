@@ -1,6 +1,16 @@
 import { render, screen, fireEvent } from '@testing-library/react';
 import { expect, test, beforeEach } from 'vitest';
-import { filterPaneSeamColor, PANE_HEADER_H, ResizablePane } from './ResizablePane';
+import {
+  filterPaneSeamColor,
+  filterStatusSeamFill,
+  filterStatusSeamThickness,
+  isFilterStatusSeamOrange,
+  FILTER_STATUS_SEAM_FADE_PX,
+  PANE_HEADER_H,
+  QUICK_FILTER_BAR_H,
+  QUICK_FILTER_FIELD_H,
+  ResizablePane,
+} from './ResizablePane';
 
 const KEY = 'test-pane-width';
 const STORED = `spectrum-knx.${KEY}`;
@@ -8,7 +18,7 @@ const HANDLE = 'Drag to resize · double-click to reset';
 
 beforeEach(() => localStorage.clear());
 
-/** The pane itself; its content sits in a box one handle gutter narrower (#533). */
+/** The pane itself; content fills it flush to the seam (handle overlays). */
 const pane = () => screen.getByText('content').parentElement!.parentElement!;
 const content = () => screen.getByText('content').parentElement!;
 const seam = () => document.querySelector('[data-pane-seam]') as HTMLElement;
@@ -25,6 +35,19 @@ test('the filter seam is subtle, orange, or gray', () => {
   expect(filterPaneSeamColor(true, false)).toBe('var(--text-dim)');
 });
 
+test('hard status seams stay 1px solid; orange wash is a separate floating fade', () => {
+  expect(isFilterStatusSeamOrange('var(--warning)')).toBe(true);
+  expect(isFilterStatusSeamOrange('var(--text-dim)')).toBe(false);
+  // Hard edge never changes width — orange on/off must not shift geometry.
+  expect(filterStatusSeamThickness('var(--warning)')).toBe(1);
+  expect(filterStatusSeamFill('var(--warning)')).toBe('var(--warning)');
+  expect(filterStatusSeamThickness('var(--text-dim)')).toBe(1);
+  expect(filterStatusSeamFill('var(--text-dim)')).toBe('var(--text-dim)');
+  expect(FILTER_STATUS_SEAM_FADE_PX).toBeGreaterThan(1);
+  // QF bar: two locked fields + gap + pad + border — filter power must not resize it.
+  expect(QUICK_FILTER_BAR_H).toBe(QUICK_FILTER_FIELD_H * 2 + 4 + 8 + 1);
+});
+
 test('uses the responsive default width until resized', () => {
   render(<ResizablePane open prefKey={KEY}><span>content</span></ResizablePane>);
   expect(pane().style.width).toBe('max(220px, clamp(260px, 18vw, 340px))');
@@ -34,7 +57,7 @@ test('content floor raises the default before the first drag', () => {
   render(<ResizablePane open prefKey={KEY} minWidthPx={300}><span>content</span></ResizablePane>);
   expect(pane().style.width).toBe('max(300px, clamp(260px, 18vw, 340px))');
   expect(pane().style.minWidth).toBe('300px');
-  expect(content().style.width).toBe('calc(100% - 6px)');
+  expect(content().style.width).toBe('100%');
 });
 
 test('controlled widthPx disables flex-shrink for monitor-row layout', () => {
@@ -109,7 +132,9 @@ test('seamTop and seamColor override the vertical status seam', () => {
     </ResizablePane>,
   );
   expect(seam().style.top).toBe('159px');
+  // Pane paints the hard 1px edge; the soft fade lives on the center column.
   expect(seam().style.background).toBe('var(--warning)');
+  expect(seam().style.width).toBe('1px');
   // Resize handle still starts under the shared header row.
   expect(screen.getByTitle(HANDLE).style.top).toBe(`${PANE_HEADER_H}px`);
 });
@@ -132,17 +157,17 @@ test('seamTop above the header draws a structural cap for QI/QF chrome', () => {
   expect(cap.style.background).toBe('var(--border-color)');
 });
 
-test('the handle has its own gutter and does not cover the content scrollbar (#533)', () => {
+test('content is flush to the seam; the handle overlays the pane edge', () => {
   localStorage.setItem(STORED, '480');
   render(<ResizablePane open prefKey={KEY}><span>content</span></ResizablePane>);
   expect(pane().style.width).toBe('480px');
-  expect(content().style.width).toBe('calc(100% - 6px)');
+  expect(content().style.width).toBe('100%');
   const handle = screen.getByTitle(HANDLE);
   expect(handle.parentElement).toBe(pane());
   expect(content().contains(handle)).toBe(false);
 });
 
-test('a left-edge handle is clear of the scrollbar and needs no gutter', () => {
+test('a left-edge handle also keeps content flush to the seam', () => {
   localStorage.setItem(STORED, '480');
   render(<ResizablePane open prefKey={KEY} edge="start"><span>content</span></ResizablePane>);
   expect(pane().style.width).toBe('480px');

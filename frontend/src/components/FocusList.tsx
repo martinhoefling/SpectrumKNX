@@ -21,6 +21,7 @@ import { toggleButtonColors } from './filterControls';
 import { TriCheckbox } from './TriCheckbox';
 import { ttAddrClass, ttAddrSubtitleClass } from '../utils/telegramCellStyles';
 import { makeAnyTextMatcher } from '../utils/quickFilter';
+import { filterStatusSearchNarrowFadeStyle } from './ResizablePane';
 import { useClearHoverOnBlur } from '../utils/clearHoverOnBlur';
 import {
   applyToggleMany,
@@ -783,33 +784,43 @@ export const FocusList: React.FC<FocusListProps> = ({
         </button>
         {toolbarExtra}
       </div>
-      <FloatingScrollArea
-        ref={scrollerRef}
-        data-panel-scroll={scrollKey}
-        frameStyle={{ flex: 1 }}
-        style={{ userSelect: 'none' }}
-      >
-        {pinned.length + rest.length === 0 ? (
-          <div style={{ padding: '1rem 0.75rem', fontSize: '0.75rem', color: 'var(--text-dim)' }}>{emptyCopy}</div>
-        ) : (
-          <>
-            {pinned.map(renderRow)}
-            {pinned.length > 0 && rest.length > 0 && (
-              <div style={{ position: 'relative', height: 0 }}>
-                <div
-                  role="separator"
-                  style={{
-                    position: 'absolute', left: '0.45rem', right: '0.45rem', top: 0, height: 2,
-                    transform: 'translateY(-50%)', borderRadius: 1, background: 'var(--text-dim)',
-                    pointerEvents: 'none',
-                  }}
-                />
-              </div>
-            )}
-            {rest.map(renderRow)}
-          </>
+      {/* Fade overlays the list — no in-flow height (avoids a white gap). */}
+      <div style={{ flex: 1, minHeight: 0, position: 'relative', display: 'flex', flexDirection: 'column' }}>
+        {searchNarrows && (
+          <div
+            aria-hidden
+            data-search-rule-fade=""
+            style={filterStatusSearchNarrowFadeStyle()}
+          />
         )}
-      </FloatingScrollArea>
+        <FloatingScrollArea
+          ref={scrollerRef}
+          data-panel-scroll={scrollKey}
+          frameStyle={{ flex: 1 }}
+          style={{ userSelect: 'none' }}
+        >
+          {pinned.length + rest.length === 0 ? (
+            <div style={{ padding: '1rem 0.75rem', fontSize: '0.75rem', color: 'var(--text-dim)' }}>{emptyCopy}</div>
+          ) : (
+            <>
+              {pinned.map(renderRow)}
+              {pinned.length > 0 && rest.length > 0 && (
+                <div style={{ position: 'relative', height: 0 }}>
+                  <div
+                    role="separator"
+                    style={{
+                      position: 'absolute', left: '0.45rem', right: '0.45rem', top: 0, height: 2,
+                      transform: 'translateY(-50%)', borderRadius: 1, background: 'var(--text-dim)',
+                      pointerEvents: 'none',
+                    }}
+                  />
+                </div>
+              )}
+              {rest.map(renderRow)}
+            </>
+          )}
+        </FloatingScrollArea>
+      </div>
     </div>
   );
 };

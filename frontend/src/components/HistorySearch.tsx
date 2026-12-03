@@ -18,7 +18,7 @@ import { Visualizer } from './Visualizer';
 import type { LegendListActions } from './legendListActions';
 import { FilterPanel } from './FilterPanel';
 import { GaReadPhaseProvider } from './GaReadPhase';
-import { ResizablePane, PANE_HEADER_H, PANE_SEAM_Z, filterPaneSeamColor } from './ResizablePane';
+import { ResizablePane, PANE_HEADER_H, PANE_SEAM_Z, filterPaneSeamColor, filterStatusSeamFadeStyle, filterStatusSeamFill, filterStatusSeamThickness, isFilterStatusSeamOrange } from './ResizablePane';
 import { loadHistoryTelegrams, type LoadedRange } from '../utils/historyLoad';
 import { buildViewUrl, type VizViewState } from '../utils/viewUrl';
 import { useOptionCounts } from '../hooks/useOptionCounts';
@@ -351,11 +351,14 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
   const activeFilterCount = countFilterSetsSelections(filterSets);
   // Orange only while applied sets actually filter (same as `filtering`).
   const seamColor = filterPaneSeamColor(filtersEnabled, filtering);
+  const seamIsOrange = isFilterStatusSeamOrange(seamColor);
+  const showCenterHardSeam = !isFilterOpen;
   // Measured from TelegramTable so the seam meets the QF rule exactly.
   const [listFilterSeamTop, setListFilterSeamTop] = useState(PANE_HEADER_H);
   const filterPaneSeamTop = (isVisualizerOpen || telegrams.length === 0)
     ? PANE_HEADER_H
     : listFilterSeamTop;
+  const showCenterFadeSeam = seamIsOrange;
 
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
@@ -534,13 +537,12 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
                 height: filterPaneSeamTop - PANE_HEADER_H,
                 width: 1,
                 background: 'var(--border-color)',
-                transition: 'height 0.15s',
                 pointerEvents: 'none',
                 zIndex: PANE_SEAM_Z,
               }}
             />
           )}
-          {!isFilterOpen && (
+          {showCenterHardSeam && (
             <div
               aria-hidden
               data-pane-seam=""
@@ -550,12 +552,19 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
                 left: 0,
                 top: filterPaneSeamTop,
                 bottom: 0,
-                width: 1,
-                background: seamColor,
-                transition: 'top 0.15s, background-color 0.15s',
+                width: filterStatusSeamThickness(seamColor),
+                background: filterStatusSeamFill(seamColor),
+                transition: 'background-color 0.15s',
                 pointerEvents: 'none',
                 zIndex: PANE_SEAM_Z,
               }}
+            />
+          )}
+          {showCenterFadeSeam && (
+            <div
+              aria-hidden
+              data-filter-status-seam-fade=""
+              style={filterStatusSeamFadeStyle(filterPaneSeamTop)}
             />
           )}
           {isVisualizerOpen && telegrams.length > 0 ? (
