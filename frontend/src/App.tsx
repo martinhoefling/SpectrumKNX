@@ -97,7 +97,7 @@ import { useFrameBatcher } from './hooks/useFrameBatcher';
 import { useThrottledValue } from './hooks/useThrottledValue';
 import { createTelegramFeed, TelegramFeedContext } from './hooks/telegramFeed';
 import { LatestTelegram } from './components/LatestTelegram';
-import { RateReadout, noteLastArrival, useRateMode } from './components/RateReadout';
+import { RateReadout, clearLastArrival, noteLastArrival, useRateMode } from './components/RateReadout';
 import { rateDisplayValue, rateWindowMs } from './utils/rateMode';
 import { withoutNavigation } from './components/legendListActions';
 import {
@@ -1086,12 +1086,19 @@ function App() {
   ]);
 
   // ── Rate Calculation Loop ───────────────────────────────────────────────────
-  // The Δt facet starts from the newest arrival already in the rate window.
+  // History load failure and WS drop own the Δt clock; once both clear, put the
+  // last inter-telegram gap back on the pill (or "—" if the bus is still quiet).
+  const rateErrorActive = !!historyLoadError || !isConnected;
   useEffect(() => {
+    if (rateErrorActive) {
+      noteLastArrival(Date.now(), null);
+      return;
+    }
     const last = lastArrival(arrivalWindowRef.current);
-    if (!last) return;
-    noteLastArrival(last.at, last.gap);
-  }, []);
+    if (last?.gap != null) noteLastArrival(Date.now(), last.gap);
+    else if (last) noteLastArrival(last.at, last.gap);
+    else clearLastArrival();
+  }, [rateErrorActive]);
   useEffect(() => {
     if (rateMode === 'dt') return;
     const interval = setInterval(() => {
@@ -2245,23 +2252,38 @@ function App() {
               : <Download size={15} />}
         </button>
         {/* Pausing holds back the buffer for every panel, not just
-            the list, so it sits with the other buffer actions (#374). */}
+            the list, so it sits with the other buffer actions (#374).
+            History/WS errors replace Play/Pause with the error affordance. */}
         <button
           className="icon-button"
-          onClick={togglePause}
-          title={pauseTitle}
-          disabled={bufferEmpty}
+          onClick={() => {
+            if (rateErrorActive) {
+              openWorkspaceSettings();
+              return;
+            }
+            togglePause();
+          }}
+          title={
+            historyLoadError
+              ? `${historyLoadError}. Click to open settings.`
+              : !isConnected
+                ? 'WebSocket offline. Click to open settings.'
+                : pauseTitle
+          }
+          disabled={!rateErrorActive && bufferEmpty}
           style={{
-            color: pauseColor,
+            color: rateErrorActive ? 'var(--error)' : pauseColor,
             padding: 0,
             display: 'inline-flex',
-            opacity: bufferEmpty ? 0.45 : 1,
-            cursor: bufferEmpty ? 'not-allowed' : 'pointer',
+            opacity: !rateErrorActive && bufferEmpty ? 0.45 : 1,
+            cursor: !rateErrorActive && bufferEmpty ? 'not-allowed' : 'pointer',
           }}
         >
-          {pauseMode === 'playing'
-            ? <Play size={15} fill="currentColor" />
-            : <Pause size={15} fill="currentColor" />}
+          {rateErrorActive
+            ? <AlertTriangle size={15} />
+            : pauseMode === 'playing'
+              ? <Play size={15} fill="currentColor" />
+              : <Pause size={15} fill="currentColor" />}
         </button>
         <span style={{ color: 'var(--text-main)', fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: '0.15rem', fontVariantNumeric: 'tabular-nums' }}>
           {listIsFiltered
@@ -2274,20 +2296,14 @@ function App() {
             : liveTelegrams.length}
         </span>
       </span>
-      {!isHistoryLoading && historyLoadError && (
-        <span
-          title={historyLoadError}
-          style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', color: 'var(--error)' }}
-        >
-          <AlertTriangle size={13} /> History: failed
-        </span>
-      )}
       <RateReadout
         value={busRate}
         mode={rateMode}
         onCycle={cycleRateMode}
         sinceLast={rateMode === 'dt'}
-        title={rateMode === 'dt' ? 'Δt to the previous telegram. After 5 s, whole seconds since the last one' : undefined}
+        title={rateMode === 'dt'
+          ? 'Δt to the previous telegram. After 5 s — or from a history/WS error — elapsed mm:ss.mmm once a second'
+          : undefined}
         style={{
           color: 'var(--accent-primary)',
           fontWeight: 400,
