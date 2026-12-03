@@ -31,6 +31,8 @@ starlette==1.10.0
 striprtf==0.0.35
 typing-inspection==0.4.5
 typing_extensions==4.16.0
+# IANA zones for the CSV export's date/time columns (#537) where the image has no system tzdata.
+tzdata==2026.6
 uvicorn==0.54.0
 websockets==17.4
 xknx==4.1.1
