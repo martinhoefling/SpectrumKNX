@@ -25,6 +25,7 @@ import { fitBoxInWindow } from '../utils/fitInWindow';
 import { selectAllMouseDown, selectInputText } from '../utils/selectInputText';
 import { FIELD_CLEAR_SLOT_PX, FieldClearButton, FieldClearSlot } from './FieldClearButton';
 import { SuggestionList, type SuggestionRow } from './SuggestionList';
+import { makeTextMatcher } from '../utils/quickFilter';
 import { ThemedDatetimePicker } from './ThemedDatetimePicker';
 
 /** Leftmost write/send button in the send column (DOM order; skip Read / sendEnd). */
@@ -164,16 +165,20 @@ const removeRecentValue = (val: string, address?: string | null, dptKey?: string
 
 /** Filter recents by the current input; exact/prefix before infix, MRU within a rank. */
 function filterRecentValues(recents: string[], query: string): string[] {
-  const q = query.trim().toLowerCase();
+  const q = query.trim();
   if (!q) return recents;
+  const match = makeTextMatcher(query);
+  const qLower = q.toLowerCase();
+  const plainLiteral = !qLower.startsWith('regex:') && !q.startsWith('"');
   const rank = (v: string) => {
+    if (!plainLiteral) return 2;
     const s = v.toLowerCase();
-    if (s === q) return 0;
-    if (s.startsWith(q)) return 1;
+    if (s === qLower) return 0;
+    if (s.startsWith(qLower)) return 1;
     return 2;
   };
   return recents
-    .filter(v => v.toLowerCase().includes(q))
+    .filter(v => match(v))
     .sort((a, b) => rank(a) - rank(b));
 }
 

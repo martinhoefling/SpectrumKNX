@@ -2,42 +2,41 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { sameHoverTime, type ChartHoverTime } from '../components/ChartHoverTimePill';
 
 /**
- * Legend values follow the plot cursor once per frame. The canvas emphasis
- * still reads `hoverIdxRef` immediately; only the React legend waits.
+ * Legend values follow the plot cursor. The time pill is batched to one paint
+ * per frame. `hoverIdx` itself is applied immediately so a leave cannot be
+ * overwritten by a stale frame.
  */
 export function usePacedChartHover() {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [hoverTime, setHoverTime] = useState<ChartHoverTime | null>(null);
   const hoverIdxRef = useRef<number | null>(null);
   const frame = useRef(0);
-  const pending = useRef<{ idx: number | null; pill: ChartHoverTime | null; pillCleared: boolean } | null>(null);
+  const pendingPill = useRef<ChartHoverTime | null>(null);
 
-  const flush = useCallback(() => {
+  const flushPill = useCallback(() => {
     frame.current = 0;
-    const next = pending.current;
-    pending.current = null;
-    if (!next) return;
-    if (!next.pillCleared) {
-      setHoverTime(prev => (sameHoverTime(prev, next.pill) ? prev : next.pill));
-    }
-    setHoverIdx(prev => (prev === next.idx ? prev : next.idx));
+    const pill = pendingPill.current;
+    pendingPill.current = null;
+    setHoverTime(prev => (sameHoverTime(prev, pill) ? prev : pill));
   }, []);
 
   const commitHover = useCallback((idx: number | null, pill: ChartHoverTime | null) => {
     hoverIdxRef.current = idx;
-    pending.current = { idx, pill, pillCleared: false };
-    // Tests assert the legend in the same turn. The live UI waits for a frame
-    // so a scrub does not render the legend on every pointer event.
+    setHoverIdx(prev => (prev === idx ? prev : idx));
     if (import.meta.env.MODE === 'test') {
-      flush();
+      setHoverTime(prev => (sameHoverTime(prev, pill) ? prev : pill));
       return;
     }
+    pendingPill.current = pill;
     if (frame.current) return;
-    frame.current = requestAnimationFrame(flush);
-  }, [flush]);
+    frame.current = requestAnimationFrame(flushPill);
+  }, [flushPill]);
 
   const clearHoverTime = useCallback(() => {
-    if (pending.current) pending.current = { ...pending.current, pill: null, pillCleared: true };
+    pendingPill.current = null;
+    if (frame.current) cancelAnimationFrame(frame.current);
+    frame.current = 0;
+    setHoverIdx(prev => (prev == null ? prev : null));
     setHoverTime(prev => (prev == null ? prev : null));
   }, []);
 

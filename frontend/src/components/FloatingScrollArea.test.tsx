@@ -28,8 +28,27 @@ test('only a chart scrollport pins its vertical thumb to the left', () => {
     expect(listThumb.style.right).toBe('0px');
     expect(listThumb.style.left).toBe('');
 
+    const legend = render(
+      <OverflowScrollport
+        active
+        data-legend-list=""
+        frameStyle={{ height: 80, width: 120 }}
+        style={{ height: 80 }}
+      >
+        <div style={{ height: 400 }}>tall</div>
+      </OverflowScrollport>,
+    );
+    const legendThumb = legend.container.querySelector('[data-floating-scroll-thumb="v"]') as HTMLElement;
+    expect(legendThumb.style.right).toBe('0px');
+    expect(legendThumb.style.left).toBe('');
+
     const chart = render(
-      <OverflowScrollport active frameStyle={{ height: 80, width: 120 }} style={{ height: 80 }}>
+      <OverflowScrollport
+        active
+        data-chart-scroll=""
+        frameStyle={{ height: 80, width: 120 }}
+        style={{ height: 80 }}
+      >
         <div style={{ height: 400 }}>tall</div>
       </OverflowScrollport>,
     );

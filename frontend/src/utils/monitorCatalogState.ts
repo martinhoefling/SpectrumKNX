@@ -6,8 +6,10 @@ import {
   FIXED_LIST_ID,
   FIXED_VISU_ID,
   PROTECTED_LIST_ID,
+  ensureListQfDelta,
   findView,
   updateView,
+  type ListQfDelta,
   type ListViewState,
   type MonitorCatalog,
   type VisuViewState,
@@ -116,6 +118,11 @@ export interface InitMonitorCatalogInput {
   sharedPlot?: string[] | null;
   shared?: boolean;
   embedded?: boolean;
+  /**
+   * Window applied to lists that do not yet own a Quick-Filter Δt window.
+   * A workspace URL that carries `qf_*` wins over the last-entered pref.
+   */
+  qfDeltaFallback?: ListQfDelta;
 }
 
 /**
@@ -129,7 +136,9 @@ export interface InitMonitorCatalogInput {
  *     own value for embedded (HA) starts and to the fixed list otherwise.
  */
 export function initMonitorCatalog(input: InitMonitorCatalogInput): MonitorCatalog {
-  let catalog = input.catalog;
+  let catalog = input.qfDeltaFallback
+    ? ensureListQfDelta(input.catalog, input.qfDeltaFallback)
+    : input.catalog;
   migrateGlobalColumnPrefsToNamespaces(
     catalog.views.filter(v => v.type === 'list').map(v => v.id),
   );

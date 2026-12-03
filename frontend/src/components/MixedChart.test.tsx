@@ -410,9 +410,9 @@ describe('MixedChart', () => {
       await act(async () => {
         await Promise.resolve();
       });
-      expect(seriesOpts[2].width).toBe(CHART_SERIES_WIDTH_HOVER_CSS);
+      expect(seriesOpts[2].width).toBe(CHART_SERIES_WIDTH_CSS);
       expect(seriesOpts[1].width).toBe(CHART_SERIES_WIDTH_CSS);
-      expect(chart.redraw).toHaveBeenCalled();
+      expect(chart.redraw).not.toHaveBeenCalled();
 
       fireEvent.mouseLeave(humidityRow);
       await act(async () => {
@@ -467,7 +467,7 @@ describe('MixedChart', () => {
       await act(async () => {
         await Promise.resolve();
       });
-      expect(seriesOpts[2].width).toBe(CHART_SERIES_WIDTH_HOVER_CSS);
+      expect(seriesOpts[2].width).toBe(CHART_SERIES_WIDTH_CSS);
       expect(strokeAt(2)).toBe('#445566');
       expect(strokeAt(1)).toBe('#112233');
 
@@ -549,7 +549,7 @@ describe('MixedChart', () => {
       await act(async () => {
         await Promise.resolve();
       });
-      expect(seriesOpts[2].width).toBe(CHART_SERIES_WIDTH_HOVER_CSS);
+      expect(seriesOpts[2].width).toBe(CHART_SERIES_WIDTH_EMPHASIS_CSS);
       expect(seriesOpts[1].width).toBe(CHART_SERIES_WIDTH_CSS);
       fireEvent.mouseLeave(humidityRow);
       await act(async () => {

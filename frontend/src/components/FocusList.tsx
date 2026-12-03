@@ -21,6 +21,7 @@ import { toggleButtonColors } from './filterControls';
 import { TriCheckbox } from './TriCheckbox';
 import { ttAddrClass, ttAddrSubtitleClass } from '../utils/telegramCellStyles';
 import { makeAnyTextMatcher } from '../utils/quickFilter';
+import { useClearHoverOnBlur } from '../utils/clearHoverOnBlur';
 import {
   applyToggleMany,
   checkboxGesture,
@@ -157,6 +158,7 @@ const FocusRow = memo(function FocusRow({
   writeEnabled, panelMatched = false, jobActive = false, color, badgeWidth, reserveNameLine, actions,
 }: FocusRowProps) {
   const [hovered, setHovered] = useState(false);
+  useClearHoverOnBlur(() => setHovered(false));
   const address = entry.address;
   const name = (entry.name ?? '').trim();
   const addrRole = mode === 'ga' ? 'target' : 'source';

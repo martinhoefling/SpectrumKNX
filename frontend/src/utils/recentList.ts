@@ -44,3 +44,6 @@ export function qfRecentKey(column: string, row: 'top' | 'bottom'): string {
 
 /** Storage key for the Go-to-time field in the telegram list. */
 export const GOTO_TIME_RECENT_KEY = 'spectrumknx-recent-goto-time';
+
+/** MRU for the Visualizer legend group-address search. */
+export const LEGEND_SEARCH_RECENT_KEY = 'spectrumknx-recent-legend-search';

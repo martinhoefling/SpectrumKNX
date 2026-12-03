@@ -19,6 +19,10 @@ function thumbMetrics(client: number, scroll: number, pos: number): Thumb {
   return { offset, size, needed: true };
 }
 
+function thumbSame(a: Thumb, b: Thumb): boolean {
+  return a.needed === b.needed && a.offset === b.offset && a.size === b.size;
+}
+
 export type FloatingScrollAreaProps = Omit<React.HTMLAttributes<HTMLDivElement>, 'ref'> & {
   /** Outer flex/layout styles (the relative wrapper). */
   frameStyle?: React.CSSProperties;
@@ -53,6 +57,7 @@ export const FloatingScrollArea = forwardRef<HTMLDivElement, FloatingScrollAreaP
       startPtr: number;
       startScroll: number;
     }>(null);
+    const syncRaf = useRef(0);
 
     const revealThumbs = useCallback(() => {
       if (!autoHideThumbs) return;
@@ -65,33 +70,44 @@ export const FloatingScrollArea = forwardRef<HTMLDivElement, FloatingScrollAreaP
     }, [autoHideThumbs]);
 
     const sync = useCallback(() => {
+      syncRaf.current = 0;
       const el = portRef.current;
       if (!el) return;
       const overflow = getComputedStyle(el);
       const scrollsY = overflow.overflowY === 'auto' || overflow.overflowY === 'scroll';
       const scrollsX = overflow.overflowX === 'auto' || overflow.overflowX === 'scroll';
-      setV(scrollsY
+      const vNext = scrollsY
         ? thumbMetrics(el.clientHeight, el.scrollHeight, el.scrollTop)
-        : { offset: 0, size: 0, needed: false });
-      setH(scrollsX
+        : { offset: 0, size: 0, needed: false };
+      const hNext = scrollsX
         ? thumbMetrics(el.clientWidth, el.scrollWidth, el.scrollLeft)
-        : { offset: 0, size: 0, needed: false });
+        : { offset: 0, size: 0, needed: false };
+      setV(prev => (thumbSame(prev, vNext) ? prev : vNext));
+      setH(prev => (thumbSame(prev, hNext) ? prev : hNext));
     }, []);
+
+    const scheduleSync = useCallback(() => {
+      if (syncRaf.current) return;
+      syncRaf.current = requestAnimationFrame(sync);
+    }, [sync]);
 
     useEffect(() => {
       const el = portRef.current;
       if (!el) return;
       sync();
-      const ro = new ResizeObserver(sync);
+      const ro = new ResizeObserver(scheduleSync);
       ro.observe(el);
       if (el.firstElementChild) ro.observe(el.firstElementChild);
-      return () => ro.disconnect();
-    }, [sync, children]);
+      return () => {
+        ro.disconnect();
+        if (syncRaf.current) cancelAnimationFrame(syncRaf.current);
+      };
+    }, [sync, scheduleSync, children]);
 
     useEffect(() => () => window.clearTimeout(hideTimerRef.current), []);
 
     const onPortScroll = (e: React.UIEvent<HTMLDivElement>) => {
-      sync();
+      scheduleSync();
       revealThumbs();
       onScroll?.(e);
     };
@@ -207,13 +223,18 @@ export const FloatingScrollArea = forwardRef<HTMLDivElement, FloatingScrollAreaP
  * Overlay thumb only while the content is taller than the viewport.
  * `active` false is a layout-transparent wrapper (embedded charts, no card).
  * Native bars stay hidden by the global scrollbar reset.
+ * Chart lanes (`data-chart-scroll`) pin the thumb left; legend lists stay right.
  */
 export const OverflowScrollport = forwardRef<HTMLDivElement, {
   active: boolean;
   frameStyle?: CSSProperties;
+  /** Lane plots pin left. Absent: follow `data-chart-scroll`, else right. */
+  verticalThumbOnLeft?: boolean;
   children: ReactNode;
 } & Omit<React.HTMLAttributes<HTMLDivElement>, 'children'>>(
-  function OverflowScrollport({ active, frameStyle, style, children, ...rest }, ref) {
+  function OverflowScrollport({
+    active, frameStyle, style, children, verticalThumbOnLeft, ...rest
+  }, ref) {
     if (!active) {
       return (
         <div ref={ref} style={{ display: 'contents', ...style }} {...rest}>
@@ -221,11 +242,13 @@ export const OverflowScrollport = forwardRef<HTMLDivElement, {
         </div>
       );
     }
+    const pinLeft = verticalThumbOnLeft
+      ?? (rest as { 'data-chart-scroll'?: unknown })['data-chart-scroll'] != null;
     return (
       <FloatingScrollArea
         ref={ref}
         autoHideThumbs={false}
-        verticalThumbOnLeft
+        verticalThumbOnLeft={pinLeft}
         frameStyle={frameStyle}
         style={style}
         {...rest}

@@ -37,11 +37,71 @@ export interface ListColumnConfig {
   contentPadding: boolean;
 }
 
+/**
+ * Quick-Filter Δt window of one telegram list. Absent fields are not owned
+ * yet: startup fills them once from the workspace or the last-entered pref.
+ * A new list sets them explicitly so it does not inherit another list's window.
+ */
+export interface ListQfDelta {
+  beforeMs: number;
+  afterMs: number;
+  enabled: boolean;
+}
+
+/** A new list starts with an empty window and the power on. */
+export const EMPTY_LIST_QF_DELTA: ListQfDelta = { beforeMs: 0, afterMs: 0, enabled: true };
+
 export interface QuickFilterViewState {
   open: boolean;
   enabled: boolean;
   patterns: Record<string, { top: string; bottom: string }>;
   columnEnabled: Record<string, boolean>;
+  /** This list's Quick-Filter Δt window (ms before an anchor). Absent until owned. */
+  deltaBeforeMs?: number;
+  /** This list's Quick-Filter Δt window (ms after an anchor). Absent until owned. */
+  deltaAfterMs?: number;
+  /** This list's Quick-Filter Δt power. Absent until owned. */
+  deltaEnabled?: boolean;
+}
+
+/** The window this list applies. Unset fields read as 0 / power on. */
+export function listQfDeltaOf(q: QuickFilterViewState): ListQfDelta {
+  return {
+    beforeMs: q.deltaBeforeMs ?? 0,
+    afterMs: q.deltaAfterMs ?? 0,
+    enabled: q.deltaEnabled !== false,
+  };
+}
+
+/**
+ * Give every list that does not yet own a Quick-Filter Δt window `fallback`.
+ * Lists that already stored the three fields are left alone, so each instance
+ * keeps its own window after the first start.
+ */
+export function ensureListQfDelta(catalog: MonitorCatalog, fallback: ListQfDelta): MonitorCatalog {
+  let changed = false;
+  const views = catalog.views.map(view => {
+    if (view.type !== 'list' || !view.list) return view;
+    const q = view.list.quickFilter;
+    const owns = typeof q.deltaBeforeMs === 'number'
+      && typeof q.deltaAfterMs === 'number'
+      && typeof q.deltaEnabled === 'boolean';
+    if (owns) return view;
+    changed = true;
+    return {
+      ...view,
+      list: {
+        ...view.list,
+        quickFilter: {
+          ...q,
+          deltaBeforeMs: typeof q.deltaBeforeMs === 'number' ? q.deltaBeforeMs : Math.max(0, fallback.beforeMs || 0),
+          deltaAfterMs: typeof q.deltaAfterMs === 'number' ? q.deltaAfterMs : Math.max(0, fallback.afterMs || 0),
+          deltaEnabled: typeof q.deltaEnabled === 'boolean' ? q.deltaEnabled : fallback.enabled,
+        },
+      },
+    };
+  });
+  return changed ? { ...catalog, views } : catalog;
 }
 
 export interface ListViewState {
@@ -130,7 +190,16 @@ function cloneJson<T>(v: T): T {
 function cloneQuickFilter(q: QuickFilterViewState): QuickFilterViewState {
   const patterns: QuickFilterViewState['patterns'] = {};
   for (const [k, v] of Object.entries(q.patterns)) patterns[k] = { top: v.top, bottom: v.bottom };
-  return { open: q.open, enabled: q.enabled, patterns, columnEnabled: { ...q.columnEnabled } };
+  const out: QuickFilterViewState = {
+    open: q.open,
+    enabled: q.enabled,
+    patterns,
+    columnEnabled: { ...q.columnEnabled },
+  };
+  if (typeof q.deltaBeforeMs === 'number') out.deltaBeforeMs = q.deltaBeforeMs;
+  if (typeof q.deltaAfterMs === 'number') out.deltaAfterMs = q.deltaAfterMs;
+  if (typeof q.deltaEnabled === 'boolean') out.deltaEnabled = q.deltaEnabled;
+  return out;
 }
 
 export function defaultQuickFilterState(): QuickFilterViewState {
@@ -142,11 +211,20 @@ export function defaultQuickFilterState(): QuickFilterViewState {
   };
 }
 
-export function defaultListViewState(columnConfig?: Partial<ListColumnConfig>): ListViewState {
+export function defaultListViewState(
+  columnConfig?: Partial<ListColumnConfig>,
+  qfDelta?: ListQfDelta,
+): ListViewState {
   const base = defaultColumnConfig();
+  const quickFilter = defaultQuickFilterState();
+  if (qfDelta) {
+    quickFilter.deltaBeforeMs = Math.max(0, qfDelta.beforeMs || 0);
+    quickFilter.deltaAfterMs = Math.max(0, qfDelta.afterMs || 0);
+    quickFilter.deltaEnabled = qfDelta.enabled;
+  }
   return {
     columnConfig: cloneColumnConfig({ ...base, ...(columnConfig ?? {}) }),
-    quickFilter: defaultQuickFilterState(),
+    quickFilter,
     focusFilterGas: [],
     focusFilterDevices: [],
     sourceFocusOn: false,
@@ -189,6 +267,9 @@ export function seedMonitorCatalog(opts: SeedMonitorCatalogOpts = {}): MonitorCa
       enabled: qf.enabled ?? true,
       patterns: qf.patterns ?? {},
       columnEnabled: { ...DEFAULT_QUICK_FILTER_COLUMN_ENABLED, ...(qf.columnEnabled ?? {}) },
+      deltaBeforeMs: qf.deltaBeforeMs,
+      deltaAfterMs: qf.deltaAfterMs,
+      deltaEnabled: qf.deltaEnabled,
     });
   }
   fixedList.focusFilterGas = [...(opts.focusFilterGas ?? [])];
@@ -351,7 +432,7 @@ export function addView(catalog: MonitorCatalog, type: MonitorViewType): Monitor
   let view: MonitorView;
   if (type === 'list') {
     const source = findView(catalog, FIXED_LIST_ID)?.list?.columnConfig;
-    view = { id, type, name: `Telegram List ${n}`, list: defaultListViewState(source) };
+    view = { id, type, name: `Telegram List ${n}`, list: defaultListViewState(source, EMPTY_LIST_QF_DELTA) };
   } else {
     view = { id, type, name: `Visualization ${n}`, visu: defaultVisuViewState() };
   }
@@ -417,12 +498,19 @@ function sanitizeQuickFilter(v: unknown): QuickFilterViewState {
       }
     }
   }
-  return {
+  const ms = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) ? Math.max(0, x) : undefined);
+  const before = ms(v.deltaBeforeMs);
+  const after = ms(v.deltaAfterMs);
+  const out: QuickFilterViewState = {
     open: typeof v.open === 'boolean' ? v.open : base.open,
     enabled: typeof v.enabled === 'boolean' ? v.enabled : base.enabled,
     patterns,
     columnEnabled: boolRecord(v.columnEnabled, base.columnEnabled),
   };
+  if (before !== undefined) out.deltaBeforeMs = before;
+  if (after !== undefined) out.deltaAfterMs = after;
+  if (typeof v.deltaEnabled === 'boolean') out.deltaEnabled = v.deltaEnabled;
+  return out;
 }
 
 function sanitizeListState(v: unknown): ListViewState {

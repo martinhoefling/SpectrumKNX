@@ -172,4 +172,23 @@ describe('initMonitorCatalog', () => {
     expect(list.focusFilterDevices).toEqual(['1.1.1']);
     expect(list.sourceFocusOn).toBe(true);
   });
+
+  it('gives lists that do not own a Quick-Filter window the startup fallback', () => {
+    const catalog = initMonitorCatalog({
+      catalog: seed(),
+      workspace: null,
+      qfDeltaFallback: { beforeMs: 300, afterMs: 150, enabled: false },
+    });
+    for (const id of [FIXED_LIST_ID, PROTECTED_LIST_ID]) {
+      expect(findView(catalog, id)!.list!.quickFilter).toMatchObject({
+        deltaBeforeMs: 300, deltaAfterMs: 150, deltaEnabled: false,
+      });
+    }
+    const again = initMonitorCatalog({
+      catalog,
+      workspace: null,
+      qfDeltaFallback: { beforeMs: 1, afterMs: 1, enabled: true },
+    });
+    expect(findView(again, FIXED_LIST_ID)!.list!.quickFilter.deltaBeforeMs).toBe(300);
+  });
 });

@@ -1,5 +1,5 @@
 /* eslint-disable react-hooks/refs -- the hover callback stays current for the pointer tracker */
-import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import React, { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Crosshair, Filter, LineChart, List, Search } from 'lucide-react';
 import { TARGET_TOGGLE_LABEL, targetToggleTitle, useMonitorTargetName } from './monitorTargetContext';
@@ -14,6 +14,10 @@ import { toggleTitle as actionToggleTitle, invokeToggle } from '../utils/toggleC
 import { KeepInWindow } from '../hooks/useFitInWindow';
 import { LEGEND_BUTTON_STRIP } from '../utils/chartGutter';
 import { applyScrollY, canScrollY, wheelDeltaYPx } from '../utils/vizWheelChain';
+import { useClearHoverOnBlur } from '../utils/clearHoverOnBlur';
+import { useViewportSync } from '../hooks/useViewportSync';
+import { ChartBusValue } from './ChartBusValue';
+import type { BusValueView, ValueDisplayMode } from '../utils/dptValues';
 
 interface ChartLegendRowProps {
   address: string;
@@ -24,8 +28,8 @@ interface ChartLegendRowProps {
   showSwatch?: boolean;
   /** Cut the name and value with an ellipsis. Off when the row must show both in full. */
   clip?: boolean;
-  /** Value under the name (BusValueText / placeholder). Hover updates re-render it. */
-  value: ReactNode;
+  /** Value under the name when {@link busDpt} is not passed. */
+  value?: ReactNode;
   valueTitle?: string;
   rowRef?: (el: HTMLDivElement | null) => void;
   /** Given: the colour dot is a button that shows or hides the series. */
@@ -67,6 +71,15 @@ interface ChartLegendRowProps {
   /** Value under the GA name. */
   showValue?: boolean;
   style?: React.CSSProperties;
+  /** Renders {@link ChartBusValue} inside the row (stable props for memo). */
+  busValue?: BusValueView | null;
+  busDpt?: string | null;
+  busFacetMode?: ValueDisplayMode;
+  onBusFacetModeChange?: (mode: ValueDisplayMode) => void;
+  seriesIdx?: number;
+  onRowHover?: (seriesIdx: number, hovering: boolean) => void;
+  /** Stable selection targets key for memo (avoids fresh `actionTargets` arrays). */
+  actionTargetsKey?: string;
 }
 
 /** Last pointer position, so a list change can hit-test a cursor that did not move. */
@@ -78,6 +91,7 @@ function rememberLegendPointer(e: PointerEvent) {
 }
 
 function rememberLegendPointerLeave(e: PointerEvent) {
+  // Leaving the document: row hover clears via useClearHoverOnBlur.
   if (e.relatedTarget == null && legendPointer) legendPointer.inside = false;
 }
 
@@ -158,6 +172,9 @@ export function legendBarHeight(showValue: boolean): number {
   return legendStackHeight(showValue) + BAR_SLACK;
 }
 
+/** Unselected hover icons sit this far in from the legend edge. Selected icons stay flush. */
+const HOVER_ICON_INSET = 8;
+
 /** Same accent wash for every GA — hover is stronger, selection a dimmer echo. */
 export const LEGEND_HOVER_BG = 'color-mix(in srgb, var(--accent-primary) 28%, transparent)';
 export const LEGEND_SELECTED_BG = 'color-mix(in srgb, var(--accent-primary) 14%, transparent)';
@@ -184,11 +201,11 @@ const LegendRailContext = React.createContext<LegendRail | null>(null);
  */
 export function LegendActionRail({ children }: { children: ReactNode }) {
   const reports = useRef(new Map<string, RailReport>());
+  const overlayRaf = useRef(0);
   const [overlayWidth, setOverlayWidth] = useState<number | null>(null);
-  const report = useCallback((id: string, next: RailReport | null) => {
+  const flushOverlay = useCallback(() => {
+    overlayRaf.current = 0;
     const map = reports.current;
-    if (next == null) map.delete(id);
-    else map.set(id, next);
     let needed = 0;
     let width = 0;
     let any = false;
@@ -201,6 +218,14 @@ export function LegendActionRail({ children }: { children: ReactNode }) {
     const overlay = any && width > 0 && needed > width + 1 ? Math.ceil(needed) : null;
     setOverlayWidth(prev => (prev === overlay ? prev : overlay));
   }, []);
+  const report = useCallback((id: string, next: RailReport | null) => {
+    const map = reports.current;
+    if (next == null) map.delete(id);
+    else map.set(id, next);
+    if (!overlayRaf.current) {
+      overlayRaf.current = requestAnimationFrame(flushOverlay);
+    }
+  }, [flushOverlay]);
   const value = useMemo(() => ({ overlayWidth, report }), [overlayWidth, report]);
   return <LegendRailContext.Provider value={value}>{children}</LegendRailContext.Provider>;
 }
@@ -210,10 +235,11 @@ export function LegendActionRail({ children }: { children: ReactNode }) {
  * below the name, the value at the hovered time. The legend ignores the mouse
  * so the chart under it stays hoverable; the dot, name and value opt back in.
  */
-export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
+const ChartLegendRowInner: React.FC<ChartLegendRowProps> = ({
   address, name, color, showSwatch = true, clip = true, value, valueTitle, rowRef, onToggle, hidden = false, toggleTitle,
   dptMain, dptSub, focusColored = false, highlighted = false, selected = false,
   onHoverChange, onSelect, actions, actionTargets, listKey, alignEnd = false, hug = false, showValue = true, style,
+  busValue, busDpt, busFacetMode, onBusFacetModeChange, seriesIdx, onRowHover, actionTargetsKey,
 }) => {
   const targetName = useMonitorTargetName();
   const [hovered, setHovered] = useState(false);
@@ -232,7 +258,27 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
   selectedRef.current = selected;
   const onHoverChangeRef = React.useRef(onHoverChange);
   onHoverChangeRef.current = onHoverChange;
+  const onRowHoverRef = React.useRef(onRowHover);
+  onRowHoverRef.current = onRowHover;
+  const seriesIdxRef = React.useRef(seriesIdx);
+  seriesIdxRef.current = seriesIdx;
+  const emitRowHover = (hovering: boolean) => {
+    const idx = seriesIdxRef.current;
+    if (idx != null && onRowHoverRef.current) onRowHoverRef.current(idx, hovering);
+    else onHoverChangeRef.current?.(hovering);
+  };
+  const busValueInside = busDpt !== undefined;
   useLegendPointer();
+  // Alt-Tab / pointer leaving the window skips mouseleave — drop the wash.
+  useClearHoverOnBlur(() => {
+    if (legendPointer) legendPointer.inside = false;
+    if (!hoverRef.current) return;
+    hoverRef.current = false;
+    setHovered(false);
+    setNameHot(false);
+    if (!selectedRef.current && !sendOpenRef.current) setTipAt(null);
+    emitRowHover(false);
+  });
   const flags = actions ? legendRowFlags(actions, address) : null;
   const size = focusColored ? LEGEND_DOT_FOCUS : LEGEND_DOT_PLAIN;
   // A right-hand legend packs the dot against the name instead of leaving it
@@ -246,6 +292,10 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
   // pointer never receives mouseenter, so it must not wait for the chart.
   const hot = highlighted || hovered;
   const wash = hot ? LEGEND_HOVER_BG : selected ? LEGEND_SELECTED_BG : 'transparent';
+  // Selected: full row wash. Unselected hover: legend column only (name + value stack).
+  const rowWash = selected ? wash : 'transparent';
+  const textColumnWash = !selected && hot ? LEGEND_HOVER_BG : 'transparent';
+  const stackH = legendStackHeight(showValue);
   // Selected GAs keep their icons on the legend's right edge. Hovering the
   // visible piece of any GA name draws that name in full across the icons
   // and the plot. An unselected GA that does not fit, hovered off its name,
@@ -265,6 +315,7 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
   const cover = dockable && hovered && !nameHot && !iconsPinned && coverWidth != null && (rail?.overlayWidth != null || tight);
   const showDock = dockable && !cover && measured && (iconsPinned || hovered);
   const showFlyout = !!actions && !cover && !showDock && !showNameOver && active && (!dockable || nameRoom !== 'open');
+  const hoverIconInset = dockable && hot && !iconsPinned ? HOVER_ICON_INSET : 0;
 
   useLayoutEffect(() => {
     const row = localRef.current;
@@ -334,52 +385,48 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
     return () => el.removeEventListener('wheel', onWheel);
   }, [showFlyout, tipAt, cover, coverAt]);
 
-  useLayoutEffect(() => {
+  const placeCover = useCallback(() => {
     const row = localRef.current;
-    if (!row || !cover) {
-      setCoverAt(null);
-      return;
-    }
-    const place = () => {
-      const text = row.querySelector('[data-legend-name-text]');
-      const rect = (text instanceof HTMLElement ? text : row).getBoundingClientRect();
-      const rowRect = row.getBoundingClientRect();
-      const next = { left: rect.left, top: rect.top, nameLeft: rect.left - rowRect.left };
-      setCoverAt(prev => (
-        prev && prev.left === next.left && prev.top === next.top && prev.nameLeft === next.nameLeft
-          ? prev
-          : next
-      ));
-    };
-    place();
-    window.addEventListener('scroll', place, true);
-    window.addEventListener('resize', place);
-    return () => {
-      window.removeEventListener('scroll', place, true);
-      window.removeEventListener('resize', place);
-    };
-  }, [cover, coverWidth, name]);
+    if (!row) return;
+    const text = row.querySelector('[data-legend-name-text]');
+    const rect = (text instanceof HTMLElement ? text : row).getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    const next = { left: rect.left, top: rect.top, nameLeft: rect.left - rowRect.left };
+    setCoverAt(prev => (
+      prev && prev.left === next.left && prev.top === next.top && prev.nameLeft === next.nameLeft
+        ? prev
+        : next
+    ));
+  }, []);
+
+  const placeNameOver = useCallback(() => {
+    const row = localRef.current;
+    if (!row) return;
+    const text = row.querySelector('[data-legend-name-text]');
+    const rect = (text instanceof HTMLElement ? text : row).getBoundingClientRect();
+    const next = { left: rect.left, top: rect.top };
+    setNameOverAt(prev => (prev && prev.left === next.left && prev.top === next.top ? prev : next));
+  }, []);
+
+  const placeSelectedTip = useCallback(() => {
+    const el = localRef.current;
+    if (!el) return;
+    const nameEl = el.querySelector('[data-legend-name-text]') ?? el.querySelector('[data-legend-name]');
+    const rect = (nameEl instanceof HTMLElement ? nameEl : el).getBoundingClientRect();
+    const next = { left: rect.left, top: rect.top };
+    setTipAt(prev => (prev && prev.left === next.left && prev.top === next.top ? prev : next));
+  }, []);
 
   useLayoutEffect(() => {
-    const row = localRef.current;
-    if (!row || !showNameOver) {
-      setNameOverAt(null);
-      return;
-    }
-    const place = () => {
-      const text = row.querySelector('[data-legend-name-text]');
-      const rect = (text instanceof HTMLElement ? text : row).getBoundingClientRect();
-      const next = { left: rect.left, top: rect.top };
-      setNameOverAt(prev => (prev && prev.left === next.left && prev.top === next.top ? prev : next));
-    };
-    place();
-    window.addEventListener('scroll', place, true);
-    window.addEventListener('resize', place);
-    return () => {
-      window.removeEventListener('scroll', place, true);
-      window.removeEventListener('resize', place);
-    };
-  }, [showNameOver, name]);
+    if (!cover) setCoverAt(null);
+  }, [cover]);
+
+  useLayoutEffect(() => {
+    if (!showNameOver) setNameOverAt(null);
+  }, [showNameOver]);
+
+  useViewportSync(!!cover && coverWidth != null, placeCover);
+  useViewportSync(showNameOver, placeNameOver);
   const dotStyle: React.CSSProperties = {
     width: size,
     height: size,
@@ -418,32 +465,16 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
       setTipAt(null);
     }
     // Re-notify while still under the pointer so a shifted row index stays hot.
-    if (changed || hovering) onHoverChangeRef.current?.(hovering);
+    if (changed || hovering) emitRowHover(hovering);
   }, [listKey]);
 
-  // A selected GA keeps its buttons after the pointer leaves. Follow the name
-  // when the legend scrolls, so the strip does not stay at the old spot.
   useLayoutEffect(() => {
-    const el = localRef.current;
-    if (!el || !actions) return;
-    if (!selected) {
+    if (!selected || !actions) {
       if (!hoverRef.current && !sendOpenRef.current) setTipAt(null);
-      return;
     }
-    const place = () => {
-      const nameEl = el.querySelector('[data-legend-name-text]') ?? el.querySelector('[data-legend-name]');
-      const rect = (nameEl instanceof HTMLElement ? nameEl : el).getBoundingClientRect();
-      const next = { left: rect.left, top: rect.top };
-      setTipAt(prev => (prev && prev.left === next.left && prev.top === next.top ? prev : next));
-    };
-    place();
-    window.addEventListener('scroll', place, true);
-    window.addEventListener('resize', place);
-    return () => {
-      window.removeEventListener('scroll', place, true);
-      window.removeEventListener('resize', place);
-    };
   }, [selected, actions]);
+
+  useViewportSync(!!selected && !!actions, placeSelectedTip);
 
   useEffect(() => () => {
     if (!hoverRef.current) return;
@@ -451,7 +482,7 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
     // The row that slid under the pointer reports itself. A trailing leave
     // from this unmount would clear that highlight, because both share an index.
     if (legendRowAtPointer()) return;
-    onHoverChangeRef.current?.(false);
+    emitRowHover(false);
   }, []);
 
   const setRow = (el: HTMLDivElement | null) => {
@@ -480,7 +511,7 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
         const rect = (nameEl instanceof HTMLElement ? nameEl : e.currentTarget).getBoundingClientRect();
         setTipAt({ left: rect.left, top: rect.top });
         setHovered(true);
-        onHoverChange?.(true);
+        emitRowHover(true);
       }}
       onMouseLeave={(e) => {
         const next = e.relatedTarget;
@@ -489,7 +520,7 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
         hoverRef.current = false;
         setHovered(false);
         if (!selected) setTipAt(null);
-        onHoverChange?.(false);
+        emitRowHover(false);
       }}
       onClick={onSelect ? (e) => {
         // The colour dot, the value facet, and the hover buttons own their clicks.
@@ -512,12 +543,12 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
         // Flex parents default min-height:auto; lock to content slots / caller height.
         minHeight: 0,
         overflow: clip ? 'clip' : 'visible',
-        background: wash,
+        background: rowWash,
         cursor: onSelect ? 'pointer' : undefined,
         userSelect: 'none',
         // Whole row receives hover so the chart can emphasize this series; the
         // parent legend may still be pointer-events:none for pass-through.
-        pointerEvents: (onHoverChange || onSelect || actions) ? 'auto' : undefined,
+        pointerEvents: (onRowHover || onHoverChange || onSelect || actions) ? 'auto' : undefined,
         ...style,
       }}
     >
@@ -563,13 +594,27 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
           <span aria-hidden style={dotStyle} />
         </div>
       ))}
-      <div style={{ minWidth: 0, overflow: clip ? 'clip' : 'visible', ...(packEnd ? { gridColumn: 3 } : null) }}>
+      <div
+        data-legend-text=""
+        style={{
+          minWidth: 0,
+          width: hug ? undefined : '100%',
+          overflow: clip ? 'clip' : 'visible',
+          ...(packEnd ? { gridColumn: 3 } : null),
+          position: 'relative',
+          minHeight: stackH,
+          boxSizing: 'border-box',
+          background: textColumnWash,
+        }}
+      >
         <div
+          data-legend-name-band=""
           style={{
             position: 'relative',
             height: NAME_LINE,
             lineHeight: `${NAME_LINE}px`,
             color: 'var(--text-main)',
+            boxSizing: 'border-box',
           }}
         >
           <div
@@ -586,7 +631,12 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
               whiteSpace: 'nowrap',
               textAlign: alignEnd ? 'right' : undefined,
               pointerEvents: 'auto',
-              paddingRight: showDock ? LEGEND_BUTTON_STRIP : undefined,
+              height: NAME_LINE,
+              lineHeight: `${NAME_LINE}px`,
+              boxSizing: 'border-box',
+              paddingRight: (!selected && hot && dockable) || showDock
+                ? LEGEND_BUTTON_STRIP + hoverIconInset
+                : undefined,
             }}
           >
             <span data-legend-name-text="">{name}</span>
@@ -598,7 +648,7 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
               data-legend-actions-dock=""
               style={{
                 position: 'absolute',
-                right: 0,
+                right: hoverIconInset,
                 top: 0,
                 zIndex: 2,
                 display: 'flex',
@@ -636,7 +686,7 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
                 hoverRef.current = false;
                 setHovered(false);
                 if (!selectedRef.current) setTipAt(null);
-                onHoverChangeRef.current?.(false);
+                emitRowHover(false);
               }}
               style={{
                 position: 'fixed',
@@ -648,7 +698,7 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
                 alignItems: 'center',
                 gap: 4,
                 height: NAME_LINE,
-                paddingRight: 2,
+                paddingRight: 2 + HOVER_ICON_INSET,
                 boxSizing: 'border-box',
                 background: `linear-gradient(${wash}, ${wash}), var(--bg-panel)`,
                 pointerEvents: 'auto',
@@ -720,7 +770,7 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
                 hoverRef.current = false;
                 setHovered(false);
                 if (!selectedRef.current) setTipAt(null);
-                onHoverChangeRef.current?.(false);
+                emitRowHover(false);
               }}
               style={{
                 position: 'fixed',
@@ -775,12 +825,51 @@ export const ChartLegendRow: React.FC<ChartLegendRowProps> = ({
           }}
           title={valueTitle}
         >
-          {value}
+          {busValueInside ? (
+            <ChartBusValue
+              value={busValue}
+              dpt={busDpt}
+              mode={busFacetMode}
+              onModeChange={onBusFacetModeChange}
+            />
+          ) : value}
         </div>}
       </div>
     </div>
   );
 };
+
+function legendRowPropsEqual(a: ChartLegendRowProps, b: ChartLegendRowProps): boolean {
+  return (
+    a.address === b.address
+    && a.name === b.name
+    && a.color === b.color
+    && a.showSwatch === b.showSwatch
+    && a.clip === b.clip
+    && a.valueTitle === b.valueTitle
+    && a.hidden === b.hidden
+    && a.toggleTitle === b.toggleTitle
+    && a.dptMain === b.dptMain
+    && a.dptSub === b.dptSub
+    && a.focusColored === b.focusColored
+    && a.highlighted === b.highlighted
+    && a.selected === b.selected
+    && a.listKey === b.listKey
+    && a.alignEnd === b.alignEnd
+    && a.hug === b.hug
+    && a.showValue === b.showValue
+    && a.busValue === b.busValue
+    && a.busDpt === b.busDpt
+    && a.busFacetMode === b.busFacetMode
+    && a.onBusFacetModeChange === b.onBusFacetModeChange
+    && a.seriesIdx === b.seriesIdx
+    && a.onRowHover === b.onRowHover
+    && a.actions === b.actions
+    && (a.actionTargetsKey ?? '') === (b.actionTargetsKey ?? '')
+  );
+}
+
+export const ChartLegendRow = memo(ChartLegendRowInner, legendRowPropsEqual);
 
 function LegendActionButtons({
   address, name, dptMain, dptSub, flags, fire, targetName,

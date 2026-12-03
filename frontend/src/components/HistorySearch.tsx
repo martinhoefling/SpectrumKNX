@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { withDeltaContextEnabled, withDeltaContextWindow } from '../utils/deltaContextPref';
+import type { ListQfDelta } from '../utils/monitorViews';
 import { applyToggleMany, flashLoss, lossGesture, soloExclusiveTurnOn, type ToggleGesture } from '../utils/toggleClick';
 import { TelegramTable, type ListGotoRequest, type SortConfig, type SortKey } from './TelegramTable';
 import { readSortConfigPref, writeSortConfigPref, toggleSortLevel, sortTelegrams } from '../utils/sortConfig';
@@ -32,6 +32,7 @@ import {
   HISTORY_SEARCH_FILTER_SET_NAME,
   writeNamedFilterSetValues,
   DEFAULT_FILTERS,
+  withListQfDelta,
   type ActiveFilters,
   type AddFilterSetOpts,
   type FilterOptions,
@@ -84,6 +85,9 @@ interface HistorySearchProps {
   /** Master filter switch, shared with the Group Monitor (#370, #436). */
   filtersEnabled?: boolean;
   onFiltersEnabledChange?: (enabled: boolean) => void;
+  /** This History list's Quick-Filter Δt window. Not the side-panel max. */
+  qfDelta: ListQfDelta;
+  onQfDeltaChange: (next: ListQfDelta) => void;
 }
 
 export const HistorySearch: React.FC<HistorySearchProps> = ({
@@ -93,7 +97,13 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
   onOpenSettings,
   projectLoaded, building, legendActions, selectedVisualizationTargets, onVisualizationTargetsChange, initialView,
   filtersEnabled = true, onFiltersEnabledChange,
+  qfDelta, onQfDeltaChange,
 }) => {
+  // This list's window over the shared filters. The side-panel max still caps it.
+  const listFilters = useMemo(
+    () => withListQfDelta(activeFilters, qfDelta),
+    [activeFilters, qfDelta],
+  );
   const filterSets = filterSetsProp?.length
     ? filterSetsProp
     : filterSetsFromFilters(activeFilters);
@@ -140,7 +150,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
     if (!loadedRange) return;
     const absolute = new URL(buildViewUrl({
       plot: selectedVisualizationTargets,
-      filters: enabledFilters(activeFilters),
+      filters: enabledFilters(listFilters),
       filterSets,
       activeFilterSetId: activeFilterSetId ?? filterSets[0]?.id,
       filtersEnabled,
@@ -231,16 +241,13 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
     }
   };
 
-  // Quick-Filter edits its own window; the sidepanel window caps it only while in play.
-  // Edits are remembered for the next window (#530).
-  const handleDeltaContextChange = (qfDeltaBeforeMs: number, qfDeltaAfterMs: number) => {
-    onFiltersChange(withDeltaContextWindow(activeFilters, qfDeltaBeforeMs, qfDeltaAfterMs));
+  // This History list's window and power. The side-panel max stays on the filters.
+  const handleDeltaContextChange = (beforeMs: number, afterMs: number) => {
+    onQfDeltaChange({ ...qfDelta, beforeMs, afterMs });
   };
 
-  // Toggles the QF applied window on/off without losing the entered values (#318).
-  // Independent of the sidepanel Time-Delta category Power.
-  const handleDeltaContextEnabledChange = (qfDeltaContextEnabled: boolean) => {
-    onFiltersChange(withDeltaContextEnabled(activeFilters, qfDeltaContextEnabled));
+  const handleDeltaContextEnabledChange = (enabled: boolean) => {
+    onQfDeltaChange({ ...qfDelta, enabled });
   };
 
   const sortedTelegrams = useMemo(
@@ -250,7 +257,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
 
   // Applied sets for in-memory matching (same as live): master is a separate flag.
   const appliedSets = useMemo(() => appliedFilterSets(filterSets), [filterSets]);
-  const appliedFilters = useMemo(() => enabledFilters(activeFilters), [activeFilters]);
+  const appliedFilters = useMemo(() => enabledFilters(listFilters), [listFilters]);
   // Master off (#436): next server load is unfiltered; selections stay in the sets.
   // Entries switched off one by one (#437) are already left out of appliedSets.
   const effectiveFilterSets = useMemo(
@@ -628,7 +635,7 @@ export const HistorySearch: React.FC<HistorySearchProps> = ({
                 columnPrefNamespace={columnPrefNamespace}
                 sortConfig={sortConfig}
                 onSort={handleSort}
-                activeFilters={activeFilters}
+                activeFilters={listFilters}
                 filterIconFilters={historyIconFilters}
                 onQuickFilter={handleQuickFilter}
                 onQuickVisualize={handleQuickVisualize}

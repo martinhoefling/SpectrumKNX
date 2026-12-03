@@ -88,3 +88,17 @@ test('double-click on the resize handle fits the viewport to the bars and the ti
   expect(viewport.style.height).toBe('382px');
   expect(scroll.style.overflowY).toBe('hidden');
 });
+
+test('a second press on the resize handle fits when dblclick never fires', () => {
+  render(<TimelineChart bucket={bucket(8)} minTime={1_000} maxTime={3_000} showDots={false} />);
+  const handle = screen.getByRole('separator', { name: 'Chart height' });
+  const viewport = handle.previousElementSibling as HTMLElement;
+  expect(viewport.style.height).toBe('300px');
+  fireEvent.pointerDown(handle, { button: 0, clientX: 8, clientY: 8, pointerId: 1 });
+  fireEvent.pointerUp(handle, { button: 0, clientX: 8, clientY: 8, pointerId: 1 });
+  expect(viewport.style.height).toBe('300px');
+  expect(handle).toBeInTheDocument();
+  expect(handle.className).toContain('chart-resize-handle');
+  fireEvent.pointerDown(handle, { button: 0, clientX: 8, clientY: 8, pointerId: 1 });
+  expect(viewport.style.height).toBe('382px');
+});

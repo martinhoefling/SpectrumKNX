@@ -29,9 +29,11 @@ import {
   defaultVisibleColumns,
   deleteView,
   findView,
+  listQfDeltaOf,
   renameView,
   reorderExtraView,
   setActiveTarget,
+  type ListQfDelta,
   type MonitorViewType,
   type ReorderSide,
 } from './utils/monitorViews';
@@ -108,6 +110,8 @@ import {
 import { rangeToMs } from './utils/historyLoad';
 import { HistorySearch } from './components/HistorySearch';
 import { Visualizer } from './components/Visualizer';
+import { AfterPaint } from './components/AfterPaint';
+import { MonitorPaneHeader } from './components/MonitorPaneHeader';
 import { FilterPanel, FilterMasterToggle, FILTER_ENABLE_CONTROL_PX, FILTER_SET_NAME_TEXT_INSET, type FilterPanelHandle } from './components/FilterPanel';
 import { FocusPanel } from './components/FocusPanel';
 import { MonitorEars } from './components/MonitorEars';
@@ -167,7 +171,15 @@ import { LoginScreen } from './components/LoginScreen';
 import { AuthSettings } from './components/AuthSettings';
 import { useAuthStatus, loginRequired } from './hooks/useAuthStatus';
 import { useUpdateCheck } from './hooks/useUpdateCheck';
-import { withDeltaContextEnabled, withDeltaContextWindow, withStoredDeltaContext } from './utils/deltaContextPref';
+import {
+  loadHistoryQfDelta,
+  qfDeltaFromFilters,
+  rememberListQfDelta,
+  saveHistoryQfDelta,
+  startupListQfDelta,
+  storedListQfDelta,
+  withStoredDeltaContext,
+} from './utils/deltaContextPref';
 import {
   DEFAULT_FILTERS,
   enabledFilters,
@@ -188,6 +200,7 @@ import {
   timeDeltaFromFilters,
   withTimeDelta,
   withFilterSetEnabledFromCategories,
+  withListQfDelta,
   hasActiveFilters,
   masterEnabledFromFilterSetTransition,
   namedFilterWriteAdds,
@@ -280,6 +293,25 @@ function App() {
     initialView ? null : isEmbedded() ? loadWorkspace() : parseMonitorSearch(window.location.search),
   );
   const [initialUiState] = useState(() => loadUiState() ?? DEFAULT_UI_STATE);
+  // Lists that do not yet own a Quick-Filter Δt window take this once.
+  // A monitor URL with qf_* wins; otherwise the last-entered window (#530).
+  const [initialQfDelta] = useState(() => startupListQfDelta(
+    initialView ? null : initialWorkspace,
+    window.location.search,
+  ));
+  // History is its own telegram list. A share link seeds it; otherwise its
+  // own pref, then the last-entered window. Kept here so leaving the tab
+  // does not drop it.
+  const [historyQfDelta, setHistoryQfDelta] = useState<ListQfDelta>(() => (
+    initialView?.filters
+      ? qfDeltaFromFilters(initialView.filters)
+      : loadHistoryQfDelta() ?? storedListQfDelta()
+  ));
+  const handleHistoryQfDeltaChange = useCallback((next: ListQfDelta) => {
+    setHistoryQfDelta(next);
+    saveHistoryQfDelta(next);
+    rememberListQfDelta(next);
+  }, []);
   // Multi-view catalog + shown list/visu context (C2).
   const {
     catalog,
@@ -326,6 +358,7 @@ function App() {
     sharedPlot: initialView?.plot ?? null,
     shared: initialView != null,
     embedded: isEmbedded(),
+    qfDeltaFallback: initialQfDelta,
   });
   // Where the list anchors when it mounts, and what is saved with the session.
   // The list reports its anchor row with every scroll step; nothing on screen
@@ -1748,19 +1781,39 @@ function App() {
   }), [legendActions, selectedVisualizationTargets, handleQuickVisualize]);
   /* eslint-enable react-hooks/refs */
 
-  // Time-Delta-Context window, now edited from the telegram list's DELTA TIME
-  // quick-filter cell rather than the filter pane (#309, #371).
-  // Quick-Filter edits its own window; the sidepanel window caps it only while in play.
-  // Edits are remembered for the next window (#530).
-  const handleDeltaContextChange = useCallback((qfDeltaBeforeMs: number, qfDeltaAfterMs: number) => {
-    handleFiltersChange(prev => withDeltaContextWindow(prev, qfDeltaBeforeMs, qfDeltaAfterMs));
-  }, [handleFiltersChange]);
+  // Quick-Filter Δt window and its power belong to the shown telegram list.
+  // The side-panel max stays global and only caps this window while in play.
+  // Context ± flags already live on the list. Edits also seed a future list
+  // that does not yet own a window (#530).
+  const qfBeforeMs = listCtx.quickFilter.deltaBeforeMs ?? 0;
+  const qfAfterMs = listCtx.quickFilter.deltaAfterMs ?? 0;
+  const qfDeltaEnabled = listCtx.quickFilter.deltaEnabled !== false;
+  const listTableFilters = useMemo(
+    () => withListQfDelta(activeFilters, { beforeMs: qfBeforeMs, afterMs: qfAfterMs, enabled: qfDeltaEnabled }),
+    [activeFilters, qfBeforeMs, qfAfterMs, qfDeltaEnabled],
+  );
+  const listAppliedFilters = useMemo(
+    () => withListQfDelta(appliedFilters, { beforeMs: qfBeforeMs, afterMs: qfAfterMs, enabled: qfDeltaEnabled }),
+    [appliedFilters, qfBeforeMs, qfAfterMs, qfDeltaEnabled],
+  );
+  const handleDeltaContextChange = useCallback((beforeMs: number, afterMs: number) => {
+    patchList(listCtxId, l => {
+      const q = l.quickFilter;
+      if (q.deltaBeforeMs === beforeMs && q.deltaAfterMs === afterMs) return l;
+      const quickFilter = { ...q, deltaBeforeMs: beforeMs, deltaAfterMs: afterMs };
+      rememberListQfDelta(listQfDeltaOf(quickFilter));
+      return { ...l, quickFilter };
+    });
+  }, [patchList, listCtxId]);
 
-  // Toggles the QF applied window on/off without losing the entered values (#318).
-  // Independent of the sidepanel Time-Delta category Power.
-  const handleDeltaContextEnabledChange = useCallback((qfDeltaContextEnabled: boolean) => {
-    handleFiltersChange(prev => withDeltaContextEnabled(prev, qfDeltaContextEnabled));
-  }, [handleFiltersChange]);
+  const handleDeltaContextEnabledChange = useCallback((enabled: boolean) => {
+    patchList(listCtxId, l => {
+      if (l.quickFilter.deltaEnabled === enabled) return l;
+      const quickFilter = { ...l.quickFilter, deltaEnabled: enabled };
+      rememberListQfDelta(listQfDeltaOf(quickFilter));
+      return { ...l, quickFilter };
+    });
+  }, [patchList, listCtxId]);
 
   // ── In-memory filtering (live view) ────────────────────────────────────────
   // Rail marks and mouse selection stay in the list (`forceIncludeKeys` via
@@ -1772,7 +1825,7 @@ function App() {
   );
   const visibleOpts = useMemo(() => ({
     filterSets: appliedSets,
-    activeFilters: appliedFilters,
+    activeFilters: listAppliedFilters,
     filtersEnabled,
     quickFilterOpen,
     quickFilterEnabled,
@@ -1785,7 +1838,7 @@ function App() {
     focusSources: sourceFocusOn && focusFilterDevices.length ? focusFilterDevices : undefined,
     focusTargets: targetFocusOn && focusFilterGas.length ? focusFilterGas : undefined,
   }), [
-    appliedSets, appliedFilters, filtersEnabled, quickFilterOpen, quickFilterEnabled, quickPatterns, quickColumnEnabled,
+    appliedSets, listAppliedFilters, filtersEnabled, quickFilterOpen, quickFilterEnabled, quickPatterns, quickColumnEnabled,
     flaggedBeforeKeys, flaggedAfterKeys, contextForAllMatches, markReasons,
     sourceFocusOn, targetFocusOn, focusFilterDevices, focusFilterGas,
   ]);
@@ -2805,6 +2858,8 @@ function App() {
             initialView={initialView}
             filtersEnabled={filtersEnabled}
             onFiltersEnabledChange={setFiltersEnabled}
+            qfDelta={historyQfDelta}
+            onQfDeltaChange={handleHistoryQfDeltaChange}
           />
         ) : !isSendOpen && isSettingsOpen ? (
           <div style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: '1.5rem' }}>
@@ -3352,55 +3407,9 @@ function App() {
                         }}
                       />
                     )}
-                    <div
-                      data-tt-header=""
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: '0.5rem',
-                        height: PANE_HEADER_H,
-                        padding: 0,
-                        flexShrink: 0,
-                        minWidth: 0,
-                        width: '100%',
-                        boxSizing: 'border-box',
-                        borderBottom: '1px solid var(--tt-header-rule, var(--border-color))',
-                      }}
-                    >
-                      <div
-                        data-tt-header-leading=""
-                        style={{
-                          flex: '1 1 0',
-                          minWidth: 0,
-                          alignSelf: 'stretch',
-                          display: 'flex',
-                          alignItems: 'flex-end',
-                          justifyContent: 'flex-start',
-                          gap: '0.5rem',
-                          boxSizing: 'border-box',
-                        }}
-                      >
-                        {listHeaderLeading}
-                      </div>
-                      <div
-                        data-tt-header-trailing=""
-                        style={{
-                          // Hug trailing chrome; leftover width goes to ears.
-                          flex: '0 0 auto',
-                          flexShrink: 0,
-                          minWidth: 'min-content',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'flex-end',
-                          gap: '0.5rem',
-                          boxSizing: 'border-box',
-                        }}
-                      >
-                        {listHeaderTrailing}
-                      </div>
-                    </div>
+                    <MonitorPaneHeader leading={listHeaderLeading} trailing={listHeaderTrailing} />
                     <div style={{ flex: 1, minHeight: 0, minWidth: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+                  <AfterPaint>
                   <Visualizer
                     key={visuCtxId}
                     viewId={visuCtxId}
@@ -3427,6 +3436,7 @@ function App() {
                     building={building}
                     viewDeleteControl={viewDeleteControl}
                   />
+                  </AfterPaint>
                     </div>
                     </div>
                   </div>
@@ -3494,12 +3504,12 @@ function App() {
                         }}
                       />
                     )}
+                    <MonitorPaneHeader leading={listHeaderLeading} trailing={listHeaderTrailing} />
+                    <AfterPaint>
                     <TelegramTable
                     key={listCtxId}
                     columnPrefNamespace={listCtxId}
                     onColumnLayoutChange={handleColumnLayoutChange}
-                    headerLeading={listHeaderLeading}
-                    headerTrailing={listHeaderTrailing}
                     viewDeleteControl={viewDeleteControl}
                     telegrams={filteredLiveTelegrams}
                     readPhaseTelegrams={ingestedTelegrams}
@@ -3509,7 +3519,7 @@ function App() {
                     onToggleColumn={toggleColumn}
                     sortConfig={sortConfig}
                     onSort={handleSort}
-                    activeFilters={activeFilters}
+                    activeFilters={listTableFilters}
                     filterIconFilters={telegramListFilterIcons}
                     onQuickFilter={handleQuickFilter}
                     onQuickVisualize={handleQuickVisualize}
@@ -3591,6 +3601,7 @@ function App() {
                     onFilterStatusSeamTopChange={setListFilterSeamTop}
                     onSheetMinWidthChange={setTableSheetMinWidth}
                   />
+                    </AfterPaint>
                     </div>
                   </div>
                 )}

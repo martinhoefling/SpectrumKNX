@@ -116,6 +116,28 @@ export function sharedLeftGutter(buckets: ChartBucket[], measure?: Measure): num
 }
 
 /**
+ * Shared gutter from the widest GA name in each open chart (dot + name column),
+ * plus a metric chart's y-axis when needed. No action-button strip — icons
+ * overlay or dock beside the name when space is tight.
+ */
+export function gaNameGutter(buckets: ChartBucket[], measure?: Measure): number {
+  const text = measure ?? measureGaLabel;
+  let widest = 0;
+  for (const bucket of buckets) {
+    const lane = bucket.isBinary || bucket.isEvents || bucket.isScenes;
+    const legend = legendWidth(
+      bucket.series,
+      lane ? LABEL_GUTTER : MIN_METRIC_LEGEND,
+      text,
+      Number.POSITIVE_INFINITY,
+    );
+    const axis = lane ? 0 : metricAxisWidth(bucket.series, bucket.unit, measure);
+    widest = Math.max(widest, legend + axis);
+  }
+  return widest;
+}
+
+/**
  * Gutter that shows every visible GA name in full and the action buttons
  * beside it. No ellipsis cap: the caller stops at the open plot.
  */
@@ -147,12 +169,14 @@ export const LEGEND_BUTTON_STRIP = 14 + 4 + 5 * 14 + 5 * 4 + 2 + 2;
  * The divider drag cannot go narrower than this sliver.
  */
 export const SELECTED_NAME_PEEK = 16;
+/** Extra drag stop past docked legend (dot, peek, icons) so the gutter minimum sits slightly further right. */
+export const MIN_LEGEND_GUTTER_SLACK = 8;
 /**
  * Narrowest legend beside the y-scale, or the whole gutter when a chart has
  * no scale: the legend inset, the colour dot, a peek of the name, and the
  * icons that stay on a selected GA.
  */
-export const MIN_LEGEND_BESIDE_SCALE = 4 + LEGEND_CONTENT_EXTRA + SELECTED_NAME_PEEK + LEGEND_BUTTON_STRIP;
+export const MIN_LEGEND_BESIDE_SCALE = 4 + LEGEND_CONTENT_EXTRA + SELECTED_NAME_PEEK + LEGEND_BUTTON_STRIP + MIN_LEGEND_GUTTER_SLACK;
 /** Plot that must stay open when the gutter is dragged right. */
 export const MIN_PLOT_WIDTH = 120;
 

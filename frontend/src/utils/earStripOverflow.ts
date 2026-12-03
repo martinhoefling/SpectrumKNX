@@ -1,11 +1,11 @@
 /**
  * Pack overflowable monitor ears into a bounded tab strip.
  *
- * Core (fixed + first non-deletable extra + add/chevron) always stays.
- * When every overflowable extra fits, all stay in the strip ("+" mode).
- * When any would overflow, chevron mode keeps only forced ears (target /
- * promoted pick) in the strip — leftover non-targets go to the menu, not
- * into free strip space.
+ * Fixed ears + add/chevron are outside this packer. Callers force the
+ * selected / targeted / first (undeletable) extras via `forceIds`.
+ * When every extra fits, all stay in the strip ("+" mode). When any would
+ * overflow, chevron mode keeps only forced ears — leftover extras go to the
+ * menu (each deletable), not into free strip space.
  */
 
 export type EarWidth = { id: string; widthPx: number };

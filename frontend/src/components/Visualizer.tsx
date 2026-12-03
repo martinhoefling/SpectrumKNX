@@ -1,9 +1,9 @@
 /* eslint-disable react-hooks/refs -- the brush reads the latest buffer edge during render */
-import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { startTransition, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Link2 } from 'lucide-react';
+import { Check, Filter, Link2 } from 'lucide-react';
 import type { Telegram } from '../hooks/useWebSocket';
-import { useChartData } from '../hooks/useChartData';
+import { useChartData, type ChartSeries } from '../hooks/useChartData';
 import { useThrottledValue } from '../hooks/useThrottledValue';
 import { ChartGroupSelect } from './ChartGroupSelect';
 import { MixedChart } from './MixedChart';
@@ -26,6 +26,11 @@ import {
   publishChartScale,
   publishLiveWindow,
 } from '../utils/chartLiveScale';
+import {
+  clearGutterLive,
+  getGutterLive,
+  publishGutterLive,
+} from '../utils/chartGutterLive';
 import {
   splitLockedBuckets,
   toggleSegmentLock,
@@ -57,8 +62,7 @@ import {
   fitShareInsets,
   maxOpenPlotGutter,
   scaleAndLegendFloor,
-  sharedLeftGutter,
-  namesAndButtonsGutter,
+  gaNameGutter,
 } from '../utils/chartGutter';
 import { hiddenAddressesInChart, seriesHiddenRevision, subscribeSeriesHidden } from '../utils/legendVisibility';
 import { CLICK_SLOP, RIGHT_VALUE_BAND } from '../utils/chartPointer';
@@ -76,6 +80,9 @@ import { buildChartShareUrl, type ChartShareFrame } from '../utils/viewUrl';
 import { allocateChartSeriesColors } from '../utils/seriesColors';
 import { MARK_COLOR_PALETTE } from '../utils/markColors';
 import { useTargetColors } from '../utils/targetColors';
+import { makeAnyTextMatcher } from '../utils/quickFilter';
+import { LEGEND_SEARCH_RECENT_KEY } from '../utils/recentList';
+import { RecentTextField } from './RecentTextField';
 
 /** From a chart card's outer edge to its plot: border only (cards have no padding). */
 const CHART_CARD_INSET = 1;
@@ -115,6 +122,18 @@ function readChartDotMode(viewId?: string): ChartDotMode {
 function paletteIndex(color: string | undefined): number {
   const idx = (MARK_COLOR_PALETTE as readonly string[]).indexOf(color ?? '');
   return idx < 0 ? 0 : idx;
+}
+
+/** Keep legend / plot series whose GA address or name matches the TB search. */
+function filterLegendSeries(series: readonly ChartSeries[], search: string): ChartSeries[] {
+  const match = makeAnyTextMatcher(search);
+  return series.filter(s => match(s.address, s.name));
+}
+
+/** Divider under the TB legend search: idle / typed / narrows (Focus / Filter). */
+function legendSearchRuleColor(search: string, narrows: boolean): string {
+  if (search.length === 0) return 'var(--border-color)';
+  return narrows ? 'var(--warning)' : 'var(--text-dim)';
 }
 
 /** Line and bar colours from a share link. Undefined keeps each series' own colour. */
@@ -448,6 +467,8 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   const chartWrapperRef = useRef<HTMLDivElement>(null);
   const plotSheetRef = useRef<HTMLDivElement>(null);
   const [plotRuleSpans, setPlotRuleSpans] = useState<PlotRuleSpan[]>([]);
+  const plotRuleSpansRef = useRef<PlotRuleSpan[]>([]);
+  const plotRuleNodesRef = useRef<(HTMLDivElement | null)[]>([]);
   const headerActionsEl = useHeaderActionsSlot();
   const targetColors = useTargetColors();
   /** Fold / height / hide state of a chart belongs to this view (M6). */
@@ -525,11 +546,13 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     return rows;
   }, [chartTelegrams, plotTargets]);
 
+  const [internalZoomRange, setInternalZoomRange] = useState<[number, number] | null>(null);
+  const currentZoomRange = zoomRange !== undefined ? zoomRange : internalZoomRange;
   const { buckets, minTime, maxTime, addressToUnit } = useChartData(
     matrixTelegrams,
     plotTargets,
     dptOverrides,
-    { maxColumns: MAX_CHART_COLUMNS },
+    { maxColumns: MAX_CHART_COLUMNS, view: currentZoomRange },
   );
 
   // Mark overlays from the telegram list (not only series.keys), so colourless
@@ -550,6 +573,13 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   const [dotMode, setDotMode] = useState<ChartDotMode>(() => readChartDotMode(viewId));
   /** Full-height event guides in addition to the bar-local ticks (off → bar-local only). */
   const [showVlines, setShowVlines] = useState(() => readViewPref('chartVlines', viewId) !== 'false');
+  /** TB-header search: narrows legend GAs (address / name), like Focus / Filter. */
+  const [legendSearch, setLegendSearch] = useState(() => readViewPref('chartLegendSearch', viewId) ?? '');
+  const setLegendSearchText = useCallback((next: string) => {
+    setLegendSearch(next);
+    writeViewPref('chartLegendSearch', viewId, next);
+  }, [viewId]);
+  const deferredLegendSearch = useDeferredValue(legendSearch);
 
   // Per-metric chart lock (#349), scoped to Obergruppe when header grouping is
   // on: unlock merges only with neighboring unlocked segments *inside the same
@@ -581,42 +611,29 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     // Old unit-only lock keys would no-op or merge the wrong GAs.
     setChartLocks({});
   };
-  // Which expanded charts currently intersect the chart sheet. Null until the
-  // observer has reported, so the first paint uses every expanded chart.
-  const [inViewKeys, setInViewKeys] = useState<ReadonlySet<string> | null>(null);
   const collapsedRev = useSyncExternalStore(subscribeChartCollapsed, chartCollapsedRevision, chartCollapsedRevision);
   const hiddenRev = useSyncExternalStore(subscribeSeriesHidden, seriesHiddenRevision, seriesHiddenRevision);
-  // Null follows the visible charts. A drag pins an absolute gutter until that set changes.
+  /** Manual drag pins the gutter across open and close. Null tracks every open chart's GAs. */
   const [gutterWant, setGutterWant] = useState<number | null>(null);
-  const gutterDragRef = useRef<{ x: number; y: number; base: number } | null>(null);
+  const chartListScrollHoldRef = useRef(0);
+  const gutterDragRef = useRef<{
+    x: number; y: number; base: number; captured: boolean;
+    headerFlex: string; plotFlex: string;
+  } | null>(null);
+  const gutterUnlistenRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    gutterUnlistenRef.current?.();
+    gutterUnlistenRef.current = null;
+  }, []);
   const gutterClickRef = useRef<{ t: number; x: number; y: number } | null>(null);
+  const gutterLiveRafRef = useRef(0);
+  const gutterLivePendingRef = useRef<number | null>(null);
+  const headerGutterFlexRef = useRef<HTMLDivElement>(null);
+  const plotGutterFlexRef = useRef<HTMLDivElement>(null);
   const clockRef = useRef<HTMLSpanElement>(null);
   const [clockBox, setClockBox] = useState(0);
   const [clockGap, setClockGap] = useState(0);
   const chartKeyList = displayBuckets.map(g => g.key).join('\0');
-  useEffect(() => {
-    if (embed) return;
-    const root = chartWrapperRef.current;
-    if (!root) return;
-    const nodes = [...root.querySelectorAll<HTMLElement>('[data-viz-key]')];
-    const publish = () => {
-      const next = new Set<string>();
-      for (const node of nodes) {
-        if (node.dataset.vizInview === '1' && node.dataset.vizKey) next.add(node.dataset.vizKey);
-      }
-      setInViewKeys(next);
-    };
-    const io = new IntersectionObserver((entries) => {
-      for (const entry of entries) {
-        if (entry.target instanceof HTMLElement) {
-          entry.target.dataset.vizInview = entry.isIntersecting ? '1' : '0';
-        }
-      }
-      publish();
-    }, { root, threshold: 0 });
-    for (const node of nodes) io.observe(node);
-    return () => io.disconnect();
-  }, [embed, chartKeyList, foldSync]);
   // Open plot bodies, and the headers of the chart areas that are expanded.
   // Collapsed headers and the sheet background stay clear.
   useLayoutEffect(() => {
@@ -635,8 +652,41 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     const measure = () => {
       const host = sheet.getBoundingClientRect();
       const view = root.getBoundingClientRect();
+      const viewports = root.querySelectorAll('[data-chart-viewport]');
       const merged = collectPlotRuleSpans(root, host.top, view.top, view.bottom);
-      setPlotRuleSpans(prev => (samePlotRuleSpans(prev, merged) ? prev : merged));
+      const prev = plotRuleSpansRef.current;
+      // A click or a live resize can report an empty clip for one frame.
+      // Dropping the spans unmounts the rule, so the second click of a
+      // double-click has nothing to hit.
+      if (merged.length === 0 && viewports.length > 0 && prev.length > 0) {
+        watch(sheet);
+        for (const el of viewports) watch(el);
+        for (const el of root.querySelectorAll('[aria-expanded="true"]')) watch(el);
+        return;
+      }
+      if (
+        merged.length > 0
+        && merged.length === prev.length
+        && merged.length === plotRuleNodesRef.current.length
+      ) {
+        let patched = true;
+        for (let i = 0; i < merged.length; i++) {
+          const el = plotRuleNodesRef.current[i];
+          if (!el) { patched = false; break; }
+          el.style.top = `${merged[i].top}px`;
+          el.style.height = `${merged[i].height}px`;
+        }
+        if (patched) {
+          plotRuleSpansRef.current = merged;
+          watch(sheet);
+          for (const el of root.querySelectorAll('[data-chart-viewport], [aria-expanded="true"]')) watch(el);
+          return;
+        }
+      }
+      if (!samePlotRuleSpans(prev, merged)) {
+        plotRuleSpansRef.current = merged;
+        setPlotRuleSpans(merged);
+      }
       watch(sheet);
       for (const el of root.querySelectorAll('[data-chart-viewport], [aria-expanded="true"]')) watch(el);
     };
@@ -652,6 +702,20 @@ export const Visualizer: React.FC<VisualizerProps> = ({
       root.removeEventListener('scroll', schedule);
     };
   }, [embed, chartKeyList, foldSync, collapsedRev]);
+
+  // Scroll patches the rule in place. A later render would otherwise put the
+  // React style back and park the line off the charts, so the click that
+  // follows has nothing under it.
+  useLayoutEffect(() => {
+    const spans = plotRuleSpansRef.current;
+    const nodes = plotRuleNodesRef.current;
+    for (let i = 0; i < spans.length; i++) {
+      const el = nodes[i];
+      if (!el) continue;
+      el.style.top = `${spans[i].top}px`;
+      el.style.height = `${spans[i].height}px`;
+    }
+  });
 
   // Legend-first wheel: GA list under the pointer → page → next chart's list
   // as the stack moves (mouse stays put).
@@ -725,9 +789,6 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   const rulerDomain: [number, number] = bufferDomain
     ?? (noPlotDomain || singleInstant ? defaultRange : [minTime!, maxTime!]);
   const rulerDisabled = (bufferSpan == null && noPlotDomain) || singleInstant;
-
-  const [internalZoomRange, setInternalZoomRange] = useState<[number, number] | null>(null);
-  const currentZoomRange = zoomRange !== undefined ? zoomRange : internalZoomRange;
 
   // Right edge pin (#341): handle at the domain edge keeps tracking it.
   // Left pin (fixed-in-time only): handle at domain min stays glued when older
@@ -1131,11 +1192,9 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     obs.observe(el);
     return () => obs.disconnect();
   }, [clearAnchorMs, activeRange]);
-  // One gutter for the charts that are actually open and on screen, so a
-  // collapsed chart or a GA that is scrolled away does not hold the plot back.
-  // Hidden GAs drop out of the name measurement. The drag delta is kept when
-  // that set changes, and then clamped to the clock and the open plot.
-  const shownBuckets = useMemo(() => displayBuckets.filter(g => {
+  // Shared gutter from every expanded chart (viewport ignored). Hidden legend
+  // rows drop out of the width measure but legend search does not.
+  const gutterBuckets = useMemo(() => displayBuckets.filter(g => {
     if (readChartCollapsed(chartKeyOf(g.key))) return false;
     if (headerGroupBy !== 'none') {
       for (const sec of outerSections) {
@@ -1143,7 +1202,6 @@ export const Visualizer: React.FC<VisualizerProps> = ({
         if (readChartCollapsed(chartKeyOf(`outer:${headerGroupBy}:${sec.key}`))) return false;
       }
     }
-    if (!embed && inViewKeys && !inViewKeys.has(g.key)) return false;
     return true;
   }).map(g => {
     const hiddenAddrs = new Set(hiddenAddressesInChart(
@@ -1154,20 +1212,39 @@ export const Visualizer: React.FC<VisualizerProps> = ({
       ...g.bucket,
       series: g.bucket.series.filter(s => !hiddenAddrs.has(s.address)),
     };
-  }), [displayBuckets, headerGroupBy, outerSections, inViewKeys, collapsedRev, hiddenRev, embed, chartKeyOf]);
-  const naturalGutter = useMemo(() => {
-    const needed = sharedLeftGutter(shownBuckets);
-    return embed || shownBuckets.length === 0 ? needed : needed + LEFT_EDGE_ICON_SLOT;
-  }, [shownBuckets, embed]);
-  const openGutter = useMemo(() => namesAndButtonsGutter(shownBuckets), [shownBuckets]);
-  const shownSig = shownBuckets.map(bucket =>
-    `${bucket.unit}:${bucket.isBinary ? 'b' : bucket.isEvents ? 'e' : bucket.isScenes ? 's' : 'm'}:${bucket.series.map(s => s.address).join(',')}`,
-  ).join('|');
-  const [seenShownSig, setSeenShownSig] = useState(shownSig);
-  if (seenShownSig !== shownSig) {
-    setSeenShownSig(shownSig);
-    setGutterWant(null);
-  }
+  }), [displayBuckets, headerGroupBy, outerSections, collapsedRev, hiddenRev, chartKeyOf]);
+
+  const gutterSeriesSig = useMemo(
+    () => gutterBuckets.map(b => b.series.map(s => s.address).join(',')).join('|'),
+    [gutterBuckets],
+  );
+  useLayoutEffect(() => {
+    const root = chartWrapperRef.current;
+    return () => {
+      if (root) chartListScrollHoldRef.current = root.scrollTop;
+    };
+  }, [gutterSeriesSig]);
+  useLayoutEffect(() => {
+    const root = chartWrapperRef.current;
+    if (root) root.scrollTop = chartListScrollHoldRef.current;
+  }, [gutterSeriesSig]);
+
+  const fittedGutter = useMemo(() => {
+    const needed = gaNameGutter(gutterBuckets);
+    return embed || gutterBuckets.length === 0 ? needed : needed + LEFT_EDGE_ICON_SLOT;
+  }, [gutterBuckets, embed]);
+
+  const legendSearchNarrows = useMemo(() => {
+    if (!legendSearch.trim()) return false;
+    const match = makeAnyTextMatcher(legendSearch);
+    return displayBuckets.some(g => {
+      const hiddenAddrs = new Set(hiddenAddressesInChart(
+        g.bucket.series.map(s => s.address),
+        chartKeyOf(g.key),
+      ));
+      return g.bucket.series.some(s => !hiddenAddrs.has(s.address) && !match(s.address, s.name));
+    });
+  }, [displayBuckets, legendSearch, chartKeyOf, hiddenRev]);
   // Cards fill the sheet edge-to-edge (and flush under the TimeBrush row).
   // A narrow window or iframe shrinks the gutter and the value band with it.
   const chartsPad = 0;
@@ -1175,27 +1252,67 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   // Same inset as the right clock: the header gap, then the scrollbar slot.
   const clockEdgePad = scrollbarWidth + clockGap;
   const dateMin = clockClearanceGutter(clockBox, clockGap, LEFT_EDGE_ICON_SLOT, CHART_CARD_INSET) + clockEdgePad;
-  const minGutter = Math.max(dateMin, scaleAndLegendFloor(shownBuckets));
+  const minGutter = Math.max(dateMin, scaleAndLegendFloor(gutterBuckets));
   const maxGutter = maxOpenPlotGutter(sheetInner, RIGHT_VALUE_BAND, MIN_PLOT_WIDTH);
   const leftGutter = sheetInner > 0
-    ? clampPlotGutter(gutterWant ?? naturalGutter, minGutter, maxGutter)
-    : Math.max(gutterWant ?? naturalGutter, minGutter);
-  const gutterLimitsRef = useRef({ natural: 0, min: 0, max: Number.POSITIVE_INFINITY, open: 0 });
+    ? clampPlotGutter(gutterWant ?? fittedGutter, minGutter, maxGutter)
+    : Math.max(gutterWant ?? fittedGutter, minGutter);
+  const gutterLimitsRef = useRef({ fitted: 0, min: 0, max: Number.POSITIVE_INFINITY });
   gutterLimitsRef.current = {
-    natural: naturalGutter,
+    fitted: fittedGutter,
     min: minGutter,
     max: sheetInner > 0 ? maxGutter : Number.POSITIVE_INFINITY,
-    open: openGutter,
   };
-  // pointerdown calls preventDefault, which suppresses the click that would
-  // have become dblclick. A second press, still within the click slop, fits.
+  // pointerdown must not preventDefault: that swallows the click that would
+  // have become dblclick, and capturing on the press drops the rule out from
+  // under the pointer. A second press, still within the click slop, fits.
+  // A click must not capture the pointer: capture drops the rule for a frame
+  // and the line vanishes. The drag is followed on the window instead.
+  // A click also must not remove the spacer's inline flex. That value is
+  // React's layout; without it the rule jumps to the sheet edge and stays.
   const fitGutterToNames = () => {
-    const { min, max, open } = gutterLimitsRef.current;
-    setGutterWant(clampPlotGutter(open, min, max));
+    const { min, max, fitted } = gutterLimitsRef.current;
+    startTransition(() => {
+      setGutterWant(clampPlotGutter(fitted, min, max));
+    });
   };
+  const applyGutterLiveChrome = useCallback((gutterPx: number) => {
+    const inner = Math.max(0, chartAreaWidth - 2 * CHART_CARD_INSET);
+    const fit = inner > 0
+      ? fitShareInsets(inner, gutterPx, 0, RIGHT_VALUE_BAND)
+      : { left: 0, rightLegend: 0, band: 0 };
+    const inset = chartsPad + CHART_CARD_INSET + fit.left;
+    const flex = `0 1 ${inset - chartsPad}px`;
+    headerGutterFlexRef.current?.style.setProperty('flex', flex);
+    plotGutterFlexRef.current?.style.setProperty('flex', flex);
+    plotSheetRef.current?.style.setProperty('--viz-left-gutter-live', `${gutterPx}px`);
+    publishGutterLive(gutterPx);
+  }, [chartAreaWidth, chartsPad]);
+  const flushGutterLivePaint = useCallback(() => {
+    gutterLiveRafRef.current = 0;
+    const px = gutterLivePendingRef.current;
+    if (px == null) return;
+    gutterLivePendingRef.current = null;
+    applyGutterLiveChrome(px);
+  }, [applyGutterLiveChrome]);
+  const scheduleGutterLive = useCallback((gutterPx: number) => {
+    gutterLivePendingRef.current = gutterPx;
+    if (gutterLiveRafRef.current) return;
+    gutterLiveRafRef.current = requestAnimationFrame(flushGutterLivePaint);
+  }, [flushGutterLivePaint]);
+  const commitGutterDrag = useCallback((px: number) => {
+    cancelAnimationFrame(gutterLiveRafRef.current);
+    gutterLiveRafRef.current = 0;
+    gutterLivePendingRef.current = null;
+    // Leave the inline flex in place. Removing it deletes the value React
+    // painted, and a same-width commit does not write it back, so the rule
+    // jumps to the sheet edge.
+    plotSheetRef.current?.style.removeProperty('--viz-left-gutter-live');
+    clearGutterLive();
+    setGutterWant(px);
+  }, []);
   const onGutterPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
-    e.preventDefault();
     e.stopPropagation();
     const prev = gutterClickRef.current;
     const now = performance.now();
@@ -1205,32 +1322,95 @@ export const Visualizer: React.FC<VisualizerProps> = ({
       && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) <= CLICK_SLOP
     ) {
       gutterClickRef.current = null;
+      e.preventDefault();
       fitGutterToNames();
       return;
     }
-    gutterDragRef.current = { x: e.clientX, y: e.clientY, base: leftGutter };
-    document.body.style.cursor = 'ew-resize';
-    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* pointer is already gone */ }
+    gutterDragRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      base: leftGutter,
+      captured: false,
+      headerFlex: headerGutterFlexRef.current?.style.flex ?? '',
+      plotFlex: plotGutterFlexRef.current?.style.flex ?? '',
+    };
+    const stop = () => {
+      gutterUnlistenRef.current?.();
+      gutterUnlistenRef.current = null;
+    };
+    stop();
+    const onMove = (ev: PointerEvent) => {
+      const drag = gutterDragRef.current;
+      if (!drag) return;
+      if (Math.hypot(ev.clientX - drag.x, ev.clientY - drag.y) <= CLICK_SLOP) return;
+      if (!drag.captured) {
+        drag.captured = true;
+        document.body.style.cursor = 'ew-resize';
+      }
+      ev.preventDefault();
+      const { min, max } = gutterLimitsRef.current;
+      scheduleGutterLive(clampPlotGutter(drag.base + (ev.clientX - drag.x), min, max));
+    };
+    const onUp = (ev: PointerEvent) => {
+      stop();
+      endGutterDragAt(ev.clientX, ev.clientY, ev.type === 'pointercancel');
+    };
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    gutterUnlistenRef.current = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  };
+  const endGutterDragAt = (clientX: number, clientY: number, cancelled: boolean) => {
+    const drag = gutterDragRef.current;
+    if (!drag) return;
+    gutterUnlistenRef.current?.();
+    gutterUnlistenRef.current = null;
+    gutterDragRef.current = null;
+    document.body.style.cursor = '';
+    const slop = Math.hypot(clientX - drag.x, clientY - drag.y) > CLICK_SLOP;
+    if (slop) {
+      const { min, max } = gutterLimitsRef.current;
+      const px = clampPlotGutter(
+        getGutterLive()
+          ?? gutterLivePendingRef.current
+          ?? drag.base + (clientX - drag.x),
+        min,
+        max,
+      );
+      commitGutterDrag(px);
+    } else {
+      cancelAnimationFrame(gutterLiveRafRef.current);
+      gutterLiveRafRef.current = 0;
+      gutterLivePendingRef.current = null;
+      // A click never overwrites flex. removeProperty would drop React's
+      // inline value and park the rule on the sheet's left edge.
+      if (drag.captured) {
+        const header = headerGutterFlexRef.current;
+        const plot = plotGutterFlexRef.current;
+        if (header) header.style.flex = drag.headerFlex;
+        if (plot) plot.style.flex = drag.plotFlex;
+        plotSheetRef.current?.style.removeProperty('--viz-left-gutter-live');
+        clearGutterLive();
+      }
+    }
+    if (!cancelled && Math.hypot(clientX - drag.x, clientY - drag.y) <= CLICK_SLOP) {
+      gutterClickRef.current = { t: performance.now(), x: clientX, y: clientY };
+    } else {
+      gutterClickRef.current = null;
+    }
   };
   const onGutterPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const drag = gutterDragRef.current;
     if (!drag) return;
-    // A click that has not left the slop must not pin the gutter. A queued
-    // drag update would otherwise land after the double-click fit and undo it.
     if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) <= CLICK_SLOP) return;
-    const { min, max } = gutterLimitsRef.current;
-    setGutterWant(clampPlotGutter(drag.base + (e.clientX - drag.x), min, max));
+    e.preventDefault();
   };
   const endGutterDrag = (e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = gutterDragRef.current;
-    if (!drag) return;
-    gutterDragRef.current = null;
-    document.body.style.cursor = '';
-    if (e.type !== 'pointercancel' && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) <= CLICK_SLOP) {
-      gutterClickRef.current = { t: performance.now(), x: e.clientX, y: e.clientY };
-    } else {
-      gutterClickRef.current = null;
-    }
+    endGutterDragAt(e.clientX, e.clientY, e.type === 'pointercancel');
   };
   const onGutterDoubleClick = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -1386,8 +1566,13 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   };
 
   const renderDisplayChart = (g: (typeof displayBuckets)[number]) => {
+    const plotSeries = filterLegendSeries(g.bucket.series, deferredLegendSearch);
+    if (plotSeries.length === 0) return null;
+    const plotBucket = !deferredLegendSearch.trim()
+      ? g.bucket
+      : { ...g.bucket, series: plotSeries };
     // A time click is answered from the series of the chart it happened in.
-    const handleTimeClick = (ms: number) => onTimeClick?.(ms, g.bucket.series.map(s => s.address));
+    const handleTimeClick = (ms: number) => onTimeClick?.(ms, plotBucket.series.map(s => s.address));
     const lockProps = {
       locked: g.locked,
       onToggleLock: () => toggleLock(g),
@@ -1424,7 +1609,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     // A live share keeps the scale owned here, so a drag cannot leave the live edge.
     const onZoom = bare && following ? undefined : setZoomRange;
     const marks = bare ? NO_MARKED_DOTS : visibleMarkedDots;
-    const addresses = g.bucket.series.map(s => s.address);
+    const addresses = plotBucket.series.map(s => s.address);
     const bareStrokes = bare ? shareStrokeColors(addresses, frame) : undefined;
     const paint = bare
       ? { ...(bareStrokes ? { strokeColors: bareStrokes } : {}), plainLegendDots: true as const }
@@ -1463,9 +1648,9 @@ export const Visualizer: React.FC<VisualizerProps> = ({
       },
     }), window.location.href).toString();
     const headerExtra = shareHref ? <ChartShareButton href={shareHref} /> : undefined;
-    const chart = g.bucket.isBinary ? (
+    const chart = plotBucket.isBinary ? (
       <TimelineChart
-        bucket={g.bucket} minTime={chartMinTime} maxTime={chartMaxTime}
+        bucket={plotBucket} minTime={chartMinTime} maxTime={chartMaxTime}
         showDots={seriesDots} showVlines={vlinesOn} autoFollow={autoFollow}
         onZoomRangeChange={onZoom} onResumeLive={resumeLive} onTimeClick={handleTimeClick}
         onMarkedDotClick={bare ? undefined : handleMarkedDotClick}
@@ -1483,9 +1668,9 @@ export const Visualizer: React.FC<VisualizerProps> = ({
         {...region}
         {...paint}
       />
-    ) : g.bucket.isScenes || g.bucket.isEvents ? (
+    ) : plotBucket.isScenes || plotBucket.isEvents ? (
       <EventDotsChart
-        bucket={g.bucket}
+        bucket={plotBucket}
         minTime={chartMinTime}
         maxTime={chartMaxTime}
         showVlines={vlinesOn}
@@ -1502,7 +1687,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
         markColorIndices={bare ? undefined : markColorIndices}
         heightKey={chartKeyOf(g.key)}
         collapseKey={chartKeyOf(g.key)}
-        mode={g.bucket.isScenes ? 'scenes' : 'events'}
+        mode={plotBucket.isScenes ? 'scenes' : 'events'}
         {...(bare ? {} : lockProps)}
         {...(bare ? {} : groupProps)}
         headerExtra={headerExtra}
@@ -1511,7 +1696,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
       />
     ) : (
       <MixedChart
-        bucket={g.bucket} minTime={chartMinTime} maxTime={chartMaxTime}
+        bucket={plotBucket} minTime={chartMinTime} maxTime={chartMaxTime}
         leftGutter={bare ? undefined : leftGutter} heightKey={chartKeyOf(g.key)} collapseKey={chartKeyOf(g.key)}
         stepped={steppedOn} showDots={seriesDots} showVlines={vlinesOn} autoFollow={autoFollow}
         onZoomRangeChange={onZoom}
@@ -1700,42 +1885,109 @@ export const Visualizer: React.FC<VisualizerProps> = ({
             {/* One row: left gutter spacer, pan & zoom timeline over the plot
                 area (#308), clocks over the gutter and the current-value band.
                 Same height as the telegram-list column header. */}
-            <div style={{
-              height: TABLE_BAR_H,
-              boxSizing: 'border-box',
-              display: 'flex',
-              alignItems: 'center',
-              borderBottom: '1px solid var(--border-color)',
-              flexShrink: 0,
-              position: 'relative',
-            }}>
+            <div
+              data-search-rule={legendSearch.length === 0 ? 'idle' : legendSearchNarrows ? 'narrows' : 'typed'}
+              style={{
+                height: TABLE_BAR_H,
+                boxSizing: 'border-box',
+                display: 'flex',
+                alignItems: 'center',
+                borderBottom: `1px solid ${legendSearchRuleColor(legendSearch, legendSearchNarrows)}`,
+                flexShrink: 0,
+                position: 'relative',
+              }}
+            >
               <div
+                ref={headerGutterFlexRef}
                 style={{
-                  // Date/time sits as far from the left edge as the right clock
-                  // sits from the right edge. The icon slot stays on the
-                  // TimeBrush so Rewind and Pause never meet the clock.
+                  // Top: left TimeBrush clock. Bottom: legend-GA search (Focus /
+                  // Filter category field). Icon slot keeps both clear of the
+                  // Rewind / Pause overhang on the brush track.
                   flex: `0 1 ${rulerLeftInset - chartsPad}px`,
                   minWidth: 0,
                   overflow: 'hidden',
-                  display: 'flex', alignItems: 'center', justifyContent: 'flex-start',
-                  gap: '0.35rem',
+                  alignSelf: 'stretch',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'space-between',
+                  gap: '0.15rem',
+                  padding: '0.2rem 0 0.2rem',
                   paddingLeft: clockEdgePad,
+                  boxSizing: 'border-box',
                 }}
               >
-                <span
-                  title={clearAnchorMs != null
-                    ? 'Buffer cleared — last newest telegram'
-                    : 'Left TimeBrush handle'}
-                  style={{ minWidth: 0, overflow: 'hidden', textAlign: 'right' }}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'flex-start',
+                    gap: '0.35rem',
+                    minWidth: 0,
+                    minHeight: 0,
+                  }}
                 >
-                  <span ref={clockRef} style={{ display: 'inline-block', whiteSpace: 'nowrap' }}>
-                    <DateTimeInline
-                      timestamp={clearAnchorMs ?? activeRange[0]}
-                      style={{ fontSize: '0.72rem' }}
-                    />
+                  <span
+                    title={clearAnchorMs != null
+                      ? 'Buffer cleared — last newest telegram'
+                      : 'Left TimeBrush handle'}
+                    style={{ minWidth: 0, overflow: 'hidden', textAlign: 'right' }}
+                  >
+                    <span ref={clockRef} style={{ display: 'inline-block', whiteSpace: 'nowrap' }}>
+                      <DateTimeInline
+                        timestamp={clearAnchorMs ?? activeRange[0]}
+                        style={{ fontSize: '0.72rem' }}
+                      />
+                    </span>
                   </span>
-                </span>
-                <div aria-hidden style={{ width: LEFT_EDGE_ICON_SLOT, flex: `0 0 ${LEFT_EDGE_ICON_SLOT}px`, marginLeft: 'auto' }} />
+                  <div aria-hidden style={{ width: LEFT_EDGE_ICON_SLOT, flex: `0 0 ${LEFT_EDGE_ICON_SLOT}px`, marginLeft: 'auto' }} />
+                </div>
+                <div
+                  data-filter-search-row=""
+                  data-legend-ga-search=""
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.35rem',
+                    minWidth: 0,
+                  }}
+                >
+                  <div style={{
+                    flex: 1,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.35rem',
+                    background: 'var(--bg-tag)',
+                    border: '1px solid var(--border-color)',
+                    borderRadius: '6px',
+                    padding: '0.2rem 0.45rem',
+                    transition: 'border-color 0.2s',
+                    minWidth: 0,
+                    height: '1.7rem',
+                    boxSizing: 'border-box',
+                  }}>
+                    <Filter size={12} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
+                    <RecentTextField
+                      value={legendSearch}
+                      onChange={setLegendSearchText}
+                      recentKey={LEGEND_SEARCH_RECENT_KEY}
+                      placeholder="filter..."
+                      aria-label="Search legend group addresses"
+                      style={{
+                        background: 'transparent',
+                        border: 'none',
+                        outline: 'none',
+                        color: 'var(--text-main)',
+                        fontSize: '0.75rem',
+                        fontFamily: 'inherit',
+                        lineHeight: 1.2,
+                        padding: 0,
+                        flex: 1,
+                        minWidth: 0,
+                      }}
+                    />
+                  </div>
+                  <div aria-hidden style={{ width: LEFT_EDGE_ICON_SLOT, flex: `0 0 ${LEFT_EDGE_ICON_SLOT}px` }} />
+                </div>
               </div>
 
               <div style={{ flex: 1, minWidth: 0, position: 'relative', alignSelf: 'stretch' }}>
@@ -1807,11 +2059,12 @@ export const Visualizer: React.FC<VisualizerProps> = ({
                 zIndex: 4,
               }}
             >
-              <div style={{ flex: `0 1 ${rulerLeftInset - chartsPad}px`, minWidth: 0 }} />
+              <div ref={plotGutterFlexRef} style={{ flex: `0 1 ${rulerLeftInset - chartsPad}px`, minWidth: 0 }} />
               <div style={{ flex: 1, minWidth: 0, position: 'relative' }}>
                 {plotRuleSpans.map((span, i) => (
                   <div
                     key={i}
+                    ref={(el) => { plotRuleNodesRef.current[i] = el; }}
                     {...(i === 0 ? {
                       role: 'separator' as const,
                       'aria-orientation': 'vertical' as const,
@@ -1835,6 +2088,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
                       cursor: 'ew-resize',
                       pointerEvents: 'auto',
                       touchAction: 'none',
+                      userSelect: 'none',
                     }}
                   >
                     <div

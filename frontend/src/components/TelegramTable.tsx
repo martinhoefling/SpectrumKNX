@@ -8614,6 +8614,15 @@ button.tt-context-edge-slot[data-context-side-on] {
   opacity: 1;
   pointer-events: auto;
 }
+/* Idle row ±: dim via filter so it multiplies with edge-slot opacity
+   (hidden stays hidden; row-hover idle edges match other idle buttons). */
+button[data-context-flag]:not([data-context-side-on]) {
+  filter: opacity(var(--tt-context-idle-opacity, 1));
+}
+button[data-context-flag]:not([data-context-side-on]):hover,
+button[data-context-flag]:not([data-context-side-on]):focus-visible {
+  filter: none;
+}
 ${ROW_OUTLINE_FLASH_CSS}
 .log-row > .${ROW_OUTLINE_FLASH_CLASS} {
   position: absolute;

@@ -6,6 +6,7 @@ import { useValuehelpField } from '../hooks/useValuehelpField';
 import { selectAllMouseDown, selectInputText } from '../utils/selectInputText';
 import { FieldClearSlot } from './FieldClearButton';
 import { SuggestionList, type SuggestionRow } from './SuggestionList';
+import { makeTextMatcher } from '../utils/quickFilter';
 
 interface Props {
   value: string;
@@ -37,8 +38,9 @@ interface Props {
 }
 
 function matchesQuery(o: FilterOption, q: string) {
-  if (!q) return true;
-  return (o.address ?? '').toLowerCase().includes(q) || (o.name ?? '').toLowerCase().includes(q);
+  if (!q.trim()) return true;
+  const match = makeTextMatcher(q);
+  return match(o.address ?? '') || match(o.name ?? '');
 }
 
 function rankOption(o: FilterOption, q: string) {

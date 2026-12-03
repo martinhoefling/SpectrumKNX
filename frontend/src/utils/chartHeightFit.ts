@@ -1,6 +1,7 @@
-import { useEffect, useId, useRef, type MouseEvent as ReactMouseEvent } from 'react';
+import { useEffect, useId, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { applyFitKeepTotalWidth } from './fitTelegramColumnWidth';
 import { MIN_CHART_HEIGHT } from './chartHeight';
+import { CLICK_SLOP } from './chartPointer';
 
 /**
  * Double-click on a chart's vertical resize handle, same split as a telegram
@@ -124,5 +125,136 @@ export function useChartHeightFit(opts: {
       e.stopPropagation();
       fitChartHeights(key, chartFitGesture(e));
     },
+  };
+}
+
+const HEIGHT_DOUBLE_MS = 500;
+
+function pointerOver(el: HTMLElement, x: number, y: number): boolean {
+  const r = el.getBoundingClientRect();
+  return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+}
+
+/**
+ * Drag the chart-height handle. A click must not capture the pointer: capture
+ * drops :hover and the hairline vanishes. Moves are followed on the window, and
+ * `preventDefault` waits until the pointer leaves the click slop so a
+ * double-click still fits the chart.
+ */
+export function useChartResizeGesture(opts: {
+  height: () => number;
+  clamp: (next: number) => number;
+  onHeight: (next: number) => void;
+  onCommit: (height: number) => void;
+  onFit: (e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; preventDefault(): void; stopPropagation(): void }) => void;
+}): {
+  resizing: boolean;
+  hot: boolean;
+  onPointerDown: (e: ReactPointerEvent<HTMLDivElement>) => void;
+  onPointerMove: (e: ReactPointerEvent<HTMLDivElement>) => void;
+  onPointerUp: (e: ReactPointerEvent<HTMLDivElement>) => void;
+  onPointerCancel: (e: ReactPointerEvent<HTMLDivElement>) => void;
+  onPointerLeave: (e: ReactPointerEvent<HTMLDivElement>) => void;
+} {
+  const optsRef = useRef(opts);
+  optsRef.current = opts;
+  const dragRef = useRef<{ x: number; y: number; h: number; el: HTMLDivElement } | null>(null);
+  const clickRef = useRef<{ t: number; x: number; y: number } | null>(null);
+  const unlistenRef = useRef<(() => void) | null>(null);
+  const [resizing, setResizing] = useState(false);
+  const [hot, setHot] = useState(false);
+
+  const stopListen = () => {
+    unlistenRef.current?.();
+    unlistenRef.current = null;
+  };
+
+  useEffect(() => stopListen, []);
+
+  const finishAt = (clientX: number, clientY: number, cancelled: boolean) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    stopListen();
+    dragRef.current = null;
+    setResizing(false);
+    const moved = Math.hypot(clientX - drag.x, clientY - drag.y) > CLICK_SLOP;
+    if (!moved && !cancelled) {
+      clickRef.current = { t: performance.now(), x: clientX, y: clientY };
+    } else {
+      clickRef.current = null;
+      if (moved) optsRef.current.onCommit(optsRef.current.clamp(drag.h + (clientY - drag.y)));
+    }
+    setHot(!cancelled && pointerOver(drag.el, clientX, clientY));
+  };
+
+  // The handle is 7px tall. Following the pointer on the window keeps a drag
+  // alive after it leaves that strip, without setPointerCapture — capture is
+  // what drops :hover and hides the hairline on a plain click.
+  const listen = () => {
+    stopListen();
+    const onMove = (e: PointerEvent) => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) <= CLICK_SLOP) return;
+      e.preventDefault();
+      setResizing(true);
+      optsRef.current.onHeight(optsRef.current.clamp(drag.h + (e.clientY - drag.y)));
+    };
+    const onUp = (e: PointerEvent) => finishAt(e.clientX, e.clientY, e.type === 'pointercancel');
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    unlistenRef.current = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  };
+
+  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    const prev = clickRef.current;
+    const now = performance.now();
+    if (
+      prev
+      && now - prev.t <= HEIGHT_DOUBLE_MS
+      && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) <= CLICK_SLOP
+    ) {
+      clickRef.current = null;
+      e.preventDefault();
+      optsRef.current.onFit(e);
+      return;
+    }
+    dragRef.current = { x: e.clientX, y: e.clientY, h: optsRef.current.height(), el: e.currentTarget };
+    setHot(true);
+    listen();
+  };
+
+  const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) <= CLICK_SLOP) return;
+    e.preventDefault();
+  };
+
+  const finish = (e: ReactPointerEvent<HTMLDivElement>) => {
+    finishAt(e.clientX, e.clientY, e.type === 'pointercancel');
+  };
+
+  const onPointerLeave = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (dragRef.current) return;
+    if (pointerOver(e.currentTarget, e.clientX, e.clientY)) return;
+    setHot(false);
+  };
+
+  return {
+    resizing,
+    hot,
+    onPointerDown,
+    onPointerMove,
+    onPointerUp: finish,
+    onPointerCancel: finish,
+    onPointerLeave,
   };
 }

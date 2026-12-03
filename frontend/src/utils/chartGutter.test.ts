@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import {
   LABEL_GUTTER, MAX_LABEL_GUTTER, MIN_METRIC_LEGEND, MIN_PLOT_WIDTH,
   clampPlotGutter, clockClearanceGutter, fitShareInsets, gutterWidthFor, labelGutterWidth,
-  legendContentWidth, maxOpenPlotGutter, metricAxisWidth, metricLegendWidth,
+  gaNameGutter, legendContentWidth, maxOpenPlotGutter, metricAxisWidth, metricLegendWidth,
   namesAndButtonsGutter, scaleAndLegendFloor, sharedLeftGutter,
   LEGEND_BUTTON_STRIP, MIN_LEGEND_BESIDE_SCALE,
 } from './chartGutter';
@@ -94,6 +94,14 @@ test('the label gutter grows with the longest GA name, within limits (#521)', ()
   expect(labelGutterWidth(named('x'.repeat(80)), measure)).toBe(MAX_LABEL_GUTTER);
   // without a canvas: the fixed minimum
   expect(labelGutterWidth(named('Wohnzimmer Deckenlicht Status'), () => null)).toBe(LABEL_GUTTER);
+});
+
+test('the auto gutter fits full GA names but not the action-button strip', () => {
+  const timeline = bucket({ isBinary: true, series: named('Licht', 'x'.repeat(80)) });
+  expect(gaNameGutter([timeline], measure)).toBe(80 * 7 + 40);
+  expect(namesAndButtonsGutter([timeline], measure)).toBe(gaNameGutter([timeline], measure) + LEGEND_BUTTON_STRIP);
+  const metrics = bucket({ series: named('x'.repeat(40)).map(s => ({ ...s, data: [23.4] })) });
+  expect(gaNameGutter([metrics], measure)).toBe(40 * 7 + 40 + 65);
 });
 
 test('a double-click fit keeps every GA name and the action buttons, with no ellipsis cap', () => {

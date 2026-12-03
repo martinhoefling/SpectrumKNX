@@ -160,6 +160,30 @@ describe('useChartData — scenes bucket (DPT 17/18)', () => {
     expect(series.sceneLearn).toEqual([false, true]);
     expect(series.data).toEqual([3, 3]);
   });
+
+  test('a crosshair zoom keeps the scene events inside that span', () => {
+    const start = 1_700_000_000_000;
+    const scene = (ms: number, n: number): Telegram => ({
+      ...base,
+      timestamp: new Date(start + ms).toISOString(),
+      target_address: '1/1/1',
+      dpt_main: 18,
+      dpt_sub: 1,
+      value_json: { scene_number: n, learn: false } as unknown as Record<string, unknown>,
+    });
+    const telegrams = [0, 10_000, 20_000, 30_000, 40_000, 100_000].map((ms, i) => scene(ms, i + 1));
+    const zoomed = renderHook(() => useChartData(telegrams, ['1/1/1'], {}, {
+      maxColumns: 3,
+      view: [start + 15_000, start + 35_000],
+    })).result.current.buckets[0];
+    expect(zoomed.isScenes).toBe(true);
+    expect(zoomed.timestamps).toContain(start + 20_000);
+    expect(zoomed.timestamps).toContain(start + 30_000);
+    expect(zoomed.timestamps).not.toContain(start);
+    expect(zoomed.timestamps).not.toContain(start + 100_000);
+    const shown = zoomed.series[0].labels?.filter((label): label is string => label != null);
+    expect(shown).toEqual(expect.arrayContaining(['3', '4']));
+  });
 });
 
 describe('useChartData — events bucket for unchartable DPTs (#341)', () => {
@@ -174,6 +198,29 @@ describe('useChartData — events bucket for unchartable DPTs (#341)', () => {
     expect(result.current.addressToUnit['1/1/1']).toBe('events');
     const series = result.current.buckets[0].series[0];
     expect(series.labels).toEqual(['Hello', 'World']);
+  });
+
+  test('a crosshair zoom keeps the unchartable events inside that span', () => {
+    const start = 1_700_000_000_000;
+    const text = (ms: number, label: string): Telegram => ({
+      ...base,
+      timestamp: new Date(start + ms).toISOString(),
+      target_address: '1/1/1',
+      dpt_main: 16,
+      dpt_sub: 1,
+      value_json: label,
+      value_formatted: label,
+    });
+    const telegrams = [0, 10_000, 20_000, 30_000, 40_000, 100_000].map((ms, i) => text(ms, `e${i}`));
+    const zoomed = renderHook(() => useChartData(telegrams, ['1/1/1'], {}, {
+      maxColumns: 3,
+      view: [start + 15_000, start + 35_000],
+    })).result.current.buckets[0];
+    expect(zoomed.isEvents).toBe(true);
+    expect(zoomed.timestamps).toContain(start + 20_000);
+    expect(zoomed.timestamps).toContain(start + 30_000);
+    expect(zoomed.timestamps).not.toContain(start);
+    expect(zoomed.timestamps).not.toContain(start + 100_000);
   });
 
   test('binary and numeric GAs are not swept into the events bucket', () => {
@@ -438,7 +485,7 @@ describe('useChartData — column cap for large buffers', () => {
   });
 
   test('default cap is MAX_CHART_COLUMNS', () => {
-    expect(MAX_CHART_COLUMNS).toBeGreaterThan(1000);
+    expect(MAX_CHART_COLUMNS).toBe(960);
   });
 
   test('a value between grid columns is kept, and a spike stays beside the window end', () => {

@@ -227,7 +227,7 @@ describe('ChartLegendRow actions', () => {
       fireEvent.mouseEnter(row);
       const hoveredDock = row.querySelector('[data-legend-actions-dock]') as HTMLElement;
       expect(hoveredDock).toBeTruthy();
-      expect(hoveredDock.style.right).toBe('0px');
+      expect(hoveredDock.style.right).toBe('8px');
       expect(flyoutIn()).toBeNull();
       fireEvent.mouseLeave(row);
       expect(row.querySelector('[data-legend-actions-dock]')).toBeNull();

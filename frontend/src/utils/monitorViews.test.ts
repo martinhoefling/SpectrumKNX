@@ -6,6 +6,7 @@ import {
   additionalListCount,
   addView,
   canDeleteView,
+  ensureListQfDelta,
   defaultListViewState,
   defaultVisibleColumns,
   defaultVisuViewState,
@@ -254,6 +255,44 @@ describe('addView', () => {
     cfg.order.push('x');
     expect(findView(c, FIXED_LIST_ID)!.list!.columnConfig.order).toEqual(['time', 'value']);
   });
+
+  test('a new list owns an empty Quick-Filter Δt window', () => {
+    const base = seedMonitorCatalog();
+    const fixed = findView(base, FIXED_LIST_ID)!;
+    const withWindow = updateView(base, FIXED_LIST_ID, {
+      list: {
+        ...fixed.list!,
+        quickFilter: { ...fixed.list!.quickFilter, deltaBeforeMs: 800, deltaAfterMs: 400, deltaEnabled: false },
+      },
+    });
+    const c = addView(withWindow, 'list');
+    const added = findView(c, c.activeViewId)!.list!.quickFilter;
+    expect(added.deltaBeforeMs).toBe(0);
+    expect(added.deltaAfterMs).toBe(0);
+    expect(added.deltaEnabled).toBe(true);
+    expect(findView(c, FIXED_LIST_ID)!.list!.quickFilter.deltaBeforeMs).toBe(800);
+  });
+});
+
+describe('ensureListQfDelta', () => {
+  test('fills lists that do not own a window and leaves owned ones', () => {
+    const base = seedMonitorCatalog();
+    const fixed = findView(base, FIXED_LIST_ID)!;
+    const owned = updateView(base, FIXED_LIST_ID, {
+      list: {
+        ...fixed.list!,
+        quickFilter: { ...fixed.list!.quickFilter, deltaBeforeMs: 10, deltaAfterMs: 20, deltaEnabled: false },
+      },
+    });
+    const next = ensureListQfDelta(owned, { beforeMs: 500, afterMs: 250, enabled: true });
+    expect(findView(next, FIXED_LIST_ID)!.list!.quickFilter).toMatchObject({
+      deltaBeforeMs: 10, deltaAfterMs: 20, deltaEnabled: false,
+    });
+    expect(findView(next, PROTECTED_LIST_ID)!.list!.quickFilter).toMatchObject({
+      deltaBeforeMs: 500, deltaAfterMs: 250, deltaEnabled: true,
+    });
+    expect(ensureListQfDelta(next, { beforeMs: 1, afterMs: 1, enabled: false })).toBe(next);
+  });
 });
 
 describe('renameView', () => {
@@ -436,6 +475,7 @@ describe('sanitizeMonitorCatalog', () => {
     expect(Object.keys(l.quickFilter.patterns)).toEqual(['source']);
     expect(l.quickFilter.columnEnabled.type).toBe(false);
     expect(l.quickFilter.columnEnabled.time).toBe(true);
+    expect(l.quickFilter.deltaBeforeMs).toBeUndefined();
     expect(l.focusFilterGas).toEqual(['1/1/1']);
     expect(l.listFollow).toBe(true);
     const v = findView(c, 'v')!.visu!;

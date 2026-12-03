@@ -99,6 +99,7 @@ import {
   liftLeavesToAssociationBranches,
   mergeAssociationLeafMaps,
 } from '../utils/filterProjectTrees';
+import { makeAnyTextMatcher } from '../utils/quickFilter';
 import type { BuildingData } from './BuildingOverlay';
 import type { Telegram } from '../hooks/useWebSocket';
 import { EventTypeLabel } from './EventTypeLabel';
@@ -374,11 +375,12 @@ function addressQueryHides(
   query: string,
   keep: (address: string) => boolean,
 ): boolean {
-  if (!query) return false;
+  if (!query.trim()) return false;
+  const match = makeAnyTextMatcher(query);
   return leaves.some(leaf => {
     const address = leaf.address ?? '';
     if (!address || !keep(address)) return false;
-    return !address.toLowerCase().includes(query) && !(leaf.name ?? '').toLowerCase().includes(query);
+    return !match(address, leaf.name ?? '');
   });
 }
 
@@ -1732,9 +1734,15 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
     () => (building ? buildFunctionTree(building, options.targets) : []),
     [building, options.targets],
   );
-  const sourceQ = sourceChrome.search.toLowerCase();
-  const targetQ = targetChrome.search.toLowerCase();
-  const dptQ = dptChrome.search.toLowerCase();
+  const sourceQ = sourceChrome.search;
+  const targetQ = targetChrome.search;
+  const dptQ = dptChrome.search;
+  const sourceMatch = useMemo(() => makeAnyTextMatcher(sourceQ), [sourceQ]);
+  const targetMatch = useMemo(() => makeAnyTextMatcher(targetQ), [targetQ]);
+  const dptMatch = useMemo(() => makeAnyTextMatcher(dptQ), [dptQ]);
+  const sourceSearchActive = sourceQ.trim().length > 0;
+  const targetSearchActive = targetQ.trim().length > 0;
+  const dptSearchActive = dptQ.trim().length > 0;
 
   const listedSources = useMemo(
     () => mergeFocusEntries(
@@ -1918,11 +1926,9 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
 
   const filteredDpts = useMemo(() =>
     options.dpts.filter(d =>
-      !dptQ
-      || d.label?.toLowerCase().includes(dptQ)
-      || dptKey(d.main!, d.sub).includes(dptQ)
-      || (d.main != null && dptWidthLabel(d.main).toLowerCase().includes(dptQ))
-    ), [options.dpts, dptQ]);
+      !dptSearchActive
+      || dptMatch(d.label ?? '', dptKey(d.main!, d.sub), d.main != null ? dptWidthLabel(d.main) : '')
+    ), [options.dpts, dptSearchActive, dptMatch]);
 
   // Every filter-set instance always exposes Source / Target / Type / DPT.
   // Empty option lists (no ETS project yet) still show the category chrome;
@@ -1982,9 +1988,9 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
       )
       : listedSources;
     return listed
-      .filter(s => !sourceQ || s.address?.toLowerCase().includes(sourceQ) || s.name?.toLowerCase().includes(sourceQ))
+      .filter(s => !sourceSearchActive || sourceMatch(s.address ?? '', s.name ?? ''))
       .sort((a, b) => compareKnxAddress(a.address ?? '', b.address ?? ''));
-  }, [listedSources, sourceChrome.checkedOnly, sourceKept, sourceQ]);
+  }, [listedSources, sourceChrome.checkedOnly, sourceKept, sourceSearchActive, sourceMatch]);
   const sourceReserveNameLine = useMemo(() => anyHasName(filteredSources), [filteredSources]);
   const filteredTargets = useMemo(() => {
     const listed = targetChrome.checkedOnly
@@ -1994,9 +2000,9 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
       )
       : listedTargets;
     return listed
-      .filter(s => !targetQ || s.address?.toLowerCase().includes(targetQ) || s.name?.toLowerCase().includes(targetQ))
+      .filter(s => !targetSearchActive || targetMatch(s.address ?? '', s.name ?? ''))
       .sort((a, b) => compareKnxAddress(a.address ?? '', b.address ?? ''));
-  }, [listedTargets, targetChrome.checkedOnly, targetKept, targetQ]);
+  }, [listedTargets, targetChrome.checkedOnly, targetKept, targetSearchActive, targetMatch]);
   const targetReserveNameLine = useMemo(() => anyHasName(filteredTargets), [filteredTargets]);
   const sourceCompactReady = sourceChrome.checkedOnly || editingFilters.sources.length > 0;
   const targetCompactReady = targetChrome.checkedOnly || editingFilters.targets.length > 0;
@@ -2877,13 +2883,11 @@ export const FilterPanel = memo(forwardRef<FilterPanelHandle, FilterPanelProps>(
     }
     return addressQueryHides(filteredTargets, targetQ, keepTargetLeaf);
   })();
-  const dptSearchNarrows = !!dptQ && options.dpts.some(d => {
+  const dptSearchNarrows = dptSearchActive && options.dpts.some(d => {
     if (d.main == null) return false;
     const key = dptKey(d.main, d.sub);
     if (!keepDptLeaf(key)) return false;
-    return !(d.label ?? '').toLowerCase().includes(dptQ)
-      && !key.includes(dptQ)
-      && !dptWidthLabel(d.main).toLowerCase().includes(dptQ);
+    return !dptMatch(d.label ?? '', key, dptWidthLabel(d.main));
   });
   const sourceSearchRule = searchRuleOf(sourceChrome.search, sourceSearchNarrows);
   const targetSearchRule = searchRuleOf(targetChrome.search, targetSearchNarrows);

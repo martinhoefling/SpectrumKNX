@@ -1,5 +1,5 @@
 /* eslint-disable react-hooks/refs -- uPlot draw hooks read the latest series after render */
-import React, { useEffect, useRef, useLayoutEffect, useState, useMemo } from 'react';
+import React, { useCallback, useEffect, useRef, useLayoutEffect, useState, useMemo } from 'react';
 import UplotReact from 'uplot-react';
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
@@ -23,11 +23,14 @@ import {
 } from './ChartHoverTimePill';
 import { PinnedTimeAxis } from './PinnedTimeAxis';
 import { OverflowScrollport } from './FloatingScrollArea';
+import { useClearHoverOnBlur } from '../utils/clearHoverOnBlur';
 import { applyWheelScrollY } from '../utils/wheelScroll';
 import { allocateChartSeriesColors } from '../utils/seriesColors';
 import { useTargetColors } from '../utils/targetColors';
 import { spansMultipleDays, formatAxisTime, formatFullTime } from '../utils/timeFormat';
 import { fitShareInsets, labelGutterWidth, legendContentWidth } from '../utils/chartGutter';
+import { useLiveGutterPlot, type LiveGutterLayout } from '../hooks/useLiveGutterPlot';
+import { cssLiveGutter, cssLiveGutterMinus } from '../utils/liveGutterCss';
 import { observeContentBox } from '../utils/observeContentBox';
 import { TEXT_TONE, type TextTone } from '../utils/chartChrome';
 import type { ChartBandMode, LegendPlace } from '../utils/viewUrl';
@@ -35,7 +38,7 @@ import {
   readChartCollapsed,
   writeChartCollapsed,
 } from '../utils/chartCollapsed';
-import { CHART_HEIGHT_HANDLE_TITLE, useChartHeightFit } from '../utils/chartHeightFit';
+import { CHART_HEIGHT_HANDLE_TITLE, useChartHeightFit, useChartResizeGesture } from '../utils/chartHeightFit';
 import { floorDataIdx } from '../utils/chartCursor';
 import { getChartLive, subscribeChartScale } from '../utils/chartLiveScale';
 import { isRightSideHoverActive } from '../utils/rightSideHoverSync';
@@ -349,12 +352,24 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
 
   const clearGaHighlight = () => {
     legendHoverIdxRef.current = -1;
-    if (hotSeriesIdxRef.current !== -1) {
+    const hadLane = hotSeriesIdxRef.current !== -1;
+    if (hadLane) {
       hotSeriesIdxRef.current = -1;
       setHotSeriesIdx(-1);
+      plotRef.current?.redraw();
     }
-    plotRef.current?.redraw();
   };
+
+  useClearHoverOnBlur(() => {
+    pointerOverRef.current = false;
+    clearGaHighlight();
+    clearHoverTime();
+  });
+
+  const setLegendRowHoverRef = useRef<(sIdx: number, hovering: boolean) => void>(() => {});
+  const onLegendRowHover = useCallback((sIdx: number, hovering: boolean) => {
+    setLegendRowHoverRef.current(sIdx, hovering);
+  }, []);
 
   const setLegendRowHover = (sIdx: number, hovering: boolean) => {
     if (hovering) pointerOverRef.current = true;
@@ -368,6 +383,7 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
       setHotSeriesIdx(-1);
     }
   };
+  setLegendRowHoverRef.current = setLegendRowHover;
 
   useEffect(() => {
     plotRef.current?.redraw();
@@ -412,14 +428,26 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
   // Chart height (#185). Never resized: the standard height. A drag stays
   // between one GA and every GA. The drag ref is filled in once the lanes exist.
   const [userHeight, setUserHeight] = useState<number | null>(() => (heightKey ? readChartHeight(heightKey) : null));
-  const dragRef = useRef<{ startY: number; startHeight: number } | null>(null);
-  const [resizing, setResizing] = useState(false);
   const bandFloor = bandMin ?? RIGHT_VALUE_BAND;
   // Preferred gutter and band apply while the window has room. A smaller
   // browser or iframe shrinks them so the card never forces a minimum width.
   const wantedBand = bandMode === 'chart' ? 8 : flowBand ? width : bandFloor;
   const fit = fitShareInsets(width, legendSpan, legendRight, wantedBand);
   const LEFT_GUTTER = fit.left;
+  const usesSharedGutter = leftGutter != null && legendOutsideLeft;
+  const legendWidthLive = usesSharedGutter && !embedded && legendPlace === 'left'
+    ? (flowBand ? cssLiveGutter(LEFT_GUTTER) : cssLiveGutterMinus(LEFT_GUTTER, 4))
+    : undefined;
+  const liveGutterLayoutRef = useRef<LiveGutterLayout>({
+    width: 0, legendRight: 0, wantedBand: 0, leftAxisIdx: 1, usesSharedGutter: false,
+  });
+  liveGutterLayoutRef.current = {
+    width,
+    legendRight,
+    wantedBand,
+    leftAxisIdx: 1,
+    usesSharedGutter,
+  };
   const bandPad = fit.band;
   const rightPad = bandPad + fit.rightLegend;
 
@@ -457,23 +485,15 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
     },
   });
 
-  const handleResizeStart = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-    dragRef.current = { startY: e.clientY, startHeight: viewportHeight };
-    setResizing(true);
-  };
-  const handleResizeMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    if (!drag) return;
-    setUserHeight(clampChartSpan(drag.startHeight + e.clientY - drag.startY, oneGaHeight, allGaHeight));
-  };
-  const handleResizeEnd = () => {
-    if (!dragRef.current) return;
-    dragRef.current = null;
-    setResizing(false);
-    if (heightKey && userHeight !== null) writeChartHeight(heightKey, userHeight, heightBounds);
-  };
+  const resize = useChartResizeGesture({
+    height: () => viewportHeightRef.current,
+    clamp: (next) => clampChartSpan(next, oneGaHeight, allGaHeight),
+    onHeight: setUserHeight,
+    onCommit: (height) => {
+      if (heightKey) writeChartHeight(heightKey, height, heightBounds);
+    },
+    onFit: onFitHeight.onDoubleClick,
+  });
   // minTime/maxTime are left out: they are applied with setScale below, so a
   // right edge that follows the clock does not rebuild the chart every second.
   const structureKey = [
@@ -484,10 +504,11 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
   const writeLegend = (u: uPlot) => {
     const hovering = !isRightSideHoverActive() && (u.cursor.left ?? -1) >= 0;
     const overThisCard = pointerOverRef.current;
-    const nextPill = overThisCard && hovering ? hoverTimeFromCursor(u) : null;
+    const active = overThisCard && hovering;
+    const nextPill = active ? hoverTimeFromCursor(u) : null;
     // The telegram preceding the hovered time, not the nearest one: uPlot's
     // own cursor.idx can round up to a telegram that came after it.
-    const idx = hovering ? floorDataIdx(u.data[0] as number[], u.posToVal(u.cursor.left!, 'x')) : null;
+    const idx = active ? floorDataIdx(u.data[0] as number[], u.posToVal(u.cursor.left!, 'x')) : null;
     commitHover(idx, nextPill);
     if (!overThisCard) {
       if (hotSeriesIdxRef.current !== -1 || legendHoverIdxRef.current >= 0) clearGaHighlight();
@@ -800,17 +821,40 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
     axisPlotRef.current?.setScale('x', scale);
   };
 
-  useLayoutEffect(() => {
+  const applyVisibleXScaleRef = useRef<() => void>(() => {});
+  applyVisibleXScaleRef.current = () => {
     const live = getChartLive();
     const minMs = live?.[0] ?? minTime;
     const maxMs = live?.[1] ?? maxTime;
     if (minMs == null || maxMs == null) return;
+    applyXScaleRef.current(minMs, maxMs);
+  };
+
+  useLayoutEffect(() => {
+    applyVisibleXScaleRef.current();
+  }, [minTime, maxTime, data]);
+
+  // Crosshair zoom resamples scene and event columns, and a window that no
+  // longer spans two days rebuilds the plot. That rebuild's scale commit is
+  // still pending when uplot-react redraws (resetScales is off while zoomed),
+  // so the redraw stores a null x scale and this layout pass has already run
+  // on the plot that was just destroyed. Apply again once the new plot exists.
+  useEffect(() => {
+    const x = plotRef.current?.scales.x;
+    if (!x) return;
+    const live = getChartLive();
+    const minMs = live?.[0] ?? minTime;
+    const maxMs = live?.[1] ?? maxTime;
+    if (minMs == null || maxMs == null) return;
+    if (x.min === minMs / 1000 && x.max === maxMs / 1000) return;
     applyXScaleRef.current(minMs, maxMs);
   }, [minTime, maxTime, data]);
 
   useLayoutEffect(() => subscribeChartScale((minMs, maxMs) => {
     applyXScaleRef.current(minMs, maxMs);
   }), []);
+
+  useLiveGutterPlot(plotRef, liveGutterLayoutRef);
 
   // Focus swatch colours / marks are read from refs in the draw plugin —
   // redraw when they change so paint updates without rebuilding the chart.
@@ -870,9 +914,11 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
           top: flowBand ? undefined : PLOT_TOP,
           width: embedded
             ? 'max-content'
-            : legendPlace === 'left' || legendPlace === 'right'
-              ? (legendPlace === 'left' ? (flowBand ? LEFT_GUTTER : LEFT_GUTTER - 4) : fit.rightLegend)
-              : legendListWidth,
+            : legendWidthLive != null
+              ? legendWidthLive
+              : legendPlace === 'left' || legendPlace === 'right'
+                ? (legendPlace === 'left' ? (flowBand ? LEFT_GUTTER : LEFT_GUTTER - 4) : fit.rightLegend)
+                : legendListWidth,
           maxWidth: embedded ? '100%' : undefined,
           flexShrink: 0,
           height: flowBand ? undefined : plotHeight,
@@ -926,12 +972,15 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
                   );
                 }}
                 toggleTitle={legendSwatchTitle(!!targetColors[s.address], false)}
-                onHoverChange={(hovering) => setLegendRowHover(sIdx, hovering)}
+                seriesIdx={sIdx}
+                onRowHover={onLegendRowHover}
                 onSelect={embedded ? undefined : (e) => legendSelection.selectRow(s.address, e)}
                 actions={legendActions}
                 actionTargets={legendSelection.targetsFor(s.address)}
+                actionTargetsKey={legendSelection.targetsFor(s.address).join('\0')}
                 listKey={seriesAddresses.join('\0')}
-                value={<ChartBusValue value={view} dpt={s.dpt} />}
+                busValue={view}
+                busDpt={s.dpt}
                 style={{ flex: 1, minHeight: 0, borderRadius: 4, transition: 'background 0.1s' }}
               />
             );
@@ -1020,16 +1069,17 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
       </div>
         {/* Viewport resize — outside the scrollport so the handle stays put. */}
         {!embedded && <div
-          className={`chart-resize-handle${resizing ? ' dragging' : ''}`}
+          className={`chart-resize-handle${resize.resizing ? ' dragging' : ''}${resize.hot ? ' hot' : ''}`}
           role="separator"
           aria-orientation="horizontal"
           aria-label="Chart height"
           data-chart-height-key={onFitHeight.key}
           title={CHART_HEIGHT_HANDLE_TITLE}
-          onPointerDown={handleResizeStart}
-          onPointerMove={handleResizeMove}
-          onPointerUp={handleResizeEnd}
-          onPointerCancel={handleResizeEnd}
+          onPointerDown={resize.onPointerDown}
+          onPointerMove={resize.onPointerMove}
+          onPointerUp={resize.onPointerUp}
+          onPointerCancel={resize.onPointerCancel}
+          onPointerLeave={resize.onPointerLeave}
           onDoubleClick={onFitHeight.onDoubleClick}
         />}
         </>

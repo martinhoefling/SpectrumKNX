@@ -1125,6 +1125,23 @@ export function clampQfDeltaToMax(f: ActiveFilters): ActiveFilters {
   return { ...f, qfDeltaBeforeMs, qfDeltaAfterMs };
 }
 
+/**
+ * Overlay one telegram list's Quick-Filter Δt window onto filter state.
+ * The side-panel max (`deltaBeforeMs` / `deltaAfterMs` / Power) stays as it is
+ * and still caps the list window while that max is in play.
+ */
+export function withListQfDelta(
+  f: ActiveFilters,
+  d: { beforeMs: number; afterMs: number; enabled: boolean },
+): ActiveFilters {
+  return clampQfDeltaToMax({
+    ...f,
+    qfDeltaBeforeMs: Math.max(0, d.beforeMs || 0),
+    qfDeltaAfterMs: Math.max(0, d.afterMs || 0),
+    qfDeltaContextEnabled: d.enabled,
+  });
+}
+
 /** Keeps only known Edit-filters section ids (URL / workspace sanitising). */
 export function sanitizeDisabledCategories(values: unknown): FilterSection[] {
   if (!Array.isArray(values)) return [];

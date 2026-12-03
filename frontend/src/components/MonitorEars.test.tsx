@@ -221,11 +221,51 @@ describe('MonitorEars', () => {
     expect(container.querySelector(`[data-tt-ear-target][aria-label="${target.name}"]`)).not.toBeNull();
   });
 
-  test('chevron mode hides every non-target extra (including protected) in the menu', async () => {
+  test('auto chevron from width selects the target and moves it first', async () => {
+    let catalog = catalogWithExtras(2);
+    const extras = catalog.views.filter(v => !v.fixed);
+    const [first, target] = [extras[0]!, extras[extras.length - 1]!];
+    expect(first.id).not.toBe(target.id);
+    catalog = { ...catalog, activeViewId: FIXED_LIST_ID, activeTargetId: target.id };
+    const onSelect = vi.fn();
+    const onReorder = vi.fn();
+
+    const { container } = render(
+      <MonitorEars
+        catalog={catalog}
+        onSelect={onSelect}
+        onAdd={vi.fn()}
+        onRename={vi.fn()}
+        onSetTarget={vi.fn()}
+        onReorder={onReorder}
+      />,
+    );
+    // Start wide (+), then shrink so pack enters chevron.
+    stubStripWidths(container, 800);
+    window.dispatchEvent(new Event('resize'));
+    await flushPack();
+    expect(screen.getByRole('button', { name: 'Add view' })).toBeInTheDocument();
+
+    stubStripWidths(container, 220);
+    window.dispatchEvent(new Event('resize'));
+    await flushPack();
+    await act(async () => {
+      await Promise.resolve(); // queueMicrotask from enter-chevron ritual
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'More views' })).toBeInTheDocument();
+    });
+    expect(onSelect).toHaveBeenCalledWith(target.id);
+    expect(onReorder).toHaveBeenCalledWith(target.id, first.id, 'before');
+  });
+
+  test('chevron mode keeps first + target in strip; menu lists the rest', async () => {
     let catalog = catalogWithExtras(3);
     const extras = catalog.views.filter(v => !v.fixed);
+    const first = extras[0]!;
     const target = extras[extras.length - 1]!;
-    const other = extras.find(v => v.id !== target.id)!;
+    const middling = extras.filter(v => v.id !== first.id && v.id !== target.id);
+    expect(middling.length).toBeGreaterThan(0);
     catalog = { ...catalog, activeTargetId: target.id };
 
     const { container } = render(
@@ -244,14 +284,56 @@ describe('MonitorEars', () => {
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'More views' })).toBeInTheDocument();
     });
+    expect(screen.getByRole('tab', { name: first.name })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: target.name })).toBeInTheDocument();
-    expect(screen.queryByRole('tab', { name: other.name })).toBeNull();
+    for (const v of middling) {
+      expect(screen.queryByRole('tab', { name: v.name })).toBeNull();
+    }
 
     fireEvent.click(screen.getByRole('button', { name: 'More views' }));
-    expect(screen.getByRole('menuitem', { name: other.name })).toBeInTheDocument();
+    for (const v of middling) {
+      expect(screen.getByRole('menuitem', { name: v.name })).toBeInTheDocument();
+    }
+    expect(screen.queryByRole('menuitem', { name: first.name })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: target.name })).toBeNull();
     expect(screen.getByRole('menuitem', { name: 'New Telegram List' })).toBeInTheDocument();
     expect(screen.getByRole('menuitem', { name: 'New Visualization' })).toBeInTheDocument();
     expect(container.querySelector('[data-tt-ear-overflow="true"]')).not.toBeNull();
+  });
+
+  test('chevron mode keeps a selected non-target extra in the strip', async () => {
+    let catalog = catalogWithExtras(3);
+    const extras = catalog.views.filter(v => !v.fixed);
+    const first = extras[0]!;
+    const selected = extras[1]!;
+    const target = extras[extras.length - 1]!;
+    expect(selected.id).not.toBe(first.id);
+    expect(selected.id).not.toBe(target.id);
+    catalog = {
+      ...catalog,
+      activeViewId: selected.id,
+      activeTargetId: target.id,
+    };
+
+    const { container } = render(
+      <MonitorEars
+        catalog={catalog}
+        onSelect={vi.fn()}
+        onAdd={vi.fn()}
+        onRename={vi.fn()}
+        onSetTarget={vi.fn()}
+      />,
+    );
+    stubStripWidths(container, 220);
+    window.dispatchEvent(new Event('resize'));
+    await flushPack();
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'More views' })).toBeInTheDocument();
+    });
+    expect(screen.getByRole('tab', { name: first.name })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: selected.name })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: target.name })).toBeInTheDocument();
   });
 
   test('scrollWidth overflow forces chevron even when measured extras look small', async () => {
@@ -395,7 +477,7 @@ describe('MonitorEars', () => {
       expect(screen.getByRole('button', { name: 'More views' })).toBeInTheDocument();
     });
     expect(container.querySelector('[data-tt-ear-overflow="true"]')).not.toBeNull();
-    // Manual chevron: only the active target stays in the strip.
+    // Manual chevron: first (undeletable) + target stay; other extras overflow.
     expect(screen.getByRole('tab', { name: target.name })).toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: other.name })).toBeNull();
 
@@ -473,13 +555,22 @@ describe('MonitorEars', () => {
     const onSelect = vi.fn((id: string) => {
       catalog = { ...catalog, activeViewId: id };
     });
+    const onReorder = vi.fn((dragId: string, _overId: string, _side: string) => {
+      // App parks the target first after Visualization — keep catalog in sync.
+      const rest = catalog.views.filter(v => !v.fixed && v.id !== dragId);
+      const moved = catalog.views.find(v => v.id === dragId)!;
+      catalog = {
+        ...catalog,
+        views: [...catalog.views.filter(v => v.fixed), moved, ...rest],
+      };
+    });
 
     const props = {
       onSelect,
       onAdd: vi.fn(),
       onRename: vi.fn(),
       onSetTarget: vi.fn(),
-      onReorder: vi.fn(),
+      onReorder,
     };
     const { container, unmount } = render(
       <MonitorEars catalog={catalog} {...props} />,
@@ -490,6 +581,7 @@ describe('MonitorEars', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Add view' }), { ctrlKey: true });
     expect(onSelect).toHaveBeenCalledWith(b!.id);
+    expect(onReorder).toHaveBeenCalledWith(b!.id, a!.id, 'before');
 
     // Simulate TelegramTable key remount (headerLeading remounts ears).
     unmount();
@@ -564,12 +656,14 @@ describe('MonitorEars', () => {
     expect(screen.queryByRole('tab', { name: a!.name })).toBeNull();
   });
 
-  test('chevron menu offers Alt-delete on non-target extras', async () => {
+  test('chevron menu offers Alt-delete on every non-New overflow ear', async () => {
     let catalog = catalogWithExtras(3);
     const extras = catalog.views.filter(v => !v.fixed);
+    const first = extras[0]!;
     const target = extras[extras.length - 1]!;
-    const deletable = extras.find(v => v.id !== target.id && !v.protected)!;
-    expect(deletable).toBeTruthy();
+    const overflow = extras.filter(v => v.id !== first.id && v.id !== target.id);
+    expect(overflow.length).toBeGreaterThan(0);
+    const deletable = overflow[0]!;
     catalog = { ...catalog, activeTargetId: target.id };
     const onDelete = vi.fn();
 
@@ -591,19 +685,19 @@ describe('MonitorEars', () => {
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'More views' }));
-    const del = screen.getByRole('button', { name: `Delete ${deletable!.name}` });
-    expect(del).toBeInTheDocument();
-    // Every deletable overflow ear shows trash; target stays in the strip (not listed).
+    // First + target stay in the strip; every overflow (non-New) row has trash.
+    expect(screen.queryByRole('menuitem', { name: first.name })).toBeNull();
     expect(screen.queryByRole('menuitem', { name: target.name })).toBeNull();
-    expect(screen.queryByRole('button', { name: `Delete ${target.name}` })).toBeNull();
-    for (const v of extras.filter(e => e.id !== target.id && !e.protected)) {
+    for (const v of overflow) {
+      expect(screen.getByRole('menuitem', { name: v.name })).toBeInTheDocument();
       expect(screen.getByRole('button', { name: `Delete ${v.name}` })).toBeInTheDocument();
     }
 
+    const del = screen.getByRole('button', { name: `Delete ${deletable.name}` });
     fireEvent.click(del);
     expect(onDelete).not.toHaveBeenCalled();
     fireEvent.click(del, { altKey: true });
-    expect(onDelete).toHaveBeenCalledWith(deletable!.id);
+    expect(onDelete).toHaveBeenCalledWith(deletable.id);
     // Menu stays open; chevron mode is pinned so a roomier pack cannot flip to +.
     expect(screen.getByRole('menu')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'More views' })).toBeInTheDocument();

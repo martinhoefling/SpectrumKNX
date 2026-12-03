@@ -57,6 +57,9 @@
   --tt-time-date-color: var(--text-dim);
   --tt-delta-size: 0.75rem;
   --tt-delta-color: var(--text-dim);
+  /* Idle ± context rings on a telegram row. Light theme dims these so the
+     accent "on" ring reads clearly; dark already recedes via --text-dim. */
+  --tt-context-idle-opacity: 1;
   --tt-addr-source-color: var(--text-main);
   --tt-addr-source-weight: 400;
   --tt-addr-target-color: var(--accent-primary);
@@ -112,6 +115,7 @@
     --warning-text: #a04a08;
     --tt-incoming: #0369a1;
     --tt-outgoing: #c2410c;
+    --tt-context-idle-opacity: 0.48;
     --success: #13733a;
     /* Same live green as dark mode. #13733a is for text and reads dull on the LED and icons. */
     --success-signal: #22c55e;
@@ -176,6 +180,7 @@
   --warning-text: #a04a08;
   --tt-incoming: #0369a1;
   --tt-outgoing: #c2410c;
+  --tt-context-idle-opacity: 0.48;
   --success: #13733a;
   --success-signal: #22c55e; /* live marks, not the darkened text green */
   --error: #c81e1e;
@@ -1062,7 +1067,8 @@ button[data-bus-pulse="Outgoing"] {
 
 
 
-/* Chart bottom-edge resize handle — shared by MixedChart / Timeline / EventDots (A4). */
+/* Chart bottom-edge resize handle — shared by MixedChart / Timeline / EventDots (A4).
+   The hairline stays put through a click. Hover only changes its colour. */
 .chart-resize-handle {
   position: absolute;
   left: 0;
@@ -1081,16 +1087,13 @@ button[data-bus-pulse="Outgoing"] {
   bottom: 0;
   width: 100%;
   height: 2px;
-  background: var(--accent-primary);
-  opacity: 0;
-  transition: opacity 0.15s, background 0.15s;
-}
-.chart-resize-handle.section-sep::after {
   background: var(--border-color);
   opacity: 1;
 }
 .chart-resize-handle:hover::after,
+.chart-resize-handle:active::after,
+.chart-resize-handle.hot::after,
 .chart-resize-handle.dragging::after {
   background: var(--accent-primary);
-  opacity: 0.7;
+  opacity: 1;
 }
