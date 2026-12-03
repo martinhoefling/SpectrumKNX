@@ -927,6 +927,11 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
    
   yScaleRef.current = { minTime, maxTime, timestamps, series, unit, legendFacet };
 
+  // Brush / live window for scales.x.range — must win over sample extent after
+  // view-clipped setData (crosshair zoom), or the axis collapses to first/last hit.
+  const xWindowRef = useRef({ min: minTime, max: maxTime });
+  xWindowRef.current = { min: minTime, max: maxTime };
+
   // While the pointer is in any chart's current-value band, the legend shows
   // the current values; redraw it when that changes.
   const setRightBandHovering = useRightSideHover(() => {
@@ -1380,6 +1385,15 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
           auto: !fixedRange,
           min: minTime ? minTime / 1000 : undefined,
           max: maxTime ? maxTime / 1000 : undefined,
+          // Lock to the TimeBrush window (live gesture or props). Without this,
+          // setData/autoScaleX can shrink x to the sample cluster after a zoom.
+          range: (_u, dataMin, dataMax) => {
+            const live = getChartLive();
+            const lo = live?.[0] ?? xWindowRef.current.min;
+            const hi = live?.[1] ?? xWindowRef.current.max;
+            if (lo != null && hi != null && hi > lo) return [lo / 1000, hi / 1000];
+            return [dataMin, dataMax];
+          },
         },
         y: scaleConfig
       },
@@ -1508,6 +1522,13 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
   // Apply the caller's x-range after uPlot has the latest data. A live brush
   // gesture owns the scale until it commits — props can lag a frame behind.
   useLayoutEffect(() => {
+    applyVisibleXScale();
+  }, [minTime, maxTime, data]);
+
+  // uplot-react setData runs in useEffect (after layout). Re-pin so a
+  // view-clipped resample cannot leave x on the sample extent while the
+  // TimeBrush still shows the selected window.
+  useEffect(() => {
     applyVisibleXScale();
   }, [minTime, maxTime, data]);
 

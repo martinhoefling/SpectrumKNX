@@ -562,6 +562,11 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
    
   latestRef.current = { onTimeClick, onMarkedDotClick, onZoomRangeChange, onResumeLive, writeLegend, pickDot };
 
+  // Brush / live window for scales.x.range — keep x on the TimeBrush window after
+  // view-clipped setData (not the first/last sample in the zoom).
+  const xWindowRef = useRef({ min: minTime, max: maxTime });
+  xWindowRef.current = { min: minTime, max: maxTime };
+
   // While the pointer is in any chart's current-value band, the legend shows
   // the current values; redraw it when that changes.
   const setRightBandHovering = useRightSideHover(() => {
@@ -751,6 +756,13 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
           auto: !fixedRange,
           min: minTime ? minTime / 1000 : undefined,
           max: maxTime ? maxTime / 1000 : undefined,
+          range: (_u, dataMin, dataMax) => {
+            const live = getChartLive();
+            const lo = live?.[0] ?? xWindowRef.current.min;
+            const hi = live?.[1] ?? xWindowRef.current.max;
+            if (lo != null && hi != null && hi > lo) return [lo / 1000, hi / 1000];
+            return [dataMin, dataMax];
+          },
         },
         y: { auto: false, range: [0, 1] }
       },

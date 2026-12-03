@@ -130,7 +130,8 @@ function filterLegendSeries(series: readonly ChartSeries[], search: string): Cha
   return series.filter(s => match(s.address, s.name));
 }
 
-/** Divider under the TB legend search: idle / typed / narrows (Focus / Filter). */
+/** Divider under the TB legend search: idle / typed / narrows (Focus / Filter).
+ *  Narrows keeps a hard orange edge; soft fade hangs below via ::after. */
 function legendSearchRuleColor(search: string, narrows: boolean): string {
   if (search.length === 0) return 'var(--border-color)';
   return narrows ? 'var(--warning)' : 'var(--text-dim)';
@@ -880,6 +881,12 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     // edge off "now" for a frame. resumeLive still runs from the chart.
     if (next == null && currentZoomRange == null) return;
     cancelFfAnim();
+    // Crosshair zoom never publishes live; a leftover chartLive (e.g. FF)
+    // would pin plots to the wrong window while the TimeBrush shows `next`.
+    const live = getChartLive();
+    if (next && live && (Math.abs(live[0] - next[0]) > 1 || Math.abs(live[1] - next[1]) > 1)) {
+      clearLiveScales();
+    }
     // When the parent owns zoomRange, skip the redundant local write (one less setState per drag frame).
     if (zoomRange === undefined) setInternalZoomRange(next);
     onZoomRangeChange?.(next);
