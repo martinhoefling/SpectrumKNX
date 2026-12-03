@@ -31,3 +31,24 @@ export function nearestDataIdx(xs: readonly number[], val: number): number {
   if (before === xs.length - 1) return before;
   return val - xs[before] <= xs[before + 1] - val ? before : before + 1;
 }
+
+/**
+ * uPlot `cursor.dataIdx`: map the hover column to the last sample at or before
+ * the cursor time (same rule as {@link floorDataIdx}), so `.u-cursor-pt` dots
+ * and series value lookups do not snap forward to a nearer future telegram.
+ * Returns null when that series has no value at the floored column.
+ */
+export function cursorFloorDataIdx(
+  u: { data: ArrayLike<ArrayLike<number | null | undefined> | undefined> },
+  seriesIdx: number,
+  _closestIdx: number | null,
+  xValue: number,
+): number | null {
+  const xs = u.data[0] as readonly number[] | undefined;
+  if (!xs) return null;
+  const idx = floorDataIdx(xs, xValue);
+  if (idx < 0) return null;
+  if (seriesIdx === 0) return idx;
+  const ys = u.data[seriesIdx] as ArrayLike<number | null | undefined> | undefined;
+  return ys?.[idx] == null ? null : idx;
+}

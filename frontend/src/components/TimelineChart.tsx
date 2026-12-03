@@ -39,7 +39,7 @@ import {
   writeChartCollapsed,
 } from '../utils/chartCollapsed';
 import { CHART_HEIGHT_HANDLE_TITLE, useChartHeightFit, useChartResizeGesture } from '../utils/chartHeightFit';
-import { floorDataIdx } from '../utils/chartCursor';
+import { cursorFloorDataIdx, floorDataIdx } from '../utils/chartCursor';
 import { getChartLive, subscribeChartScale } from '../utils/chartLiveScale';
 import { isRightSideHoverActive } from '../utils/rightSideHoverSync';
 import { CURSOR_BIND_NO_DBLCLICK_RESET, RIGHT_VALUE_BAND, attachChartPointer, chartCursorSyncKey, pickDotTime, selectedTimeRange } from '../utils/chartPointer';
@@ -762,6 +762,8 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
       legend: { show: false },
       cursor: {
         sync: { key: uPlot.sync(chartCursorSyncKey('binary')).key },
+        // Hover column: preceding telegram, not nearest (#391).
+        dataIdx: cursorFloorDataIdx,
         drag: { x: true, y: false, setScale: false },
         bind: CURSOR_BIND_NO_DBLCLICK_RESET,
       },

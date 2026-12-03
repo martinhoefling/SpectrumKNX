@@ -56,7 +56,7 @@ import {
   writeChartHeight,
 } from '../utils/chartHeight';
 import { observeContentBox } from '../utils/observeContentBox';
-import { floorDataIdx } from '../utils/chartCursor';
+import { cursorFloorDataIdx, floorDataIdx } from '../utils/chartCursor';
 import { getChartLive, isChartScaleLive, subscribeChartScale } from '../utils/chartLiveScale';
 import {
   columnHidesNormalDot,
@@ -1309,6 +1309,8 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
         // right value band via chartPointer).
         x: true,
         y: true,
+        // Hover dots / series lookup: preceding telegram, not nearest (#391).
+        dataIdx: cursorFloorDataIdx,
         drag: { x: true, y: false, setScale: false },
         // Keep brush window; do not autorange x to the sample extent.
         bind: CURSOR_BIND_NO_DBLCLICK_RESET,
