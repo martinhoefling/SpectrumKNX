@@ -42,7 +42,7 @@ import { CHART_HEIGHT_HANDLE_TITLE, useChartHeightFit, useChartResizeGesture } f
 import { floorDataIdx } from '../utils/chartCursor';
 import { getChartLive, subscribeChartScale } from '../utils/chartLiveScale';
 import { isRightSideHoverActive } from '../utils/rightSideHoverSync';
-import { RIGHT_VALUE_BAND, attachChartPointer, chartCursorSyncKey, pickDotTime, selectedTimeRange } from '../utils/chartPointer';
+import { CURSOR_BIND_NO_DBLCLICK_RESET, RIGHT_VALUE_BAND, attachChartPointer, chartCursorSyncKey, pickDotTime, selectedTimeRange } from '../utils/chartPointer';
 import { thinPlotVlineXs, VLINE_MIN_GAP_CSS } from '../utils/chartVlines';
 import { formatBusValueForDpt } from '../utils/dptValues';
 import type { ChartValueView } from '../hooks/useChartData';
@@ -357,6 +357,8 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
 
   // Show a date alongside times once the visible range crosses midnight (#281).
   const multiDay = minTime != null && maxTime != null && spansMultipleDays(minTime, maxTime);
+  const multiDayRef = useRef(multiDay);
+  multiDayRef.current = multiDay;
   // With both ends given, the x-range is the caller's; otherwise uPlot fits it to the data.
   const fixedRange = minTime != null && maxTime != null;
   // Shared with the other charts on screen so all time axes line up.
@@ -455,8 +457,10 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
   // setScale below, so a right edge that follows the clock does not rebuild
   // the chart every second. The row size and card height are left out too (see
   // layoutRef): a drag would otherwise rebuild the chart on every pixel.
+  // multiDay is read via multiDayRef in axis formatters — keep it out of the
+  // options identity so a zoom that drops below one day does not remount.
   const structureKey = [
-    themeTick, showDots, showVlines, LEFT_GUTTER, multiDay, fixedRange, xAxisSize, pinTimeAxis ? 1 : 0, rightPad, hGrid, vGrid, textTone,
+    themeTick, showDots, showVlines, LEFT_GUTTER, fixedRange, xAxisSize, pinTimeAxis ? 1 : 0, rightPad, hGrid, vGrid, textTone,
     series.map(s => s.name).join('|'),
   ].join('§');
 
@@ -758,7 +762,8 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
       legend: { show: false },
       cursor: {
         sync: { key: uPlot.sync(chartCursorSyncKey('binary')).key },
-        drag: { x: true, y: false, setScale: false }
+        drag: { x: true, y: false, setScale: false },
+        bind: CURSOR_BIND_NO_DBLCLICK_RESET,
       },
       hooks: {
         setCursor: [(u) => latestRef.current.writeLegend(u)],
@@ -782,9 +787,9 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
       },
       axes: [
         {
-          // Wider tick spacing for the longer "MM-DD HH:mm" labels so the ruler
-          // stays readable instead of overlapping when zoomed out (#314).
-          space: multiDay ? 95 : 55,
+          // Wider tick spacing for multi-day "MM-DD HH:mm" labels (#314). Kept
+          // fixed so a single-day zoom does not remount the plot.
+          space: 95,
           // Pinned axis is drawn under the scrollport. Size 0 keeps this
           // chart's vertical grid without painting a second ruler.
           size: pinTimeAxis ? 0 : xAxisSize,
@@ -793,7 +798,7 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
           ...(pinTimeAxis ? { ticks: { show: false as const } } : null),
           values: pinTimeAxis
             ? () => []
-            : (_u, splits) => splits.map(v => formatAxisTime(v * 1000, multiDay))
+            : (_u, splits) => splits.map(v => formatAxisTime(v * 1000, multiDayRef.current))
         },
         {
           show: true,
@@ -806,7 +811,7 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
       ],
       series: [
         {
-          value: (_u, v) => v == null ? '-' : formatFullTime(v * 1000, multiDay)
+          value: (_u, v) => v == null ? '-' : formatFullTime(v * 1000, multiDayRef.current)
         },
         ...series.map((s) => ({
           label: s.name,
@@ -820,6 +825,25 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
   // resizes the existing chart instead of rebuilding it, so dragging the
   // chart handle stays on setSize.
   const options: uPlot.Options = { ...baseOptions, width, height: chartHeight };
+
+  // Apply the caller's x-range after uPlot has the latest data. Layout effect
+  // so FF-to-now lands before paint; `data` in the deps covers setData resets.
+  // Bars fill to the plot's physical right edge in the draw plugin, so a
+  // clock-driven maxTime follows live now without rewriting series data.
+  const applyXScaleRef = useRef<(minMs: number, maxMs: number) => void>(() => {});
+  applyXScaleRef.current = (minMs, maxMs) => {
+    const scale = { min: minMs / 1000, max: maxMs / 1000 };
+    plotRef.current?.setScale('x', scale);
+    axisPlotRef.current?.setScale('x', scale);
+  };
+
+  const applyVisibleXScale = () => {
+    const live = getChartLive();
+    const minMs = live?.[0] ?? minTime;
+    const maxMs = live?.[1] ?? maxTime;
+    if (minMs == null || maxMs == null) return;
+    applyXScaleRef.current(minMs, maxMs);
+  };
 
   const handleCreate = (u: uPlot) => {
     plotRef.current = u;
@@ -839,9 +863,13 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
       onResetZoom: () => {
         latestRef.current.onZoomRangeChange?.(null);
         latestRef.current.onResumeLive?.();
+        // Re-pin the brush window (full buffer when zoom is already null).
+        applyVisibleXScale();
       },
       onRightBandHover: setRightBandHovering,
     });
+    // Zoomed remounts keep resetScales off — pin x before the first paint.
+    applyVisibleXScale();
   };
   const handleDelete = () => {
     detachPointerRef.current?.();
@@ -849,23 +877,8 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
     plotRef.current = null;
   };
 
-  // Apply the caller's x-range after uPlot has the latest data. Layout effect
-  // so FF-to-now lands before paint; `data` in the deps covers setData resets.
-  // Bars fill to the plot's physical right edge in the draw plugin, so a
-  // clock-driven maxTime follows live now without rewriting series data.
-  const applyXScaleRef = useRef<(minMs: number, maxMs: number) => void>(() => {});
-  applyXScaleRef.current = (minMs, maxMs) => {
-    const scale = { min: minMs / 1000, max: maxMs / 1000 };
-    plotRef.current?.setScale('x', scale);
-    axisPlotRef.current?.setScale('x', scale);
-  };
-
   useLayoutEffect(() => {
-    const live = getChartLive();
-    const minMs = live?.[0] ?? minTime;
-    const maxMs = live?.[1] ?? maxTime;
-    if (minMs == null || maxMs == null) return;
-    applyXScaleRef.current(minMs, maxMs);
+    applyVisibleXScale();
   }, [minTime, maxTime, data]);
 
   useLayoutEffect(() => subscribeChartScale((minMs, maxMs) => {
@@ -1143,6 +1156,7 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
           onResetZoom={() => {
             latestRef.current.onZoomRangeChange?.(null);
             latestRef.current.onResumeLive?.();
+            applyVisibleXScale();
           }}
           onWheel={(e) => {
             const el = lanesScrollRef.current;

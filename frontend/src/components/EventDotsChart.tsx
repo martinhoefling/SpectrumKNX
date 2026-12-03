@@ -42,7 +42,7 @@ import { CHART_HEIGHT_HANDLE_TITLE, useChartHeightFit, useChartResizeGesture } f
 import { floorDataIdx } from '../utils/chartCursor';
 import { getChartLive, subscribeChartScale } from '../utils/chartLiveScale';
 import { isRightSideHoverActive } from '../utils/rightSideHoverSync';
-import { RIGHT_VALUE_BAND, attachChartPointer, chartCursorSyncKey, pickDotTime, selectedTimeRange } from '../utils/chartPointer';
+import { CURSOR_BIND_NO_DBLCLICK_RESET, RIGHT_VALUE_BAND, attachChartPointer, chartCursorSyncKey, pickDotTime, selectedTimeRange } from '../utils/chartPointer';
 import { thinPlotVlineXs, VLINE_MIN_GAP_CSS } from '../utils/chartVlines';
 import { useLegendListSelection } from '../hooks/useLegendListSelection';
 import { commitLegendSwatch, legendSwatchAction, legendSwatchTitle } from '../utils/chartColorGroups';
@@ -408,6 +408,11 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
   );
 
   const multiDay = minTime != null && maxTime != null && spansMultipleDays(minTime, maxTime);
+  // Axis label format reads this ref so a multiDay flip (crosshair zoom into
+  // one day) does not rebuild options — that remount raced resetScales=false
+  // and left a null x scale / empty plot.
+  const multiDayRef = useRef(multiDay);
+  multiDayRef.current = multiDay;
   // With both ends given, the x-range is the caller's; otherwise uPlot fits it to the data.
   const fixedRange = minTime != null && maxTime != null;
   // Shared with the other charts on screen so all time axes line up.
@@ -494,10 +499,11 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
     },
     onFit: onFitHeight.onDoubleClick,
   });
-  // minTime/maxTime are left out: they are applied with setScale below, so a
-  // right edge that follows the clock does not rebuild the chart every second.
+  // minTime/maxTime / multiDay are left out: applied via setScale + multiDayRef
+  // so a right-edge clock tick or a zoom that drops below one day does not
+  // rebuild the chart (and race a null x scale while resetScales is off).
   const structureKey = [
-    themeTick, showVlines, LEFT_GUTTER, multiDay, fixedRange, mode, xAxisSize, pinTimeAxis ? 1 : 0, rightPad, hGrid, vGrid, textTone,
+    themeTick, showVlines, LEFT_GUTTER, fixedRange, mode, xAxisSize, pinTimeAxis ? 1 : 0, rightPad, hGrid, vGrid, textTone,
     series.map(s => s.name).join('|'),
   ].join('§');
 
@@ -722,7 +728,9 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
       legend: { show: false },
       cursor: {
         sync: { key: uPlot.sync(chartCursorSyncKey(mode === 'scenes' ? 'scenes' : 'events')).key },
-        drag: { x: true, y: false, setScale: false }
+        drag: { x: true, y: false, setScale: false },
+        // Keep brush window; do not autorange x to the sample extent.
+        bind: CURSOR_BIND_NO_DBLCLICK_RESET,
       },
       hooks: {
         setCursor: [(u) => latestRef.current.writeLegend(u)],
@@ -746,7 +754,9 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
       },
       axes: [
         {
-          space: multiDay ? 95 : 55,
+          // Room for multi-day labels; single-day zooms keep this spacing via
+          // multiDayRef instead of rebuilding options.
+          space: 95,
           // Pinned axis is drawn under the scrollport. Size 0 keeps this
           // chart's vertical grid without painting a second ruler.
           size: pinTimeAxis ? 0 : xAxisSize,
@@ -755,7 +765,7 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
           ...(pinTimeAxis ? { ticks: { show: false as const } } : null),
           values: pinTimeAxis
             ? () => []
-            : (_u, splits) => splits.map(v => formatAxisTime(v * 1000, multiDay))
+            : (_u, splits) => splits.map(v => formatAxisTime(v * 1000, multiDayRef.current))
         },
         {
           show: true,
@@ -768,7 +778,7 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
       ],
       series: [
         {
-          value: (_u, v) => v == null ? '-' : formatFullTime(v * 1000, multiDay)
+          value: (_u, v) => v == null ? '-' : formatFullTime(v * 1000, multiDayRef.current)
         },
         ...series.map((s) => ({
           label: s.name,
@@ -782,33 +792,6 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
   // resizes the existing chart instead of rebuilding it, so dragging the
   // chart handle stays on setSize.
   const options: uPlot.Options = { ...baseOptions, width, height: chartHeight };
-
-  const handleCreate = (u: uPlot) => {
-    plotRef.current = u;
-    detachPointerRef.current = attachChartPointer(u, {
-      pickDot: (x, y) => latestRef.current.pickDot(u, x, y),
-      pickMarkedDot: (x, y) => {
-        const n = u.data.length - 1;
-        const rowSlot = n > 0 ? u.over.clientHeight / n : 0;
-        return pickMarkedDot(
-          u, x, y, markedDotsRef.current, addressToSeriesIdxRef.current,
-          { yCssForSeries: sIdx => (sIdx + 0.5) * rowSlot },
-        );
-      },
-      onMarkedDotClick: dot => latestRef.current.onMarkedDotClick?.(dot),
-      onTimeClick: ms => latestRef.current.onTimeClick?.(ms),
-      onResetZoom: () => {
-        latestRef.current.onZoomRangeChange?.(null);
-        latestRef.current.onResumeLive?.();
-      },
-      onRightBandHover: setRightBandHovering,
-    });
-  };
-  const handleDelete = () => {
-    detachPointerRef.current?.();
-    detachPointerRef.current = null;
-    plotRef.current = null;
-  };
 
   // Apply the caller's x-range after uPlot has the latest data. Layout effect
   // so FF-to-now lands before paint; `data` in the deps covers setData resets.
@@ -830,24 +813,45 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
     applyXScaleRef.current(minMs, maxMs);
   };
 
+  const handleCreate = (u: uPlot) => {
+    plotRef.current = u;
+    detachPointerRef.current = attachChartPointer(u, {
+      pickDot: (x, y) => latestRef.current.pickDot(u, x, y),
+      pickMarkedDot: (x, y) => {
+        const n = u.data.length - 1;
+        const rowSlot = n > 0 ? u.over.clientHeight / n : 0;
+        return pickMarkedDot(
+          u, x, y, markedDotsRef.current, addressToSeriesIdxRef.current,
+          { yCssForSeries: sIdx => (sIdx + 0.5) * rowSlot },
+        );
+      },
+      onMarkedDotClick: dot => latestRef.current.onMarkedDotClick?.(dot),
+      onTimeClick: ms => latestRef.current.onTimeClick?.(ms),
+      onResetZoom: () => {
+        latestRef.current.onZoomRangeChange?.(null);
+        latestRef.current.onResumeLive?.();
+        // Re-pin the brush window (full buffer when zoom is already null).
+        applyVisibleXScaleRef.current();
+      },
+      onRightBandHover: setRightBandHovering,
+    });
+    // Zoomed remounts keep resetScales off — pin x before the first paint.
+    applyVisibleXScaleRef.current();
+  };
+  const handleDelete = () => {
+    detachPointerRef.current?.();
+    detachPointerRef.current = null;
+    plotRef.current = null;
+  };
+
   useLayoutEffect(() => {
     applyVisibleXScaleRef.current();
   }, [minTime, maxTime, data]);
 
-  // Crosshair zoom resamples scene and event columns, and a window that no
-  // longer spans two days rebuilds the plot. That rebuild's scale commit is
-  // still pending when uplot-react redraws (resetScales is off while zoomed),
-  // so the redraw stores a null x scale and this layout pass has already run
-  // on the plot that was just destroyed. Apply again once the new plot exists.
+  // Crosshair zoom resamples scene/event columns while resetScales is off.
+  // Re-apply after setData so a transient null x scale cannot stick.
   useEffect(() => {
-    const x = plotRef.current?.scales.x;
-    if (!x) return;
-    const live = getChartLive();
-    const minMs = live?.[0] ?? minTime;
-    const maxMs = live?.[1] ?? maxTime;
-    if (minMs == null || maxMs == null) return;
-    if (x.min === minMs / 1000 && x.max === maxMs / 1000) return;
-    applyXScaleRef.current(minMs, maxMs);
+    applyVisibleXScaleRef.current();
   }, [minTime, maxTime, data]);
 
   useLayoutEffect(() => subscribeChartScale((minMs, maxMs) => {
@@ -1057,6 +1061,7 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
           onResetZoom={() => {
             latestRef.current.onZoomRangeChange?.(null);
             latestRef.current.onResumeLive?.();
+            applyVisibleXScaleRef.current();
           }}
           onWheel={(e) => {
             const el = lanesScrollRef.current;

@@ -25,6 +25,20 @@ export function chartCursorSyncKey(kind: ChartCursorKind, unit?: string): string
 
 /** Pointer travel in px below which a press and release count as a click. */
 export const CLICK_SLOP = 5;
+/**
+ * Min drag width (px) before a crosshair selection counts as a zoom. Matches
+ * {@link CLICK_SLOP} so the first stroke of a double-click cannot commit a
+ * ~1 s micro-zoom that the following reset then undoes.
+ */
+export const MIN_ZOOM_SELECT_PX = CLICK_SLOP;
+/**
+ * uPlot's default dblclick re-ranges x to the data extent even when
+ * `cursor.drag.setScale` is false — that yank is independent of the TimeBrush.
+ * Bind this so only our {@link attachChartPointer} reset runs.
+ */
+export const CURSOR_BIND_NO_DBLCLICK_RESET = {
+  dblclick: () => null,
+} as const;
 /** A click on the time ruler waits this long, so a double-click can cancel it. */
 const CLICK_DELAY_MS = 250;
 /** How close in px a click must be to a telegram dot to hit it. */
@@ -32,10 +46,10 @@ const DOT_RADIUS = 8;
 
 /**
  * The drag selection as a time range in ms, clamped to the plot area. Null
- * when nothing is selected.
+ * when nothing is selected (or the drag is still within click slop).
  */
 export function selectedTimeRange(u: uPlot): [number, number] | null {
-  if (Math.abs(u.select.width) < 0.5) return null;
+  if (Math.abs(u.select.width) < MIN_ZOOM_SELECT_PX) return null;
   const plotWidth = u.over.clientWidth;
   if (plotWidth <= 0) return null;
   const a = u.select.left;

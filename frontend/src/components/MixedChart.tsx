@@ -70,7 +70,7 @@ import {
 } from '../utils/chartMarkedDots';
 import type { MarkColorIndexMap } from '../utils/markColors';
 import { isRightSideHoverActive } from '../utils/rightSideHoverSync';
-import { RIGHT_VALUE_BAND, attachChartPointer, chartCursorSyncKey, pickDotTime, selectedTimeRange } from '../utils/chartPointer';
+import { CURSOR_BIND_NO_DBLCLICK_RESET, RIGHT_VALUE_BAND, attachChartPointer, chartCursorSyncKey, pickDotTime, selectedTimeRange } from '../utils/chartPointer';
 import { thinPlotVlineXs, VLINE_MIN_GAP_CSS } from '../utils/chartVlines';
 import { paintHoldToPlotRightEdge } from '../utils/chartHoldToEdge';
 import { groupValueBandMarks, VALUE_BAND_COLOR_DASH_CSS, valueBandColorRuns } from '../utils/chartValueBand';
@@ -468,7 +468,9 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
   };
 
   // Show a date alongside times once the visible range crosses midnight (#281).
-  const multiDay = minTime != null && maxTime != null && spansMultipleDays(minTime, maxTime);
+  // Kept in a ref so a zoom that drops below one day does not remount options.
+  const multiDayRef = useRef(false);
+  multiDayRef.current = minTime != null && maxTime != null && spansMultipleDays(minTime, maxTime);
   // With both ends given, the x-range is the caller's; otherwise uPlot fits it to the data.
   const fixedRange = minTime != null && maxTime != null;
 
@@ -489,8 +491,10 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
   // Width and height are applied on top of these options, the same way the
   // clock edge uses setScale: a resize then resizes the plot instead of
   // rebuilding it.
+  // multiDay stays out of the options identity (read via multiDayRef) so a
+  // zoom that drops below one day does not remount while resetScales is off.
   const structureKey = [
-    isBinary, unit, stepped, showDots, showVlines, themeTick, plotGutter, multiDay, fixedRange,
+    isBinary, unit, stepped, showDots, showVlines, themeTick, plotGutter, fixedRange,
     embedded ? 1 : 0,
     hGrid, vGrid, textTone,
     xAxisSize, rightPad, showYScale,
@@ -1305,7 +1309,9 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
         // right value band via chartPointer).
         x: true,
         y: true,
-        drag: { x: true, y: false, setScale: false }
+        drag: { x: true, y: false, setScale: false },
+        // Keep brush window; do not autorange x to the sample extent.
+        bind: CURSOR_BIND_NO_DBLCLICK_RESET,
       },
       plugins: [holdToRightEdge, eventVlines, currentValueMarkers, emphasizeOnTop, {
         hooks: {
@@ -1334,7 +1340,7 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
               if (!Number.isFinite(v)) continue;
               const x = u.valToPos(v, 'x', true);
               if (x < left || x > left + width) continue;
-              ctx.fillText(formatAxisTime(v * 1000, multiDay), x, y);
+              ctx.fillText(formatAxisTime(v * 1000, multiDayRef.current), x, y);
             }
             ctx.restore();
           }],
@@ -1379,13 +1385,13 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
           // "MM-DD HH:mm" ticks don't overlap into an unreadable ruler (#314).
           // A shared chart draws those labels over the plot, so the lowest
           // value sits on the bottom edge of the iframe.
-          space: multiDay ? 95 : 55,
+          space: 95,
           size: embedded ? 0 : xAxisSize,
           grid: xGrid,
           stroke: axisStroke,
           values: embedded
             ? () => []
-            : (_u, splits) => splits.map(v => formatAxisTime(v * 1000, multiDay))
+            : (_u, splits) => splits.map(v => formatAxisTime(v * 1000, multiDayRef.current))
         },
         {
           space: 30,
@@ -1403,7 +1409,7 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
       ],
       series: [
         {
-          value: (_u, v) => v == null ? '-' : formatFullTime(v * 1000, multiDay)
+          value: (_u, v) => v == null ? '-' : formatFullTime(v * 1000, multiDayRef.current)
         },
         ...series.map(s => ({
           label: s.name,
@@ -1437,6 +1443,17 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
   // or the chart handle stays on setSize.
   const options: uPlot.Options = { ...baseOptions, width: plotBoxWidth, height };
 
+  const applyVisibleXScale = () => {
+    const live = getChartLive();
+    const minMs = live?.[0] ?? minTime;
+    const maxMs = live?.[1] ?? maxTime;
+    if (minMs == null || maxMs == null) return;
+    yScaleRef.current.minTime = minMs;
+    yScaleRef.current.maxTime = maxMs;
+    plotRef.current?.setScale('x', { min: minMs / 1000, max: maxMs / 1000 });
+    if (plotRef.current && !live) syncYFacetOverlayRef.current(plotRef.current);
+  };
+
   const handleCreate = (u: uPlot) => {
     plotRef.current = u;
     detachPointerRef.current = attachChartPointer(u, {
@@ -1450,9 +1467,13 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
       onResetZoom: () => {
         latestRef.current.onZoomRangeChange?.(null);
         latestRef.current.onResumeLive?.();
+        // Re-pin the brush window (full buffer when zoom is already null).
+        applyVisibleXScale();
       },
       onRightBandHover: setRightBandHovering,
     });
+    // Zoomed remounts keep resetScales off — pin x before the first paint.
+    applyVisibleXScale();
     syncYFacetOverlayRef.current(u);
     const host = u.over?.parentElement;
     if (host && !emphasisCanvasRef.current) {
@@ -1483,14 +1504,7 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
   // Apply the caller's x-range after uPlot has the latest data. A live brush
   // gesture owns the scale until it commits — props can lag a frame behind.
   useLayoutEffect(() => {
-    const live = getChartLive();
-    const minMs = live?.[0] ?? minTime;
-    const maxMs = live?.[1] ?? maxTime;
-    if (minMs == null || maxMs == null) return;
-    yScaleRef.current.minTime = minMs;
-    yScaleRef.current.maxTime = maxMs;
-    plotRef.current?.setScale('x', { min: minMs / 1000, max: maxMs / 1000 });
-    if (plotRef.current && !live) syncYFacetOverlayRef.current(plotRef.current);
+    applyVisibleXScale();
   }, [minTime, maxTime, data]);
 
   useLayoutEffect(() => subscribeChartScale((minMs, maxMs) => {

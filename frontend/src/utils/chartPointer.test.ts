@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type uPlot from 'uplot';
-import { attachChartPointer, chartCursorSyncKey, pickDotTime, selectedTimeRange } from './chartPointer';
+import { CURSOR_BIND_NO_DBLCLICK_RESET, attachChartPointer, chartCursorSyncKey, pickDotTime, selectedTimeRange } from './chartPointer';
 
 // A chart 600 x 200 px whose plot area spans x 100..440 and y 10..170. One
 // pixel is one second, the plot's left edge is t = 1000 s.
@@ -49,9 +49,21 @@ describe('chartCursorSyncKey', () => {
   });
 });
 
+describe('CURSOR_BIND_NO_DBLCLICK_RESET', () => {
+  it('disables uPlot\'s built-in dblclick autorange', () => {
+    expect(CURSOR_BIND_NO_DBLCLICK_RESET.dblclick()).toBeNull();
+  });
+});
+
 describe('selectedTimeRange', () => {
   it('is null without a selection', () => {
     expect(selectedTimeRange(asPlot(fakeChart()))).toBeNull();
+  });
+
+  it('ignores a drag still within click slop (double-click micro-select)', () => {
+    const u = fakeChart();
+    u.select = { left: 20, top: 0, width: 4, height: 160 };
+    expect(selectedTimeRange(asPlot(u))).toBeNull();
   });
 
   it('gives the selection as a time range in ms', () => {

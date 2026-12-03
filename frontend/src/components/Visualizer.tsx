@@ -874,8 +874,12 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     : shownDataMax;
 
   const setZoomRange = (val: [number, number] | null | ((prev: [number, number] | null) => [number, number] | null)) => {
-    cancelFfAnim();
     const next = typeof val === 'function' ? val(currentZoomRange) : val;
+    // Chart dblclick always calls reset→null. When the brush is already the
+    // full buffer, skip: clearing holdNowEdge / pins would yank the right
+    // edge off "now" for a frame. resumeLive still runs from the chart.
+    if (next == null && currentZoomRange == null) return;
+    cancelFfAnim();
     // When the parent owns zoomRange, skip the redundant local write (one less setState per drag frame).
     if (zoomRange === undefined) setInternalZoomRange(next);
     onZoomRangeChange?.(next);
@@ -902,6 +906,8 @@ export const Visualizer: React.FC<VisualizerProps> = ({
         if (following) onPauseFollow?.();
       }
     } else {
+      // Drop any live-drag override so the plots take the full buffer from props.
+      clearLiveScales();
       setEdgePinned(prev => (prev.left === false && prev.right === false ? prev : { left: false, right: false }));
       if (next == null) setHoldNowEdge(false);
     }
