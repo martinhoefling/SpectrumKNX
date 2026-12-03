@@ -68,6 +68,9 @@ describe('chart heights (#185)', () => {
     expect(resolveChartViewport(800, 70, 180)).toBe(180);
     expect(resolveChartViewport(40, 70, 180)).toBe(70);
     expect(resolveChartViewport(250, 70, 400)).toBe(250);
+    // Metrics: resize max is the global card ceiling (y-scale fills the card).
+    expect(resolveChartViewport(800, 70, MAX_CHART_HEIGHT)).toBe(800);
+    expect(resolveChartViewport(null, 70, MAX_CHART_HEIGHT)).toBe(DEFAULT_CHART_HEIGHT);
   });
 
   it('remembers a one-GA span outside the global card range', () => {

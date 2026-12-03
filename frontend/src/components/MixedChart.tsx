@@ -50,6 +50,7 @@ import {
 import { CHART_HEIGHT_HANDLE_TITLE, useChartHeightFit, useChartResizeGesture } from '../utils/chartHeightFit';
 import {
   DEFAULT_CHART_HEIGHT,
+  MAX_CHART_HEIGHT,
   clampChartSpan,
   readChartHeight,
   resolveChartViewport,
@@ -354,8 +355,8 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
   );
 
   // Chart height (#185). Binary lanes fit the legend stack (capped at the
-  // standard height when fresh). Metrics keep a readable plot floor and
-  // stretch the y-scale to the card so the time axis stays on the resize handle.
+  // standard height when fresh). Metrics stretch the y-scale to the card, so
+  // the bottom handle may grow freely up to {@link MAX_CHART_HEIGHT}.
   const defaultHeight = DEFAULT_CHART_HEIGHT;
   const [userHeight, setUserHeight] = useState<number | null>(() => (heightKey ? readChartHeight(heightKey) : null));
   // One legend row plus the binary lane gap. Without the value line the
@@ -365,14 +366,15 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
   const oneGaHeight = PLOT_TOP + legendPitch + PLOT_BOTTOM + axisChrome;
   const legendFit = PLOT_TOP + series.length * legendPitch + PLOT_BOTTOM + axisChrome;
   const legendStack = Math.max(oneGaHeight, legendFit);
-  // Resize may reach at least the standard plot. Metrics also use that floor
-  // as the fresh size; binary starts at the legend stack (can be shorter).
-  const allGaHeight = Math.max(legendStack, defaultHeight);
-  const heightBounds = { min: oneGaHeight, max: allGaHeight };
+  // Binary: at least the standard plot / legend stack. Metrics: global max so
+  // the handle is not stuck at DEFAULT_CHART_HEIGHT.
+  const stackMax = Math.max(legendStack, defaultHeight);
+  const resizeMax = isBinary ? stackMax : MAX_CHART_HEIGHT;
+  const heightBounds = { min: oneGaHeight, max: resizeMax };
   const cardHeight = resolveChartViewport(
     userHeight,
     oneGaHeight,
-    allGaHeight,
+    resizeMax,
     isBinary ? legendStack : undefined,
   );
   const embeddedHeight = frameHeight > 0 ? frameHeight : Math.max(defaultHeight, legendFit);
@@ -400,14 +402,14 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
     current: () => viewportHeightRef.current,
     content: () => fitContentRef.current,
     apply: (next) => {
-      const height = clampChartSpan(next, oneGaHeight, allGaHeight);
+      const height = clampChartSpan(next, oneGaHeight, resizeMax);
       setUserHeight(height);
       if (heightKey) writeChartHeight(heightKey, height, heightBounds);
     },
   });
   const resize = useChartResizeGesture({
     height: () => viewportHeightRef.current,
-    clamp: (next) => clampChartSpan(next, oneGaHeight, allGaHeight),
+    clamp: (next) => clampChartSpan(next, oneGaHeight, resizeMax),
     onHeight: setUserHeight,
     onCommit: (height) => {
       if (heightKey) writeChartHeight(heightKey, height, heightBounds);

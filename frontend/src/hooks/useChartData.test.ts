@@ -1,8 +1,12 @@
 import { renderHook } from '@testing-library/react';
-import { describe, expect, test } from 'vitest';
-import { useChartData } from './useChartData';
+import { beforeEach, describe, expect, test } from 'vitest';
+import { resetChartDataEnvelopeSticky, useChartData } from './useChartData';
 import type { Telegram } from './useWebSocket';
 import { MAX_CHART_COLUMNS } from '../utils/chartPlotWindow';
+
+beforeEach(() => {
+  resetChartDataEnvelopeSticky();
+});
 
 const base: Telegram = {
   timestamp: '2026-07-16T10:00:00.000Z',
@@ -568,5 +572,56 @@ describe('useChartData — column cap for large buffers', () => {
     const shorter = bucket.series.find(s => s.address === '1/1/2')!;
     expect(longer.data).toContain(1);
     expect(shorter.data.every(v => v !== 1)).toBe(true);
+  });
+
+  test('a short metrics zoom keeps local samples instead of drowning them in the buffer', () => {
+    const start = 1_700_000_000_000;
+    const telegrams = Array.from({ length: 200 }, (_, i) => ({
+      ...base,
+      timestamp: new Date(start + i * 1000).toISOString(),
+      target_address: '1/1/1',
+      dpt_main: 9,
+      dpt_sub: 1,
+      unit: '°C',
+      value_numeric: i === 150 ? 99 : 20,
+    }));
+    const zoomed = renderHook(() => useChartData(telegrams, ['1/1/1'], {}, {
+      maxColumns: 21,
+      view: [start + 148_000, start + 152_000],
+    })).result.current.buckets[0];
+    expect(zoomed.timestamps.length).toBeLessThanOrEqual(21);
+    expect(zoomed.timestamps).toContain(start + 150_000);
+    const series = zoomed.series[0]!;
+    expect(series.data).toContain(99);
+    expect(zoomed.timestamps.every(t => t <= start + 152_000)).toBe(true);
+  });
+
+  test('sticky metric columns keep a prior step across a live append', () => {
+    const start = 1_700_000_000_000;
+    const metric = (ms: number, value: number): Telegram => ({
+      ...base,
+      timestamp: new Date(start + ms).toISOString(),
+      target_address: '1/1/1',
+      dpt_main: 9,
+      dpt_sub: 1,
+      unit: '°C',
+      value_numeric: value,
+    });
+    const early = [
+      metric(0, 1),
+      metric(40_000, 10),
+      metric(80_000, 10),
+    ];
+    const first = renderHook(() =>
+      useChartData(early, ['1/1/1'], {}, { maxColumns: 5 }),
+    ).result.current.buckets[0];
+    expect(first.timestamps).toContain(start + 40_000);
+
+    const grown = [...early, metric(120_000, 10)];
+    const second = renderHook(() =>
+      useChartData(grown, ['1/1/1'], {}, { maxColumns: 5 }),
+    ).result.current.buckets[0];
+    expect(second.timestamps).toContain(start + 40_000);
+    expect(second.timestamps[second.timestamps.length - 1]).toBe(start + 120_000);
   });
 });

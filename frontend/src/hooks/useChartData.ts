@@ -249,8 +249,8 @@ export type UseChartDataOptions = {
   /** Cap shared x-columns per bucket (default {@link MAX_CHART_COLUMNS}). */
   maxColumns?: number;
   /**
-   * Visible time span. Scene and event columns are sampled inside it, so a
-   * crosshair zoom still shows the occurrences in that span. Null keeps the
+   * Visible time span. Metric/binary envelopes and scene/event columns are
+   * sampled inside it, so a short zoom still keeps local hits. Null keeps the
    * full buffer.
    */
   view?: [number, number] | null;
@@ -266,6 +266,29 @@ let chartDataCache: {
   view1: number | null;
   result: ChartDataResult;
 } | null = null;
+
+/**
+ * Last metric/binary column times per bucket unit. Reused so live telegrams do
+ * not reshuffle history inside the same view (false live-edge diagonals).
+ */
+let envelopeSticky: {
+  key: string;
+  columns: Map<string, number[]>;
+} | null = null;
+
+function envelopeStickyKey(
+  selectedTargets: string[],
+  maxColumns: number,
+  view0: number | null,
+  view1: number | null,
+): string {
+  return `${selectedTargets.join('\0')}|${maxColumns}|${view0 ?? ''}|${view1 ?? ''}`;
+}
+
+/** Test helper: drop sticky columns between cases that share the same view key. */
+export function resetChartDataEnvelopeSticky(): void {
+  envelopeSticky = null;
+}
 
 export function useChartData(
   telegrams: Telegram[],
@@ -297,8 +320,15 @@ export function useChartData(
       return result;
     };
     if (selectedTargets.length === 0 || telegrams.length === 0) {
+      envelopeSticky = null;
       return store({ buckets: [], minTime: null, maxTime: null, addressToUnit: {} });
     }
+
+    const stickyKey = envelopeStickyKey(selectedTargets, maxColumns, view0, view1);
+    if (!envelopeSticky || envelopeSticky.key !== stickyKey) {
+      envelopeSticky = { key: stickyKey, columns: new Map() };
+    }
+    const stickyColumns = envelopeSticky.columns;
 
     // Decode an untyped GA's raw payload with its chosen datatype, if any.
     const overrideValue = (t: Telegram): number | null => {
@@ -448,7 +478,15 @@ export function useChartData(
         readByAddr.set(addr, read);
         samples.push(samplePoints(own, read));
       }
-      const timestamps = envelopeColumnTimes(samples, distinctTimes(rows), maxColumns, maxTime);
+      const viewSpan = view0 != null && view1 != null ? [view0, view1] as const : null;
+      const timestamps = envelopeColumnTimes(
+        samples,
+        distinctTimes(rows),
+        maxColumns,
+        maxTime,
+        { view: viewSpan, previous: stickyColumns.get(unit) ?? null },
+      );
+      stickyColumns.set(unit, timestamps);
 
       const series: ChartSeries[] = Array.from(targetsInBucket, ([addr, own]) => {
         // The friendly name
