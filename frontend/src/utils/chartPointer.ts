@@ -220,3 +220,85 @@ export function attachChartPointer(u: uPlot, handlers: ChartPointerHandlers): ()
     window.removeEventListener('mouseup', clearSelection);
   };
 }
+
+/**
+ * Pointer handling for a time axis drawn under a scrolling lane plot.
+ * Clicks and double-clicks match the in-chart ruler; the cursor line is
+ * drawn on the lane plot, pinned to its bottom edge.
+ */
+export function attachPinnedTimeAxis(
+  axis: uPlot,
+  plot: () => uPlot | null,
+  handlers: { onTimeClick: (ms: number) => void; onResetZoom: () => void },
+): () => void {
+  let clickTimer: ReturnType<typeof setTimeout> | null = null;
+  let down: { x: number; y: number } | null = null;
+
+  const cancelClick = () => {
+    if (clickTimer === null) return;
+    clearTimeout(clickTimer);
+    clickTimer = null;
+  };
+
+  const columnX = (e: MouseEvent): number | null => {
+    const over = axis.over.getBoundingClientRect();
+    if (e.clientX < over.left || e.clientX > over.right) return null;
+    return e.clientX - over.left;
+  };
+
+  const onMouseDown = (e: MouseEvent) => {
+    down = { x: e.clientX, y: e.clientY };
+  };
+
+  const onMouseUp = (e: MouseEvent) => {
+    const start = down;
+    down = null;
+    if (!start || Math.hypot(e.clientX - start.x, e.clientY - start.y) >= CLICK_SLOP) return;
+    const x = columnX(e);
+    if (x == null) return;
+    const ms = axis.posToVal(x, 'x') * 1000;
+    if (!Number.isFinite(ms)) return;
+    cancelClick();
+    clickTimer = setTimeout(() => {
+      clickTimer = null;
+      handlers.onTimeClick(ms);
+    }, CLICK_DELAY_MS);
+  };
+
+  const onDoubleClick = (e: MouseEvent) => {
+    if (columnX(e) == null) return;
+    cancelClick();
+    handlers.onResetZoom();
+  };
+
+  const onMouseMove = (e: MouseEvent) => {
+    const main = plot();
+    if (!main?.over) return;
+    const x = columnX(e);
+    if (x == null) {
+      main.setCursor({ left: -10, top: -10 });
+      return;
+    }
+    main.setCursor({ left: x, top: main.over.clientHeight });
+  };
+
+  const onMouseLeave = () => {
+    const main = plot();
+    if ((main?.cursor.left ?? -1) >= 0) main?.setCursor({ left: -10, top: -10 });
+  };
+
+  axis.root.addEventListener('mousedown', onMouseDown);
+  axis.root.addEventListener('mouseup', onMouseUp);
+  axis.root.addEventListener('dblclick', onDoubleClick);
+  axis.root.addEventListener('mousemove', onMouseMove);
+  axis.root.addEventListener('mouseleave', onMouseLeave);
+
+  return () => {
+    cancelClick();
+    axis.root.removeEventListener('mousedown', onMouseDown);
+    axis.root.removeEventListener('mouseup', onMouseUp);
+    axis.root.removeEventListener('dblclick', onDoubleClick);
+    axis.root.removeEventListener('mousemove', onMouseMove);
+    axis.root.removeEventListener('mouseleave', onMouseLeave);
+  };
+}

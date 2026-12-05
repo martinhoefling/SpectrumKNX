@@ -1,5 +1,14 @@
 import type { QuickFilterColumnEnabled, QuickPatterns } from './quickFilter';
 import { DEFAULT_QUICK_FILTER_COLUMN_ENABLED, migrateLegacyQuickPatterns } from './quickFilter';
+import {
+  PROTECTED_LIST_ID,
+  sanitizeMonitorCatalog,
+  seedMonitorCatalog,
+  updateView,
+  findView,
+  type MonitorCatalog,
+  type QuickFilterViewState,
+} from './monitorViews';
 
 export interface UiSessionState {
   quickFilter: {
@@ -56,6 +65,59 @@ export interface UiSessionState {
   /** Verdichten: only entries with telegrams in the buffer. */
   focusGaVerdichten: boolean;
   focusDeviceVerdichten: boolean;
+  /**
+   * Multi-view monitor catalog (v3): the views (fixed list / visualization,
+   * protected "Last Seen Values" list, user-added ears), their per-instance
+   * working state, the active view and the active target.
+   *
+   * The catalog is the source of truth for per-list state (quick filter,
+   * Focus-Filter, follow/anchor, column config) and per-visu state (plot,
+   * zoom). On **save** (A2) those concerns are not mirrored into the legacy
+   * top-level fields — writers use {@link composeUiSessionState}. On **load**,
+   * the top-level fields remain as the migration source for pre-v3 payloads
+   * and incomplete v3 blobs. Focus-pane chrome (pins, search, compact) stays
+   * top-level. `activeViewId` is also owned by the workspace URL; persisting
+   * it in the catalog serves Home Assistant (iframe) restarts.
+   */
+  monitorCatalog: MonitorCatalog;
+}
+
+/**
+ * Session fields App owns outside the catalog (Focus-pane chrome, layout
+ * toggles, searches). Catalog-owned mirrors are filled from
+ * {@link DEFAULT_UI_STATE} so saves do not dual-write live list/visu state.
+ */
+export type UiSessionPersistInput = Pick<
+  UiSessionState,
+  | 'infoBarOpen'
+  | 'sendPanelOpen'
+  | 'statsSearch'
+  | 'buildingSearch'
+  | 'lastSeenLimit'
+  | 'lastSeenLive'
+  | 'filtersEnabled'
+  | 'focusOpen'
+  | 'focusTab'
+  | 'focusGas'
+  | 'focusDevices'
+  | 'focusGaSearch'
+  | 'focusDeviceSearch'
+  | 'focusGaCompact'
+  | 'focusDeviceCompact'
+  | 'focusGaVerdichten'
+  | 'focusDeviceVerdichten'
+  | 'monitorCatalog'
+>;
+
+/** Builds a full {@link UiSessionState} for `saveUiState` without catalog mirrors (A2). */
+export function composeUiSessionState(input: UiSessionPersistInput): UiSessionState {
+  return {
+    ...DEFAULT_UI_STATE,
+    ...input,
+    // Always empty: migrated into the protected list's Focus-Filter long ago.
+    focusLastSeenGas: [],
+    focusLastSeenDevices: [],
+  };
 }
 
 export const DEFAULT_UI_STATE: UiSessionState = {
@@ -93,12 +155,14 @@ export const DEFAULT_UI_STATE: UiSessionState = {
   focusDeviceCompact: false,
   focusGaVerdichten: false,
   focusDeviceVerdichten: false,
+  monitorCatalog: seedMonitorCatalog({ quickFilter: { enabled: false } }),
 };
 
 export const UI_STORAGE_KEY = 'spectrum-knx-ui';
 /** v2: quick-filter text cells use the `regex:`-prefix syntax (#579). v1 cells
  * are migrated once on load; v2 cells are stored as typed and never rewritten. */
-const UI_STATE_VERSION = 2;
+const UI_STATE_VERSION = 3;
+/* v3: adds `monitorCatalog` (multi-view tabs). v1/v2 payloads are migrated on load. */
 
 interface StoredUiState extends UiSessionState {
   v: number;
@@ -118,7 +182,7 @@ export function loadUiState(): UiSessionState | null {
     const raw = localStorage.getItem(UI_STORAGE_KEY);
     if (!raw) return null;
     const p = JSON.parse(raw) as Partial<StoredUiState>;
-    if (p.v !== 1 && p.v !== UI_STATE_VERSION) return null;
+    if (p.v !== 1 && p.v !== 2 && p.v !== UI_STATE_VERSION) return null;
     return sanitize(p, p.v === 1);
   } catch {
     return null;
@@ -153,13 +217,46 @@ function sanitize(p: Partial<StoredUiState>, legacyQuickText: boolean): UiSessio
   const stringList = (v: unknown): string[] =>
     Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
 
+  const quickFilter: UiSessionState['quickFilter'] = {
+    open: typeof q.open === 'boolean' ? q.open : false,
+    enabled: typeof q.enabled === 'boolean' ? q.enabled : false,
+    patterns: legacyQuickText ? migrateLegacyQuickPatterns(patterns) : patterns,
+    columnEnabled,
+  };
+  const legacyFocusLastSeenGas = stringList(p.focusLastSeenGas);
+  const legacyFocusLastSeenDevices = stringList(p.focusLastSeenDevices);
+  // Seed from the pre-catalog fields: the fixed list inherits the working
+  // state; the last-seen addresses become the protected list's Focus-Filter.
+  const legacySeed = seedMonitorCatalog({
+    plot: stringList(p.focusVisualizedGas),
+    visualizedDevices: stringList(p.visualizedDevices),
+    focusFilterGas: stringList(p.focusFilterGas),
+    focusFilterDevices: stringList(p.focusFilterDevices),
+    sourceFocusOn: typeof p.sourceFocusOn === 'boolean' ? p.sourceFocusOn : false,
+    targetFocusOn: typeof p.targetFocusOn === 'boolean' ? p.targetFocusOn : false,
+    quickFilter: quickFilter as unknown as Partial<QuickFilterViewState>,
+    listFollow: typeof p.listFollow === 'boolean' ? p.listFollow : true,
+    listAnchorKey: typeof p.listAnchorKey === 'string' ? p.listAnchorKey : null,
+    zoomRange: zoom,
+  });
+  const protectedView = findView(legacySeed, PROTECTED_LIST_ID);
+  const seeded = protectedView?.list
+    ? updateView(legacySeed, PROTECTED_LIST_ID, {
+      list: {
+        ...protectedView.list,
+        focusFilterGas: legacyFocusLastSeenGas,
+        focusFilterDevices: legacyFocusLastSeenDevices,
+        targetFocusOn: legacyFocusLastSeenGas.length > 0,
+        sourceFocusOn: legacyFocusLastSeenDevices.length > 0,
+      },
+    })
+    : legacySeed;
+  const hasCatalog = p.v === UI_STATE_VERSION && p.monitorCatalog != null;
+  const monitorCatalog = hasCatalog ? sanitizeMonitorCatalog(p.monitorCatalog, seeded) : seeded;
+
   return {
-    quickFilter: {
-      open: typeof q.open === 'boolean' ? q.open : false,
-      enabled: typeof q.enabled === 'boolean' ? q.enabled : false,
-      patterns: legacyQuickText ? migrateLegacyQuickPatterns(patterns) : patterns,
-      columnEnabled,
-    },
+    quickFilter,
+    monitorCatalog,
     listFollow: typeof p.listFollow === 'boolean' ? p.listFollow : true,
     listAnchorKey: typeof p.listAnchorKey === 'string' ? p.listAnchorKey : null,
     infoBarOpen: typeof p.infoBarOpen === 'boolean' ? p.infoBarOpen : false,

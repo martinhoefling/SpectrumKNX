@@ -28,8 +28,8 @@ function accentLabel(muted: boolean): string {
  * `muted` is the stronger fade for a button that is not the live job's action. */
 export function boolBtn(disabled: boolean, muted = false): React.CSSProperties {
   return {
-    display: 'flex', alignItems: 'center', gap: '0.3rem',
-    padding: '0.35rem 0.7rem', fontSize: '0.78rem', fontWeight: 600,
+    display: 'flex', alignItems: 'center', gap: '0.15rem',
+    padding: '0.35rem 0.15rem', fontSize: '0.78rem', fontWeight: 600,
     background: accentFill(disabled, muted),
     color: accentLabel(muted),
     border: 'none', borderRadius: '6px',
@@ -40,8 +40,8 @@ export function boolBtn(disabled: boolean, muted = false): React.CSSProperties {
 
 export function primaryBtn(disabled: boolean, muted = false): React.CSSProperties {
   return {
-    display: 'flex', alignItems: 'center', gap: '0.35rem',
-    padding: '0.35rem 0.8rem', fontSize: '0.78rem', fontWeight: 600,
+    display: 'flex', alignItems: 'center', gap: '0.15rem',
+    padding: '0.35rem 0.15rem', fontSize: '0.78rem', fontWeight: 600,
     background: accentFill(disabled, muted),
     color: accentLabel(muted),
     border: 'none', borderRadius: '6px',
@@ -63,8 +63,8 @@ export function secondaryBtn(
     ? fadeColor(borderColor, disabled, muted)
     : (disabled || muted ? tone : 'var(--accent-primary)');
   return {
-    display: 'flex', alignItems: 'center', gap: '0.35rem',
-    padding: '0.35rem 0.8rem', fontSize: '0.78rem', fontWeight: 600,
+    display: 'flex', alignItems: 'center', gap: '0.15rem',
+    padding: '0.35rem 0.15rem', fontSize: '0.78rem', fontWeight: 600,
     background: 'transparent',
     color: disabled || muted ? tone : 'var(--accent-primary)',
     border: `1px solid ${frame}`,

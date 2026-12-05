@@ -28,6 +28,11 @@ interface TtAddrStackProps {
   afterAddress?: React.ReactNode;
   /** Trailing actions on the key row (last-seen, badges) — end of the line. */
   actions?: React.ReactNode;
+  /**
+   * When false, the address never ellipsizes (Filter / Focus panes). Default
+   * true for fixed TT columns that must clip.
+   */
+  clipAddress?: boolean;
   className?: string;
   style?: React.CSSProperties;
 }
@@ -47,6 +52,7 @@ export const TtAddrStack: React.FC<TtAddrStackProps> = ({
   addressStyle,
   afterAddress,
   actions,
+  clipAddress = true,
   className,
   style,
 }) => {
@@ -62,10 +68,16 @@ export const TtAddrStack: React.FC<TtAddrStackProps> = ({
         // Match Focus / filter checkbox slot so controls sit on the key line.
         ...(hasKeyExtras ? { minHeight: '1.625rem' } : null),
       }}>
-        <div style={{
-          display: 'inline-flex', alignItems: 'center', gap: '0.2rem',
-          minWidth: 0, maxWidth: '100%', height: '1rem', lineHeight: '1rem',
-        }}>
+        <div
+          data-filter-addr-cluster=""
+          style={{
+            display: 'inline-flex', alignItems: 'center', gap: '0.2rem',
+            height: '1rem', lineHeight: '1rem',
+            ...(clipAddress
+              ? { minWidth: 0, maxWidth: '100%' }
+              : { flexShrink: 0 }),
+          }}
+        >
           {/*
             Frame on the outer fit-content box (not clipped). Ellipsis lives on
             the inner span so overflow:hidden cannot eat the yellow outline.
@@ -75,8 +87,8 @@ export const TtAddrStack: React.FC<TtAddrStackProps> = ({
             style={{
               display: 'inline-block',
               width: 'fit-content',
-              maxWidth: '100%',
               verticalAlign: 'bottom',
+              ...(clipAddress ? { maxWidth: '100%' } : { flexShrink: 0 }),
               ...addressStyle,
             }}
           >
@@ -84,9 +96,10 @@ export const TtAddrStack: React.FC<TtAddrStackProps> = ({
               className={[ttAddrClass(role), addressClassName].filter(Boolean).join(' ')}
               style={{
                 display: 'block',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
+                ...(clipAddress
+                  ? { overflow: 'hidden', textOverflow: 'ellipsis' }
+                  : { flexShrink: 0 }),
               }}
             >
               {address}

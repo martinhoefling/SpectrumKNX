@@ -1,9 +1,9 @@
 /**
  * What a toggle click does.
  * Plain: exclusive toggle, no navigation.
- * Ctrl/Cmd: additive toggle, no navigation.
- * Alt: navigate only.
- * Ctrl/Cmd+Alt: exclusive toggle and navigate.
+ * Ctrl/Cmd: additive toggle (collect), no navigation.
+ * Alt: exclusive toggle and navigate (e.g. open Focus / Filter panel).
+ * Ctrl/Cmd+Alt: additive toggle and navigate.
  * Shift belongs to list selection (range), not to icons.
  *
  * On a list, plain and Ctrl apply to every selected entry when the clicked
@@ -26,8 +26,8 @@ export function toggleGesture(e: {
   const alt = e.altKey;
   const shift = e.shiftKey;
   if (shift) return { kind: 'none' };
-  if (alt && ctrl) return { kind: 'toggle', exclusive: true, navigate: true };
-  if (alt) return { kind: 'navigate' };
+  if (alt && ctrl) return { kind: 'toggle', exclusive: false, navigate: true };
+  if (alt) return { kind: 'toggle', exclusive: true, navigate: true };
   if (ctrl) return { kind: 'toggle', exclusive: false, navigate: false };
   return PLAIN_TOGGLE;
 }
@@ -133,7 +133,7 @@ export function applyToggleMany(
 }
 
 export function toggleTitle(action: string, panel: string): string {
-  return `${action}. Ctrl-click keeps the others. On a list the click applies to the selection. Alt-click only opens ${panel}. Ctrl-Alt-click is exclusive and opens ${panel}.`;
+  return `${action}. Ctrl-click keeps the others. On a list the click applies to the selection. Alt-click is exclusive and opens ${panel}. Ctrl-Alt-click keeps the others and opens ${panel}.`;
 }
 
 export function focusIconTitle(action: string, panel: string): string {

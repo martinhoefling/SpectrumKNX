@@ -1,9 +1,9 @@
 /* eslint-disable react-hooks/refs -- the brush reads the latest buffer edge during render */
-import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, useMemo } from 'react';
+import React, { startTransition, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Link2 } from 'lucide-react';
+import { Check, Filter, Link2 } from 'lucide-react';
 import type { Telegram } from '../hooks/useWebSocket';
-import { useChartData } from '../hooks/useChartData';
+import { useChartData, type ChartSeries } from '../hooks/useChartData';
 import { useThrottledValue } from '../hooks/useThrottledValue';
 import { ChartGroupSelect } from './ChartGroupSelect';
 import { MixedChart } from './MixedChart';
@@ -11,7 +11,7 @@ import { TimelineChart } from './TimelineChart';
 import { EventDotsChart } from './EventDotsChart';
 import type { LegendListActions } from './legendListActions';
 import { TimeBrush } from './TimeBrush';
-import { getPref, setPref } from '../utils/prefs';
+import { readViewPref, viewScopedKey, writeViewPref } from '../utils/visuViewScope';
 import { expandDegenerateRange, telegramTimeSpan } from '../utils/timeRange';
 import { telegramTimeMs } from '../utils/telegramTime';
 import {
@@ -26,6 +26,11 @@ import {
   publishChartScale,
   publishLiveWindow,
 } from '../utils/chartLiveScale';
+import {
+  clearGutterLive,
+  getGutterLive,
+  publishGutterLive,
+} from '../utils/chartGutterLive';
 import {
   splitLockedBuckets,
   toggleSegmentLock,
@@ -45,11 +50,23 @@ import { TABLE_BAR_H } from './ResizablePane';
 import type { GroupFoldOpts } from './ChartSectionLabel';
 import { notePeerDeep } from '../utils/branchFold';
 import {
+  chartCollapsedRevision,
   readChartCollapsed,
+  subscribeChartCollapsed,
   writeChartCollapsed,
 } from '../utils/chartCollapsed';
-import { fitShareInsets, sharedLeftGutter } from '../utils/chartGutter';
+import {
+  MIN_PLOT_WIDTH,
+  clampPlotGutter,
+  clockClearanceGutter,
+  fitShareInsets,
+  maxOpenPlotGutter,
+  scaleAndLegendFloor,
+  gaNameGutter,
+} from '../utils/chartGutter';
+import { hiddenAddressesInChart, seriesHiddenRevision, subscribeSeriesHidden } from '../utils/legendVisibility';
 import { CLICK_SLOP, RIGHT_VALUE_BAND } from '../utils/chartPointer';
+import { applyVizWheelChain } from '../utils/vizWheelChain';
 import { useHeaderActionsSlot } from './HeaderActionsSlot';
 import { ExportIcon } from './ExportIcon';
 import { DateTimeInline } from './TelegramWhenJump';
@@ -59,16 +76,16 @@ import type { MarkColorIndexMap } from '../utils/markColors';
 import type { FilterOptions } from '../types/filters';
 import type { BuildingData } from './BuildingOverlay';
 import { textToneVars, type TextTone } from '../utils/chartChrome';
-import { buildChartShareUrl, type ChartShareFrame, type LegendPlace } from '../utils/viewUrl';
+import { buildChartShareUrl, type ChartShareFrame } from '../utils/viewUrl';
 import { allocateChartSeriesColors } from '../utils/seriesColors';
 import { MARK_COLOR_PALETTE } from '../utils/markColors';
 import { useTargetColors } from '../utils/targetColors';
-import { hiddenAddressesInChart } from '../utils/legendVisibility';
+import { makeAnyTextMatcher } from '../utils/quickFilter';
+import { LEGEND_SEARCH_RECENT_KEY } from '../utils/recentList';
+import { RecentTextField } from './RecentTextField';
 
 /** From a chart card's outer edge to its plot: border only (cards have no padding). */
 const CHART_CARD_INSET = 1;
-/** Room the header's title and target count take left of the pan & zoom timeline. */
-const HEADER_TITLE_WIDTH = 150;
 /**
  * Room between the left date/time and the TimeBrush track. The left handle
  * hangs 4px past the track; Pause sits on its left and Rewind another icon
@@ -94,8 +111,8 @@ const DOT_MODE_TITLE: Record<ChartDotMode, string> = {
   none: 'No dots. Click to show all dots.',
 };
 
-function readChartDotMode(): ChartDotMode {
-  const raw = getPref('chartDots');
+function readChartDotMode(viewId?: string): ChartDotMode {
+  const raw = readViewPref('chartDots', viewId);
   if (raw === 'all' || raw === 'marks' || raw === 'none') return raw;
   // Older boolean pref: off hid telegram dots and left mark dots visible.
   if (raw === 'false') return 'marks';
@@ -105,6 +122,18 @@ function readChartDotMode(): ChartDotMode {
 function paletteIndex(color: string | undefined): number {
   const idx = (MARK_COLOR_PALETTE as readonly string[]).indexOf(color ?? '');
   return idx < 0 ? 0 : idx;
+}
+
+/** Keep legend / plot series whose GA address or name matches the TB search. */
+function filterLegendSeries(series: readonly ChartSeries[], search: string): ChartSeries[] {
+  const match = makeAnyTextMatcher(search);
+  return series.filter(s => match(s.address, s.name));
+}
+
+/** Divider under the TB legend search: idle / typed / narrows (Focus / Filter). */
+function legendSearchRuleColor(search: string, narrows: boolean): string {
+  if (search.length === 0) return 'var(--border-color)';
+  return narrows ? 'var(--warning)' : 'var(--text-dim)';
 }
 
 /** Line and bar colours from a share link. Undefined keeps each series' own colour. */
@@ -128,130 +157,16 @@ function shareStrokeColors(
   return out;
 }
 
-const LEGEND_PLACES: { id: LegendPlace; label: string }[] = [
-  { id: 'left', label: 'Legend left of the chart' },
-  { id: 'right', label: 'Legend right of the chart' },
-  { id: 'in-left', label: 'Legend left inside the chart' },
-  { id: 'in-right', label: 'Legend right inside the chart' },
-  { id: 'over-left', label: 'Legend over the left' },
-  { id: 'over-right', label: 'Legend over the right' },
-];
-
-/**
- * Bottom edge of the lowest time axis, in viewport px.
- * The y-axis is the tall gutter; the time axis is the short full-width band.
- * Null when the plot is folded away and that band is not in the DOM.
- */
-function timeAxisBottom(host: HTMLElement): number | null {
-  let best: number | null = null;
-  for (const node of host.querySelectorAll<HTMLElement>('.u-axis')) {
-    const r = node.getBoundingClientRect();
-    if (r.width < 80 || r.height < 8 || r.height > 48) continue;
-    if (best == null || r.bottom > best) best = r.bottom;
-  }
-  return best;
-}
-
-/**
- * Pin the share control to the time axis's bottom edge, or hide it when the
- * plot is collapsed. `pending` means the plot is open but uPlot is rebuilding
- * (a GA was added or removed) and the axis is not measurable yet.
- */
-function placeShareButton(el: HTMLElement): 'placed' | 'pending' | 'hidden' {
-  const host = el.parentElement;
-  if (!host) return 'hidden';
-  const axisBottom = timeAxisBottom(host);
-  if (axisBottom == null) {
-    if (host.querySelector('[data-chart-root]') == null) {
-      el.style.display = 'none';
-      return 'hidden';
-    }
-    if (host.querySelector('.u-axis') == null) return 'pending';
-    if (!el.style.bottom) el.style.bottom = '4px';
-    el.style.display = '';
-    return 'placed';
-  }
-  const hostBottom = host.getBoundingClientRect().bottom;
-  el.style.bottom = `${Math.round(hostBottom - axisBottom)}px`;
-  el.style.display = '';
-  return 'placed';
-}
-
-/** Keep measuring until the rebuilt time axis is in the layout. Never hide a plot that is still open. */
-function bindShareButton(el: HTMLElement): () => void {
-  let raf = 0;
-  let attempt = 0;
-  const stopRaf = () => {
-    if (raf) cancelAnimationFrame(raf);
-    raf = 0;
-  };
-  const place = () => {
-    stopRaf();
-    attempt = 0;
-    const step = () => {
-      raf = 0;
-      const result = placeShareButton(el);
-      if (result !== 'pending') return;
-      attempt += 1;
-      if (attempt >= 8) {
-        if (!el.style.bottom) el.style.bottom = '4px';
-        el.style.display = '';
-        return;
-      }
-      raf = requestAnimationFrame(step);
-    };
-    step();
-  };
-  place();
-  const host = el.parentElement;
-  const ro = new ResizeObserver(() => place());
-  if (host) ro.observe(host);
-  const mo = new MutationObserver(records => {
-    for (const rec of records) {
-      const nodes = [...rec.addedNodes, ...rec.removedNodes];
-      const axisChanged = nodes.some(n =>
-        n instanceof Element && (
-          n.matches('.u-axis, .uplot, [data-chart-root]')
-          || n.querySelector('.u-axis, .uplot') != null
-        ),
-      );
-      if (axisChanged) {
-        place();
-        return;
-      }
-    }
-  });
-  if (host) mo.observe(host, { childList: true, subtree: true });
-  return () => {
-    stopRaf();
-    ro.disconnect();
-    mo.disconnect();
-  };
-}
-
 function ChartShareButton({
-  hrefFor,
-  watchKey,
+  href,
 }: {
-  hrefFor: (place: LegendPlace, tint: number | null) => string;
-  /** Chart GA list. A change rebuilds the plot; the control has to be placed again. */
-  watchKey: string;
+  /** Link of this chart as it is drawn now. */
+  href: string;
 }) {
-  const rootRef = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [place, setPlace] = useState<LegendPlace>('left');
-  const [tint, setTint] = useState<number | null>(null);
-  useLayoutEffect(() => {
-    const el = rootRef.current;
-    if (!el) return;
-    return bindShareButton(el);
-  }, [watchKey]);
-  const copy = (nextPlace: LegendPlace, nextTint: number | null) => {
-    const href = hrefFor(nextPlace, nextTint);
+  const copy = () => {
     navigator.clipboard.writeText(href).then(() => {
       setCopied(true);
-      setOpen(false);
       window.setTimeout(() => setCopied(false), 2000);
     }).catch(() => {
       window.prompt('Copy this link:', href);
@@ -259,20 +174,17 @@ function ChartShareButton({
   };
   return (
     <div
-      ref={rootRef}
       className="chart-share"
-      style={{ position: 'absolute', right: 8, zIndex: 12 }}
       onMouseDown={e => e.stopPropagation()}
     >
       <button
         type="button"
         aria-label={copied ? 'Link copied' : 'Share this chart'}
-        aria-expanded={open}
         title={copied ? 'Link copied' : 'Share this chart'}
         onClick={e => {
           e.stopPropagation();
           e.preventDefault();
-          setOpen(v => !v);
+          copy();
         }}
         style={{
           width: 22,
@@ -290,94 +202,6 @@ function ChartShareButton({
       >
         {copied ? <Check size={14} /> : <Link2 size={14} />}
       </button>
-      {open && (
-        <div
-          role="menu"
-          style={{
-            position: 'absolute',
-            right: 0,
-            bottom: 26,
-            minWidth: 220,
-            display: 'flex',
-            flexDirection: 'column',
-            padding: 4,
-            background: 'var(--bg-inset)',
-            border: '1px solid var(--border-color)',
-            borderRadius: 6,
-            boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
-          }}
-        >
-          {LEGEND_PLACES.map(item => (
-            <button
-              key={item.id}
-              type="button"
-              role="menuitem"
-              onClick={e => {
-                e.stopPropagation();
-                setPlace(item.id);
-                copy(item.id, tint);
-              }}
-              style={{
-                textAlign: 'left',
-                padding: '0.35rem 0.5rem',
-                border: 'none',
-                borderRadius: 4,
-                background: place === item.id ? 'var(--bg-hover, rgba(127,127,127,0.16))' : 'transparent',
-                color: 'var(--text)',
-                fontSize: '0.75rem',
-                cursor: 'pointer',
-              }}
-            >
-              {item.label}
-            </button>
-          ))}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '0.35rem 0.4rem 0.15rem' }}>
-            <button
-              type="button"
-              title="Each series keeps its colour. Legend dots stay plain."
-              aria-pressed={tint == null}
-              onClick={e => {
-                e.stopPropagation();
-                setTint(null);
-                copy(place, null);
-              }}
-              style={{
-                border: tint == null ? '1px solid var(--text)' : '1px solid var(--border-color)',
-                borderRadius: 4,
-                background: 'transparent',
-                color: 'var(--text-dim)',
-                fontSize: '0.68rem',
-                padding: '0.15rem 0.35rem',
-                cursor: 'pointer',
-              }}
-            >
-              Series
-            </button>
-            {MARK_COLOR_PALETTE.map((color, index) => (
-              <button
-                key={color}
-                type="button"
-                title="This colour for the chart. Legend dots stay plain."
-                aria-pressed={tint === index}
-                onClick={e => {
-                  e.stopPropagation();
-                  setTint(index);
-                  copy(place, index);
-                }}
-                style={{
-                  width: 14,
-                  height: 14,
-                  padding: 0,
-                  borderRadius: '50%',
-                  border: tint === index ? '2px solid var(--text)' : '1px solid var(--border-color)',
-                  background: color,
-                  cursor: 'pointer',
-                }}
-              />
-            ))}
-          </div>
-        </div>
-      )}
     </div>
   );
 }
@@ -398,6 +222,17 @@ function VizGlyph({ children }: { children: React.ReactNode }) {
 
 function SteppedIcon() {
   return <VizGlyph><path d="M1.5 11.5H5V7.5H9V3.5H12.5" /></VizGlyph>;
+}
+
+/** Legend row: swatch + name, and the value line when it is shown. */
+function LegendValueIcon({ on }: { on: boolean }) {
+  return (
+    <VizGlyph>
+      <circle cx="3" cy={on ? 4.2 : 7} r="1.35" />
+      <path d={on ? 'M6 4.2h6' : 'M6 7h6'} />
+      {on && <path d="M6 9.4h4" />}
+    </VizGlyph>
+  );
 }
 
 function LinearIcon() {
@@ -438,6 +273,12 @@ function VlineIcon() {
 }
 
 interface VisualizerProps {
+  /**
+   * Visualization view shown (App `visuCtxId`). Scopes fold state, card
+   * heights, hidden series and the display toggles per view; absent is the
+   * fixed visualization (legacy unscoped prefs).
+   */
+  viewId?: string;
   telegrams: Telegram[];
   /** GAs to plot — picked in the Focus pane, not here. */
   selectedTargets: string[];
@@ -494,6 +335,112 @@ interface VisualizerProps {
   filterOptions?: FilterOptions;
   /** Project building from the app. Grouping by location, trades, and function reads it. */
   building?: BuildingData | null;
+  /**
+   * Additional-view trash: absolute top-right of the visualization panel.
+   * No layout reservation — chart/clock geometry stays unchanged.
+   */
+  viewDeleteControl?: React.ReactNode;
+}
+
+/** Vertical slice of the plot rule, in pixels from the top of the chart sheet. */
+type PlotRuleSpan = { top: number; height: number };
+
+/** Only overlapping plot bodies share one segment. Gaps stay clear. */
+const PLOT_RULE_JOIN_GAP = 0;
+
+function mergePlotRuleSpans(spans: PlotRuleSpan[]): PlotRuleSpan[] {
+  if (spans.length < 2) return spans;
+  const sorted = [...spans].sort((a, b) => a.top - b.top);
+  const out: PlotRuleSpan[] = [];
+  let cur = { ...sorted[0] };
+  for (let i = 1; i < sorted.length; i++) {
+    const next = sorted[i];
+    const curBottom = cur.top + cur.height;
+    if (next.top <= curBottom + PLOT_RULE_JOIN_GAP) {
+      const bottom = Math.max(curBottom, next.top + next.height);
+      cur = { top: cur.top, height: bottom - cur.top };
+    } else {
+      out.push(cur);
+      cur = { ...next };
+    }
+  }
+  out.push(cur);
+  return out;
+}
+
+function samePlotRuleSpans(a: readonly PlotRuleSpan[], b: readonly PlotRuleSpan[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (Math.abs(a[i].top - b[i].top) > 0.5 || Math.abs(a[i].height - b[i].height) > 0.5) return false;
+  }
+  return true;
+}
+
+function pushRuleBox(
+  out: PlotRuleSpan[],
+  el: HTMLElement,
+  hostTop: number,
+  viewTop: number,
+  viewBottom: number,
+) {
+  const r = el.getBoundingClientRect();
+  const top = Math.max(r.top, viewTop) - hostTop;
+  const bottom = Math.min(r.bottom, viewBottom) - hostTop;
+  if (bottom - top < 1) return;
+  out.push({ top, height: bottom - top });
+}
+
+/** An expanded chart, section, or group header. Wrappers count when they only hold that header. */
+function openHeaderElement(el: Element | null): HTMLElement | null {
+  if (!(el instanceof HTMLElement)) return null;
+  if (el.getAttribute('aria-expanded') === 'true') return el;
+  if (el.querySelector('[data-chart-viewport]')) return null;
+  const open = el.querySelectorAll('[aria-expanded="true"]');
+  return open.length === 1 && open[0] instanceof HTMLElement ? open[0] : null;
+}
+
+/**
+ * Open plot bodies, plus the headers of the expanded chart areas that contain
+ * them. A collapsed header stays clear, and so does the gap across it.
+ */
+function collectPlotRuleSpans(
+  root: HTMLElement,
+  hostTop: number,
+  viewTop: number,
+  viewBottom: number,
+): PlotRuleSpan[] {
+  const next: PlotRuleSpan[] = [];
+  const seen = new Set<HTMLElement>();
+  const addHeader = (el: HTMLElement) => {
+    if (seen.has(el)) return;
+    seen.add(el);
+    pushRuleBox(next, el, hostTop, viewTop, viewBottom);
+  };
+  for (const viewport of root.querySelectorAll<HTMLElement>('[data-chart-viewport]')) {
+    pushRuleBox(next, viewport, hostTop, viewTop, viewBottom);
+    let node: HTMLElement | null = viewport;
+    while (node && node !== root) {
+      let prev: Element | null = node.previousElementSibling;
+      while (prev instanceof HTMLElement && prev.getBoundingClientRect().height < 1) {
+        prev = prev.previousElementSibling;
+      }
+      const header = openHeaderElement(prev);
+      if (header && prev instanceof HTMLElement) {
+        addHeader(header);
+        node = prev;
+        continue;
+      }
+      if (prev) break;
+      node = node.parentElement;
+    }
+    const chart = viewport.closest('[data-viz-chart]');
+    const cardHeader = chart?.querySelector<HTMLElement>('[aria-expanded="true"]');
+    if (cardHeader) addHeader(cardHeader);
+  }
+  for (const header of root.querySelectorAll<HTMLElement>('section > header[aria-expanded="true"]')) {
+    if (header.parentElement?.querySelector('[data-chart-viewport]')) addHeader(header);
+  }
+  return mergePlotRuleSpans(next);
 }
 
 /** True when any telegram timestamp is strictly after `ms`. */
@@ -506,7 +453,7 @@ function hasTelegramAfter(list: readonly { timestamp: string }[], ms: number): b
 }
 
 export const Visualizer: React.FC<VisualizerProps> = ({
-  telegrams, selectedTargets, embed = false, bare = false, frame, textTone, pinnedHidden,
+  viewId, telegrams, selectedTargets, embed = false, bare = false, frame, textTone, pinnedHidden,
   zoomRange, onZoomRangeChange, onTimeClick, onGotoTelegram, legendActions,
   followSpanMs,
   following = false, onPauseFollow,
@@ -514,11 +461,18 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   isManualPause = false, onCatchUp, pausedTelegrams = [],
   filterOptions,
   building = null,
+  viewDeleteControl,
 }) => {
 
   const chartWrapperRef = useRef<HTMLDivElement>(null);
+  const plotSheetRef = useRef<HTMLDivElement>(null);
+  const [plotRuleSpans, setPlotRuleSpans] = useState<PlotRuleSpan[]>([]);
+  const plotRuleSpansRef = useRef<PlotRuleSpan[]>([]);
+  const plotRuleNodesRef = useRef<(HTMLDivElement | null)[]>([]);
   const headerActionsEl = useHeaderActionsSlot();
   const targetColors = useTargetColors();
+  /** Fold / height / hide state of a chart belongs to this view (M6). */
+  const chartKeyOf = useCallback((key: string) => viewScopedKey(viewId, key), [viewId]);
 
   /** Header dropdown: parent sections in the chart area (metrics nested inside). */
   const [headerGroupBy, setHeaderGroupBy] = useState<ChartGroupBy>('none');
@@ -543,7 +497,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     const keys = peerKeys && peerKeys.length > 0 ? peerKeys : [sourceKey];
     for (const k of keys) {
       if (k === sourceKey) continue;
-      writeChartCollapsed(k, nextCollapsed);
+      writeChartCollapsed(chartKeyOf(k), nextCollapsed);
     }
     setFoldSync(n => n + 1);
   };
@@ -553,7 +507,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   // choice survives reloads.
   const [dptOverrides] = useState<Record<string, string>>(() => {
     try {
-      return JSON.parse(getPref('vizDptOverrides') || '{}') as Record<string, string>;
+      return JSON.parse(readViewPref('vizDptOverrides', viewId) || '{}') as Record<string, string>;
     } catch {
       return {};
     }
@@ -592,11 +546,13 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     return rows;
   }, [chartTelegrams, plotTargets]);
 
+  const [internalZoomRange, setInternalZoomRange] = useState<[number, number] | null>(null);
+  const currentZoomRange = zoomRange !== undefined ? zoomRange : internalZoomRange;
   const { buckets, minTime, maxTime, addressToUnit } = useChartData(
     matrixTelegrams,
     plotTargets,
     dptOverrides,
-    { maxColumns: MAX_CHART_COLUMNS },
+    { maxColumns: MAX_CHART_COLUMNS, view: currentZoomRange },
   );
 
   // Mark overlays from the telegram list (not only series.keys), so colourless
@@ -611,10 +567,19 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     if (telegram) onGotoTelegram?.(telegram);
   }, [matrixTelegrams, chartTelegrams, onGotoTelegram]);
 
-  const [stepped, setStepped] = useState(() => getPref('chartStepped') !== 'false');
-  const [dotMode, setDotMode] = useState<ChartDotMode>(readChartDotMode);
+  const [stepped, setStepped] = useState(() => readViewPref('chartStepped', viewId) !== 'false');
+  /** Value under each legend name. Off shortens binary bars and event lanes. */
+  const [showLegendValue, setShowLegendValue] = useState(() => readViewPref('chartLegendValue', viewId) !== 'false');
+  const [dotMode, setDotMode] = useState<ChartDotMode>(() => readChartDotMode(viewId));
   /** Full-height event guides in addition to the bar-local ticks (off → bar-local only). */
-  const [showVlines, setShowVlines] = useState(() => getPref('chartVlines') !== 'false');
+  const [showVlines, setShowVlines] = useState(() => readViewPref('chartVlines', viewId) !== 'false');
+  /** TB-header search: narrows legend GAs (address / name), like Focus / Filter. */
+  const [legendSearch, setLegendSearch] = useState(() => readViewPref('chartLegendSearch', viewId) ?? '');
+  const setLegendSearchText = useCallback((next: string) => {
+    setLegendSearch(next);
+    writeViewPref('chartLegendSearch', viewId, next);
+  }, [viewId]);
+  const deferredLegendSearch = useDeferredValue(legendSearch);
 
   // Per-metric chart lock (#349), scoped to Obergruppe when header grouping is
   // on: unlock merges only with neighboring unlocked segments *inside the same
@@ -646,16 +611,131 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     // Old unit-only lock keys would no-op or merge the wrong GAs.
     setChartLocks({});
   };
-  // One left gutter for every chart on screen, so all time axes start at the
-  // same column and an instant lines up down the page.
-  // The header date/time sits over this gutter; the TimeBrush / plot start where
-  // it ends. Floor at the title width, plus a trailing icon slot so the gap
-  // before the brush is at least as generous as on the right.
-  const leftGutter = useMemo(() => {
-    const needed = sharedLeftGutter(displayBuckets.map(g => g.bucket));
-    const base = embed ? needed : Math.max(needed, HEADER_TITLE_WIDTH - CHART_CARD_INSET);
-    return base + LEFT_EDGE_ICON_SLOT;
-  }, [displayBuckets, embed]);
+  const collapsedRev = useSyncExternalStore(subscribeChartCollapsed, chartCollapsedRevision, chartCollapsedRevision);
+  const hiddenRev = useSyncExternalStore(subscribeSeriesHidden, seriesHiddenRevision, seriesHiddenRevision);
+  /** Manual drag pins the gutter across open and close. Null tracks every open chart's GAs. */
+  const [gutterWant, setGutterWant] = useState<number | null>(null);
+  const chartListScrollHoldRef = useRef(0);
+  const gutterDragRef = useRef<{
+    x: number; y: number; base: number; captured: boolean;
+    headerFlex: string; plotFlex: string;
+  } | null>(null);
+  const gutterUnlistenRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    gutterUnlistenRef.current?.();
+    gutterUnlistenRef.current = null;
+  }, []);
+  const gutterClickRef = useRef<{ t: number; x: number; y: number } | null>(null);
+  const gutterLiveRafRef = useRef(0);
+  const gutterLivePendingRef = useRef<number | null>(null);
+  const headerGutterFlexRef = useRef<HTMLDivElement>(null);
+  const plotGutterFlexRef = useRef<HTMLDivElement>(null);
+  const clockRef = useRef<HTMLSpanElement>(null);
+  const [clockBox, setClockBox] = useState(0);
+  const [clockGap, setClockGap] = useState(0);
+  const chartKeyList = displayBuckets.map(g => g.key).join('\0');
+  // Open plot bodies, and the headers of the chart areas that are expanded.
+  // Collapsed headers and the sheet background stay clear.
+  useLayoutEffect(() => {
+    if (embed) return;
+    const sheet = plotSheetRef.current;
+    const root = chartWrapperRef.current;
+    if (!sheet || !root) return;
+    let raf = 0;
+    const watched = new Set<Element>();
+    const ro = new ResizeObserver(() => schedule());
+    const watch = (el: Element) => {
+      if (watched.has(el)) return;
+      watched.add(el);
+      ro.observe(el);
+    };
+    const measure = () => {
+      const host = sheet.getBoundingClientRect();
+      const view = root.getBoundingClientRect();
+      const viewports = root.querySelectorAll('[data-chart-viewport]');
+      const merged = collectPlotRuleSpans(root, host.top, view.top, view.bottom);
+      const prev = plotRuleSpansRef.current;
+      // A click or a live resize can report an empty clip for one frame.
+      // Dropping the spans unmounts the rule, so the second click of a
+      // double-click has nothing to hit.
+      if (merged.length === 0 && viewports.length > 0 && prev.length > 0) {
+        watch(sheet);
+        for (const el of viewports) watch(el);
+        for (const el of root.querySelectorAll('[aria-expanded="true"]')) watch(el);
+        return;
+      }
+      if (
+        merged.length > 0
+        && merged.length === prev.length
+        && merged.length === plotRuleNodesRef.current.length
+      ) {
+        let patched = true;
+        for (let i = 0; i < merged.length; i++) {
+          const el = plotRuleNodesRef.current[i];
+          if (!el) { patched = false; break; }
+          el.style.top = `${merged[i].top}px`;
+          el.style.height = `${merged[i].height}px`;
+        }
+        if (patched) {
+          plotRuleSpansRef.current = merged;
+          watch(sheet);
+          for (const el of root.querySelectorAll('[data-chart-viewport], [aria-expanded="true"]')) watch(el);
+          return;
+        }
+      }
+      if (!samePlotRuleSpans(prev, merged)) {
+        plotRuleSpansRef.current = merged;
+        setPlotRuleSpans(merged);
+      }
+      watch(sheet);
+      for (const el of root.querySelectorAll('[data-chart-viewport], [aria-expanded="true"]')) watch(el);
+    };
+    const schedule = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(measure);
+    };
+    measure();
+    root.addEventListener('scroll', schedule, { passive: true });
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+      root.removeEventListener('scroll', schedule);
+    };
+  }, [embed, chartKeyList, foldSync, collapsedRev]);
+
+  // Scroll patches the rule in place. A later render would otherwise put the
+  // React style back and park the line off the charts, so the click that
+  // follows has nothing under it.
+  useLayoutEffect(() => {
+    const spans = plotRuleSpansRef.current;
+    const nodes = plotRuleNodesRef.current;
+    for (let i = 0; i < spans.length; i++) {
+      const el = nodes[i];
+      if (!el) continue;
+      el.style.top = `${spans[i].top}px`;
+      el.style.height = `${spans[i].height}px`;
+    }
+  });
+
+  // Legend-first wheel: GA list under the pointer → page → next chart's list
+  // as the stack moves (mouse stays put).
+  useEffect(() => {
+    if (bare) return;
+    const root = chartWrapperRef.current;
+    if (!root) return;
+    const onWheel = (e: WheelEvent) => {
+      // Keep tiny high-res Y deltas (Surface Dial / precision pads); only skip
+      // pure horizontal pans and browser zoom.
+      if (e.ctrlKey || e.deltaY === 0) return;
+      const result = applyVizWheelChain(root, e);
+      if (result === 'none') return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    root.addEventListener('wheel', onWheel, { passive: false, capture: true });
+    return () => root.removeEventListener('wheel', onWheel, { capture: true });
+  }, [bare, chartKeyList, foldSync]);
+
   const toggleLock = (g: DisplayBucket) => {
     const unit = g.bucket.unit;
     const scopeAddrs = new Set(
@@ -709,9 +789,6 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   const rulerDomain: [number, number] = bufferDomain
     ?? (noPlotDomain || singleInstant ? defaultRange : [minTime!, maxTime!]);
   const rulerDisabled = (bufferSpan == null && noPlotDomain) || singleInstant;
-
-  const [internalZoomRange, setInternalZoomRange] = useState<[number, number] | null>(null);
-  const currentZoomRange = zoomRange !== undefined ? zoomRange : internalZoomRange;
 
   // Right edge pin (#341): handle at the domain edge keeps tracking it.
   // Left pin (fixed-in-time only): handle at domain min stays glued when older
@@ -1101,10 +1178,247 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     obs.observe(el);
     return () => obs.disconnect();
   }, []);
+  useLayoutEffect(() => {
+    const el = clockRef.current;
+    if (!el) return;
+    const read = () => {
+      const row = el.parentElement?.parentElement;
+      const gap = row ? parseFloat(getComputedStyle(row).columnGap) || 0 : 0;
+      setClockGap(gap);
+      setClockBox(el.scrollWidth);
+    };
+    read();
+    const obs = new ResizeObserver(read);
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [clearAnchorMs, activeRange]);
+  // Shared gutter from every expanded chart (viewport ignored). Hidden legend
+  // rows drop out of the width measure but legend search does not.
+  const gutterBuckets = useMemo(() => displayBuckets.filter(g => {
+    if (readChartCollapsed(chartKeyOf(g.key))) return false;
+    if (headerGroupBy !== 'none') {
+      for (const sec of outerSections) {
+        if (!sec.items.some(item => item.key === g.key)) continue;
+        if (readChartCollapsed(chartKeyOf(`outer:${headerGroupBy}:${sec.key}`))) return false;
+      }
+    }
+    return true;
+  }).map(g => {
+    const hiddenAddrs = new Set(hiddenAddressesInChart(
+      g.bucket.series.map(s => s.address),
+      chartKeyOf(g.key),
+    ));
+    return {
+      ...g.bucket,
+      series: g.bucket.series.filter(s => !hiddenAddrs.has(s.address)),
+    };
+  }), [displayBuckets, headerGroupBy, outerSections, collapsedRev, hiddenRev, chartKeyOf]);
+
+  const gutterSeriesSig = useMemo(
+    () => gutterBuckets.map(b => b.series.map(s => s.address).join(',')).join('|'),
+    [gutterBuckets],
+  );
+  useLayoutEffect(() => {
+    const root = chartWrapperRef.current;
+    return () => {
+      if (root) chartListScrollHoldRef.current = root.scrollTop;
+    };
+  }, [gutterSeriesSig]);
+  useLayoutEffect(() => {
+    const root = chartWrapperRef.current;
+    if (root) root.scrollTop = chartListScrollHoldRef.current;
+  }, [gutterSeriesSig]);
+
+  const fittedGutter = useMemo(() => {
+    const needed = gaNameGutter(gutterBuckets);
+    return embed || gutterBuckets.length === 0 ? needed : needed + LEFT_EDGE_ICON_SLOT;
+  }, [gutterBuckets, embed]);
+
+  const legendSearchNarrows = useMemo(() => {
+    if (!legendSearch.trim()) return false;
+    const match = makeAnyTextMatcher(legendSearch);
+    return displayBuckets.some(g => {
+      const hiddenAddrs = new Set(hiddenAddressesInChart(
+        g.bucket.series.map(s => s.address),
+        chartKeyOf(g.key),
+      ));
+      return g.bucket.series.some(s => !hiddenAddrs.has(s.address) && !match(s.address, s.name));
+    });
+  }, [displayBuckets, legendSearch, chartKeyOf, hiddenRev]);
   // Cards fill the sheet edge-to-edge (and flush under the TimeBrush row).
   // A narrow window or iframe shrinks the gutter and the value band with it.
   const chartsPad = 0;
   const sheetInner = Math.max(0, chartAreaWidth - 2 * CHART_CARD_INSET);
+  // Same inset as the right clock: the header gap, then the scrollbar slot.
+  const clockEdgePad = scrollbarWidth + clockGap;
+  const dateMin = clockClearanceGutter(clockBox, clockGap, LEFT_EDGE_ICON_SLOT, CHART_CARD_INSET) + clockEdgePad;
+  const minGutter = Math.max(dateMin, scaleAndLegendFloor(gutterBuckets));
+  const maxGutter = maxOpenPlotGutter(sheetInner, RIGHT_VALUE_BAND, MIN_PLOT_WIDTH);
+  const leftGutter = sheetInner > 0
+    ? clampPlotGutter(gutterWant ?? fittedGutter, minGutter, maxGutter)
+    : Math.max(gutterWant ?? fittedGutter, minGutter);
+  const gutterLimitsRef = useRef({ fitted: 0, min: 0, max: Number.POSITIVE_INFINITY });
+  gutterLimitsRef.current = {
+    fitted: fittedGutter,
+    min: minGutter,
+    max: sheetInner > 0 ? maxGutter : Number.POSITIVE_INFINITY,
+  };
+  // pointerdown must not preventDefault: that swallows the click that would
+  // have become dblclick, and capturing on the press drops the rule out from
+  // under the pointer. A second press, still within the click slop, fits.
+  // A click must not capture the pointer: capture drops the rule for a frame
+  // and the line vanishes. The drag is followed on the window instead.
+  // A click also must not remove the spacer's inline flex. That value is
+  // React's layout; without it the rule jumps to the sheet edge and stays.
+  const fitGutterToNames = () => {
+    const { min, max, fitted } = gutterLimitsRef.current;
+    startTransition(() => {
+      setGutterWant(clampPlotGutter(fitted, min, max));
+    });
+  };
+  const applyGutterLiveChrome = useCallback((gutterPx: number) => {
+    const inner = Math.max(0, chartAreaWidth - 2 * CHART_CARD_INSET);
+    const fit = inner > 0
+      ? fitShareInsets(inner, gutterPx, 0, RIGHT_VALUE_BAND)
+      : { left: 0, rightLegend: 0, band: 0 };
+    const inset = chartsPad + CHART_CARD_INSET + fit.left;
+    const flex = `0 1 ${inset - chartsPad}px`;
+    headerGutterFlexRef.current?.style.setProperty('flex', flex);
+    plotGutterFlexRef.current?.style.setProperty('flex', flex);
+    plotSheetRef.current?.style.setProperty('--viz-left-gutter-live', `${gutterPx}px`);
+    publishGutterLive(gutterPx);
+  }, [chartAreaWidth, chartsPad]);
+  const flushGutterLivePaint = useCallback(() => {
+    gutterLiveRafRef.current = 0;
+    const px = gutterLivePendingRef.current;
+    if (px == null) return;
+    gutterLivePendingRef.current = null;
+    applyGutterLiveChrome(px);
+  }, [applyGutterLiveChrome]);
+  const scheduleGutterLive = useCallback((gutterPx: number) => {
+    gutterLivePendingRef.current = gutterPx;
+    if (gutterLiveRafRef.current) return;
+    gutterLiveRafRef.current = requestAnimationFrame(flushGutterLivePaint);
+  }, [flushGutterLivePaint]);
+  const commitGutterDrag = useCallback((px: number) => {
+    cancelAnimationFrame(gutterLiveRafRef.current);
+    gutterLiveRafRef.current = 0;
+    gutterLivePendingRef.current = null;
+    // Leave the inline flex in place. Removing it deletes the value React
+    // painted, and a same-width commit does not write it back, so the rule
+    // jumps to the sheet edge.
+    plotSheetRef.current?.style.removeProperty('--viz-left-gutter-live');
+    clearGutterLive();
+    setGutterWant(px);
+  }, []);
+  const onGutterPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    const prev = gutterClickRef.current;
+    const now = performance.now();
+    if (
+      prev
+      && now - prev.t <= 500
+      && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) <= CLICK_SLOP
+    ) {
+      gutterClickRef.current = null;
+      e.preventDefault();
+      fitGutterToNames();
+      return;
+    }
+    gutterDragRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      base: leftGutter,
+      captured: false,
+      headerFlex: headerGutterFlexRef.current?.style.flex ?? '',
+      plotFlex: plotGutterFlexRef.current?.style.flex ?? '',
+    };
+    const stop = () => {
+      gutterUnlistenRef.current?.();
+      gutterUnlistenRef.current = null;
+    };
+    stop();
+    const onMove = (ev: PointerEvent) => {
+      const drag = gutterDragRef.current;
+      if (!drag) return;
+      if (Math.hypot(ev.clientX - drag.x, ev.clientY - drag.y) <= CLICK_SLOP) return;
+      if (!drag.captured) {
+        drag.captured = true;
+        document.body.style.cursor = 'ew-resize';
+      }
+      ev.preventDefault();
+      const { min, max } = gutterLimitsRef.current;
+      scheduleGutterLive(clampPlotGutter(drag.base + (ev.clientX - drag.x), min, max));
+    };
+    const onUp = (ev: PointerEvent) => {
+      stop();
+      endGutterDragAt(ev.clientX, ev.clientY, ev.type === 'pointercancel');
+    };
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    gutterUnlistenRef.current = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  };
+  const endGutterDragAt = (clientX: number, clientY: number, cancelled: boolean) => {
+    const drag = gutterDragRef.current;
+    if (!drag) return;
+    gutterUnlistenRef.current?.();
+    gutterUnlistenRef.current = null;
+    gutterDragRef.current = null;
+    document.body.style.cursor = '';
+    const slop = Math.hypot(clientX - drag.x, clientY - drag.y) > CLICK_SLOP;
+    if (slop) {
+      const { min, max } = gutterLimitsRef.current;
+      const px = clampPlotGutter(
+        getGutterLive()
+          ?? gutterLivePendingRef.current
+          ?? drag.base + (clientX - drag.x),
+        min,
+        max,
+      );
+      commitGutterDrag(px);
+    } else {
+      cancelAnimationFrame(gutterLiveRafRef.current);
+      gutterLiveRafRef.current = 0;
+      gutterLivePendingRef.current = null;
+      // A click never overwrites flex. removeProperty would drop React's
+      // inline value and park the rule on the sheet's left edge.
+      if (drag.captured) {
+        const header = headerGutterFlexRef.current;
+        const plot = plotGutterFlexRef.current;
+        if (header) header.style.flex = drag.headerFlex;
+        if (plot) plot.style.flex = drag.plotFlex;
+        plotSheetRef.current?.style.removeProperty('--viz-left-gutter-live');
+        clearGutterLive();
+      }
+    }
+    if (!cancelled && Math.hypot(clientX - drag.x, clientY - drag.y) <= CLICK_SLOP) {
+      gutterClickRef.current = { t: performance.now(), x: clientX, y: clientY };
+    } else {
+      gutterClickRef.current = null;
+    }
+  };
+  const onGutterPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = gutterDragRef.current;
+    if (!drag) return;
+    if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) <= CLICK_SLOP) return;
+    e.preventDefault();
+  };
+  const endGutterDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    endGutterDragAt(e.clientX, e.clientY, e.type === 'pointercancel');
+  };
+  const onGutterDoubleClick = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    gutterClickRef.current = null;
+    // Full names and buttons, but never past the gutter that keeps the plot open.
+    fitGutterToNames();
+  };
   const rulerFit = sheetInner > 0
     ? fitShareInsets(sheetInner, leftGutter, 0, RIGHT_VALUE_BAND)
     : { left: 0, rightLegend: 0, band: 0 };
@@ -1150,13 +1464,21 @@ export const Visualizer: React.FC<VisualizerProps> = ({
 
   const setSteppedMode = (next: boolean) => {
     setStepped(next);
-    setPref('chartStepped', String(next));
+    writeViewPref('chartStepped', viewId, String(next));
+  };
+
+  const toggleLegendValue = () => {
+    setShowLegendValue(v => {
+      const next = !v;
+      writeViewPref('chartLegendValue', viewId, String(next));
+      return next;
+    });
   };
 
   const cycleDots = () => {
     setDotMode(mode => {
       const next = CHART_DOT_CYCLE[(CHART_DOT_CYCLE.indexOf(mode) + 1) % CHART_DOT_CYCLE.length];
-      setPref('chartDots', next);
+      writeViewPref('chartDots', viewId, next);
       return next;
     });
   };
@@ -1164,7 +1486,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   const toggleVlines = () => {
     setShowVlines(v => {
       const next = !v;
-      setPref('chartVlines', String(next));
+      writeViewPref('chartVlines', viewId, String(next));
       return next;
     });
   };
@@ -1189,8 +1511,8 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   const visibleMarkedDots = dotMode === 'none' ? NO_MARKED_DOTS : markedDots;
 
   const outerCollapsePref = useCallback(
-    (secKey: string) => `outer:${headerGroupBy}:${secKey}`,
-    [headerGroupBy],
+    (secKey: string) => chartKeyOf(`outer:${headerGroupBy}:${secKey}`),
+    [headerGroupBy, chartKeyOf],
   );
   const outerKeysRef = useRef<string[]>([]);
   outerKeysRef.current = outerSections.map(s => s.key);
@@ -1217,7 +1539,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
       writeChartCollapsed(outerCollapsePref(key), collapsed);
       if (!deep) return;
       const sec = outerSections.find(s => s.key === key);
-      for (const item of sec?.items ?? []) writeChartCollapsed(item.key, collapsed);
+      for (const item of sec?.items ?? []) writeChartCollapsed(chartKeyOf(item.key), collapsed);
     };
     writeKey(secKey, nextCollapsed, !!opts.deep);
     if (opts.siblings === 'close') {
@@ -1231,7 +1553,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     }
     if (opts.deep) setFoldSync(n => n + 1);
     setOuterCollapsed(m);
-  }, [outerCollapsePref, outerCollapsed, outerSections]);
+  }, [outerCollapsePref, outerCollapsed, outerSections, chartKeyOf]);
 
   /** Chart keys in the same Obergruppe as `chartKey` (or all charts if ungrouped). */
   const peerKeysInOuterGroup = (chartKey: string): string[] => {
@@ -1244,8 +1566,13 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   };
 
   const renderDisplayChart = (g: (typeof displayBuckets)[number]) => {
+    const plotSeries = filterLegendSeries(g.bucket.series, deferredLegendSearch);
+    if (plotSeries.length === 0) return null;
+    const plotBucket = !deferredLegendSearch.trim()
+      ? g.bucket
+      : { ...g.bucket, series: plotSeries };
     // A time click is answered from the series of the chart it happened in.
-    const handleTimeClick = (ms: number) => onTimeClick?.(ms, g.bucket.series.map(s => s.address));
+    const handleTimeClick = (ms: number) => onTimeClick?.(ms, plotBucket.series.map(s => s.address));
     const lockProps = {
       locked: g.locked,
       onToggleLock: () => toggleLock(g),
@@ -1263,9 +1590,10 @@ export const Visualizer: React.FC<VisualizerProps> = ({
       groupIndex,
     };
     const steppedOn = bare && frame ? frame.stepped : stepped;
+    const legendValueOn = bare && frame ? frame.legendValue !== false : showLegendValue;
     const seriesDots = bare && frame ? frame.dots : showDots;
     const vlinesOn = bare && frame ? frame.vlines : showVlines;
-    const region = bare ? {
+    const region = { legendValue: legendValueOn, ...(bare ? {
       embedded: true as const,
       showLegend: frame?.legend !== false,
       showTimeAxis: frame?.timeAxis !== false,
@@ -1275,21 +1603,54 @@ export const Visualizer: React.FC<VisualizerProps> = ({
       hGrid: frame?.hGrid !== false,
       vGrid: frame?.vGrid !== false,
       legendBg: frame?.legendBg !== false,
-      legendValue: frame?.legendValue !== false,
       legendAlign: frame?.legendAlign,
       textTone,
-    } : {};
+    } : {}) };
     // A live share keeps the scale owned here, so a drag cannot leave the live edge.
     const onZoom = bare && following ? undefined : setZoomRange;
     const marks = bare ? NO_MARKED_DOTS : visibleMarkedDots;
-    const addresses = g.bucket.series.map(s => s.address);
+    const addresses = plotBucket.series.map(s => s.address);
     const bareStrokes = bare ? shareStrokeColors(addresses, frame) : undefined;
     const paint = bare
       ? { ...(bareStrokes ? { strokeColors: bareStrokes } : {}), plainLegendDots: true as const }
       : {};
-    const chart = g.bucket.isBinary ? (
+    const followLive = holdNowEdge || atLiveEdge;
+    const windowMs = leftWindowMs > 0
+      ? leftWindowMs
+      : chartMaxTime != null && chartMinTime != null
+        ? chartMaxTime - chartMinTime
+        : 0;
+    const followLeft = leftFollow && windowMs >= 1000;
+    const spanSeconds = followLeft ? Math.max(1, Math.round(windowMs / 1000)) : undefined;
+    const fromOldest = !followLeft && (currentZoomRange == null || edgePinned.left);
+    const ownColors = allocateChartSeriesColors(addresses, targetColors, g.key);
+    const ownColorIdx = addresses.map(address => paletteIndex(ownColors[address]));
+    const shareHref = embed ? null : new URL(buildChartShareUrl({
+      plot: addresses,
+      hide: hiddenAddressesInChart(addresses, chartKeyOf(g.key)),
+      fromOldest,
+      follow: followLive,
+      followLeft,
+      spanSeconds,
+      startIso: !fromOldest && !followLeft && chartMinTime != null ? new Date(chartMinTime).toISOString() : undefined,
+      endIso: !followLive && chartMaxTime != null ? new Date(chartMaxTime).toISOString() : undefined,
+      frame: {
+        legend: true,
+        legendPlace: 'left',
+        stepped,
+        legendValue: showLegendValue,
+        dots: dotMode === 'all',
+        vlines: showVlines,
+        yScale: true,
+        timeAxis: true,
+        band: 'both',
+        colors: ownColorIdx,
+      },
+    }), window.location.href).toString();
+    const headerExtra = shareHref ? <ChartShareButton href={shareHref} /> : undefined;
+    const chart = plotBucket.isBinary ? (
       <TimelineChart
-        bucket={g.bucket} minTime={chartMinTime} maxTime={chartMaxTime}
+        bucket={plotBucket} minTime={chartMinTime} maxTime={chartMaxTime}
         showDots={seriesDots} showVlines={vlinesOn} autoFollow={autoFollow}
         onZoomRangeChange={onZoom} onResumeLive={resumeLive} onTimeClick={handleTimeClick}
         onMarkedDotClick={bare ? undefined : handleMarkedDotClick}
@@ -1299,15 +1660,17 @@ export const Visualizer: React.FC<VisualizerProps> = ({
         markedKeys={bare ? undefined : markedKeys}
         markedDots={marks}
         markColorIndices={bare ? undefined : markColorIndices}
-        collapseKey={g.key}
+        heightKey={chartKeyOf(g.key)}
+        collapseKey={chartKeyOf(g.key)}
         {...(bare ? {} : lockProps)}
         {...(bare ? {} : groupProps)}
+        headerExtra={headerExtra}
         {...region}
         {...paint}
       />
-    ) : g.bucket.isScenes || g.bucket.isEvents ? (
+    ) : plotBucket.isScenes || plotBucket.isEvents ? (
       <EventDotsChart
-        bucket={g.bucket}
+        bucket={plotBucket}
         minTime={chartMinTime}
         maxTime={chartMaxTime}
         showVlines={vlinesOn}
@@ -1322,23 +1685,26 @@ export const Visualizer: React.FC<VisualizerProps> = ({
         markedKeys={bare ? undefined : markedKeys}
         markedDots={bare ? NO_MARKED_DOTS : markedDots}
         markColorIndices={bare ? undefined : markColorIndices}
-        collapseKey={g.key}
-        mode={g.bucket.isScenes ? 'scenes' : 'events'}
+        heightKey={chartKeyOf(g.key)}
+        collapseKey={chartKeyOf(g.key)}
+        mode={plotBucket.isScenes ? 'scenes' : 'events'}
         {...(bare ? {} : lockProps)}
         {...(bare ? {} : groupProps)}
+        headerExtra={headerExtra}
         {...region}
         {...paint}
       />
     ) : (
       <MixedChart
-        bucket={g.bucket} minTime={chartMinTime} maxTime={chartMaxTime}
-        leftGutter={bare ? undefined : leftGutter} heightKey={g.key} collapseKey={g.key}
+        bucket={plotBucket} minTime={chartMinTime} maxTime={chartMaxTime}
+        leftGutter={bare ? undefined : leftGutter} heightKey={chartKeyOf(g.key)} collapseKey={chartKeyOf(g.key)}
         stepped={steppedOn} showDots={seriesDots} showVlines={vlinesOn} autoFollow={autoFollow}
         onZoomRangeChange={onZoom}
         onResumeLive={resumeLive}
         groupLabel={g.groupCount > 1 ? `${g.groupIndex}/${g.groupCount}` : undefined}
         {...(bare ? {} : lockProps)}
         {...(bare ? {} : groupProps)}
+        headerExtra={headerExtra}
         onTimeClick={handleTimeClick}
         onMarkedDotClick={bare ? undefined : handleMarkedDotClick}
         legendActions={bare ? undefined : legendActions}
@@ -1352,48 +1718,14 @@ export const Visualizer: React.FC<VisualizerProps> = ({
         {...paint}
       />
     );
-    const followLive = holdNowEdge || atLiveEdge;
-    const windowMs = leftWindowMs > 0
-      ? leftWindowMs
-      : chartMaxTime != null && chartMinTime != null
-        ? chartMaxTime - chartMinTime
-        : 0;
-    const followLeft = leftFollow && windowMs >= 1000;
-    const spanSeconds = followLeft ? Math.max(1, Math.round(windowMs / 1000)) : undefined;
-    const fromOldest = !followLeft && (currentZoomRange == null || edgePinned.left);
-    const ownColors = allocateChartSeriesColors(addresses, targetColors, g.key);
-    const ownColorIdx = addresses.map(address => paletteIndex(ownColors[address]));
-    const shareFor = embed ? null : (legendPlace: LegendPlace, tint: number | null) => new URL(buildChartShareUrl({
-      plot: addresses,
-      hide: hiddenAddressesInChart(addresses, g.key),
-      fromOldest,
-      follow: followLive,
-      followLeft,
-      spanSeconds,
-      startIso: !fromOldest && !followLeft && chartMinTime != null ? new Date(chartMinTime).toISOString() : undefined,
-      endIso: !followLive && chartMaxTime != null ? new Date(chartMaxTime).toISOString() : undefined,
-      frame: {
-        legend: true,
-        legendPlace,
-        stepped,
-        dots: dotMode === 'all',
-        vlines: showVlines,
-        yScale: true,
-        timeAxis: true,
-        band: 'both',
-        ...(tint != null ? { tint } : { colors: ownColorIdx }),
-      },
-    }), window.location.href).toString();
     // Remount when series-grouping changes so the shell matches the new mode.
     // Fold state is not touched: a grouping choice must not open or close charts.
     const seriesGroup = groupByOf(g.key);
     return (
-      <div key={`${g.key}:${seriesGroup}`} data-viz-chart="" style={{
-        position: 'relative',
+      <div key={`${g.key}:${seriesGroup}`} data-viz-chart="" data-viz-key={g.key} style={{
         ...(bare ? { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' as const } : null),
       }}>
         {chart}
-        {shareFor && <ChartShareButton hrefFor={shareFor} watchKey={addresses.join('|')} />}
       </div>
     );
   };
@@ -1484,6 +1816,19 @@ export const Visualizer: React.FC<VisualizerProps> = ({
               type="button"
               className="tt-header-action tt-header-action-quiet"
               style={vizIconBtnStyle}
+              aria-pressed={showLegendValue}
+              aria-label={showLegendValue ? 'Legend with value' : 'Legend without value'}
+              title={showLegendValue
+                ? 'Legend with value line — click to show names only (binary and event bars can get shorter)'
+                : 'Legend without value line — click to show the value under each name'}
+              onClick={toggleLegendValue}
+            >
+              <LegendValueIcon on={showLegendValue} />
+            </button>
+            <button
+              type="button"
+              className="tt-header-action tt-header-action-quiet"
+              style={vizIconBtnStyle}
               aria-pressed={stepped}
               aria-label={stepped ? 'Stepped' : 'Linear'}
               title={stepped
@@ -1536,49 +1881,125 @@ export const Visualizer: React.FC<VisualizerProps> = ({
         <div style={{ flex: 1, display: 'flex', overflow: 'hidden', minHeight: 0 }}>
           {/* Same surface as the active panel tab / list column header: --bg-tag
               on the glass panel, so the tab opens into a continuous sheet. */}
-          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', background: 'var(--bg-tag)', minWidth: 0, minHeight: 0 }}>
+          <div ref={plotSheetRef} style={{ flex: 1, display: 'flex', flexDirection: 'column', background: 'var(--bg-tag)', minWidth: 0, minHeight: 0, position: 'relative' }}>
             {/* One row: left gutter spacer, pan & zoom timeline over the plot
                 area (#308), clocks over the gutter and the current-value band.
                 Same height as the telegram-list column header. */}
-            <div style={{
-              height: TABLE_BAR_H,
-              boxSizing: 'border-box',
-              display: 'flex',
-              alignItems: 'center',
-              borderBottom: '1px solid var(--border-color)',
-              flexShrink: 0,
-            }}>
+            <div
+              data-search-rule={legendSearch.length === 0 ? 'idle' : legendSearchNarrows ? 'narrows' : 'typed'}
+              style={{
+                height: TABLE_BAR_H,
+                boxSizing: 'border-box',
+                display: 'flex',
+                alignItems: 'center',
+                borderBottom: `1px solid ${legendSearchRuleColor(legendSearch, legendSearchNarrows)}`,
+                flexShrink: 0,
+                position: 'relative',
+              }}
+            >
               <div
+                ref={headerGutterFlexRef}
                 style={{
-                  // Date/time hugs the TimeBrush left edge (flex-end). Trailing
-                  // LEFT_EDGE_ICON_SLOT clears Rewind and Pause, both glued to
-                  // the left of the handle.
+                  // Top: left TimeBrush clock. Bottom: legend-GA search (Focus /
+                  // Filter category field). Icon slot keeps both clear of the
+                  // Rewind / Pause overhang on the brush track.
                   flex: `0 1 ${rulerLeftInset - chartsPad}px`,
                   minWidth: 0,
                   overflow: 'hidden',
-                  display: 'flex', alignItems: 'center', justifyContent: 'flex-end',
-                  gap: '0.35rem',
+                  alignSelf: 'stretch',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'space-between',
+                  gap: '0.15rem',
+                  padding: '0.2rem 0 0.2rem',
+                  paddingLeft: clockEdgePad,
+                  boxSizing: 'border-box',
                 }}
               >
-                <span
-                  title={clearAnchorMs != null
-                    ? 'Buffer cleared — last newest telegram'
-                    : 'Left TimeBrush handle'}
-                  style={{ minWidth: 0, maxWidth: '100%', textAlign: 'right' }}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'flex-start',
+                    gap: '0.35rem',
+                    minWidth: 0,
+                    minHeight: 0,
+                  }}
                 >
-                  <DateTimeInline
-                    timestamp={clearAnchorMs ?? activeRange[0]}
-                    style={{ fontSize: '0.72rem' }}
-                  />
-                </span>
-                <div aria-hidden style={{ width: LEFT_EDGE_ICON_SLOT, flex: '0 1 auto', minWidth: 0 }} />
+                  <span
+                    title={clearAnchorMs != null
+                      ? 'Buffer cleared — last newest telegram'
+                      : 'Left TimeBrush handle'}
+                    style={{ minWidth: 0, overflow: 'hidden', textAlign: 'right' }}
+                  >
+                    <span ref={clockRef} style={{ display: 'inline-block', whiteSpace: 'nowrap' }}>
+                      <DateTimeInline
+                        timestamp={clearAnchorMs ?? activeRange[0]}
+                        style={{ fontSize: '0.72rem' }}
+                      />
+                    </span>
+                  </span>
+                  <div aria-hidden style={{ width: LEFT_EDGE_ICON_SLOT, flex: `0 0 ${LEFT_EDGE_ICON_SLOT}px`, marginLeft: 'auto' }} />
+                </div>
+                <div
+                  data-filter-search-row=""
+                  data-legend-ga-search=""
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.35rem',
+                    minWidth: 0,
+                  }}
+                >
+                  <div style={{
+                    flex: 1,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.35rem',
+                    background: 'var(--bg-tag)',
+                    border: '1px solid var(--border-color)',
+                    borderRadius: '6px',
+                    padding: '0.2rem 0.45rem',
+                    transition: 'border-color 0.2s',
+                    minWidth: 0,
+                    height: '1.7rem',
+                    boxSizing: 'border-box',
+                  }}>
+                    <Filter size={12} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
+                    <RecentTextField
+                      value={legendSearch}
+                      onChange={setLegendSearchText}
+                      recentKey={LEGEND_SEARCH_RECENT_KEY}
+                      placeholder="filter..."
+                      aria-label="Search legend group addresses"
+                      style={{
+                        background: 'transparent',
+                        border: 'none',
+                        outline: 'none',
+                        color: 'var(--text-main)',
+                        fontSize: '0.75rem',
+                        fontFamily: 'inherit',
+                        lineHeight: 1.2,
+                        padding: 0,
+                        flex: 1,
+                        minWidth: 0,
+                      }}
+                    />
+                  </div>
+                  <div aria-hidden style={{ width: LEFT_EDGE_ICON_SLOT, flex: `0 0 ${LEFT_EDGE_ICON_SLOT}px` }} />
+                </div>
               </div>
 
-              <div style={{ flex: 1, minWidth: 0, position: 'relative' }}>
-                {ruler}
+              <div style={{ flex: 1, minWidth: 0, position: 'relative', alignSelf: 'stretch' }}>
+                <div style={{ position: 'absolute', left: 0, right: 0, top: '50%', transform: 'translateY(-50%)' }}>
+                  {ruler}
+                </div>
               </div>
 
               <div style={{
+                // Same width as TimeBrush right inset (value band + scrollbar).
+                // Clock hugs the current-value band's right edge; trailing slot
+                // clears the scrollbar past that band.
                 flex: `0 1 ${rulerRightInset - chartsPad}px`,
                 minWidth: 0,
                 overflow: 'hidden',
@@ -1590,6 +2011,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
                     : holdNowEdge || atLiveEdge
                       ? 'Live now — right edge of the charts'
                       : 'Right TimeBrush handle'}
+                  style={{ minWidth: 0, maxWidth: '100%', textAlign: 'right' }}
                 >
                   <DateTimeInline
                     timestamp={
@@ -1599,10 +2021,92 @@ export const Visualizer: React.FC<VisualizerProps> = ({
                     style={{ fontSize: '0.72rem' }}
                   />
                 </span>
+                <div
+                  aria-hidden
+                  style={{
+                    width: scrollbarWidth,
+                    flex: '0 0 auto',
+                  }}
+                />
               </div>
+              {viewDeleteControl != null && (
+                <div
+                  data-tt-view-delete=""
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    right: 0,
+                    zIndex: 2,
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    justifyContent: 'flex-end',
+                  }}
+                >
+                  {viewDeleteControl}
+                </div>
+              )}
             </div>
 
             {charts}
+            {/* Same flex tracks as the TimeBrush row, so the rule stays on the
+                brush's left edge. Open plots and the headers of expanded chart areas. */}
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                display: 'flex',
+                pointerEvents: 'none',
+                zIndex: 4,
+              }}
+            >
+              <div ref={plotGutterFlexRef} style={{ flex: `0 1 ${rulerLeftInset - chartsPad}px`, minWidth: 0 }} />
+              <div style={{ flex: 1, minWidth: 0, position: 'relative' }}>
+                {plotRuleSpans.map((span, i) => (
+                  <div
+                    key={i}
+                    ref={(el) => { plotRuleNodesRef.current[i] = el; }}
+                    {...(i === 0 ? {
+                      role: 'separator' as const,
+                      'aria-orientation': 'vertical' as const,
+                      'aria-label': 'Plot position',
+                      'aria-valuemin': Math.round(minGutter),
+                      'aria-valuemax': Math.round(maxGutter),
+                      'aria-valuenow': Math.round(leftGutter),
+                    } : { 'aria-hidden': true })}
+                    title="Drag to move the plot and the y-scale. Double-click to fit GA names and buttons."
+                    onPointerDown={onGutterPointerDown}
+                    onPointerMove={onGutterPointerMove}
+                    onPointerUp={endGutterDrag}
+                    onPointerCancel={endGutterDrag}
+                    onDoubleClick={onGutterDoubleClick}
+                    style={{
+                      position: 'absolute',
+                      left: 0,
+                      top: span.top,
+                      height: span.height,
+                      width: 8,
+                      cursor: 'ew-resize',
+                      pointerEvents: 'auto',
+                      touchAction: 'none',
+                      userSelect: 'none',
+                    }}
+                  >
+                    <div
+                      data-plot-rule=""
+                      style={{
+                        position: 'absolute',
+                        left: 0,
+                        top: 0,
+                        bottom: 0,
+                        width: 1,
+                        background: 'var(--border-color)',
+                      }}
+                    />
+                  </div>
+                ))}
+              </div>
+              <div style={{ flex: `0 1 ${rulerRightInset - chartsPad}px`, minWidth: 0 }} />
+            </div>
           </div>
         </div>
       </div>

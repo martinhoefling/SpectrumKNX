@@ -8,7 +8,8 @@ import { elementScroll, useVirtualizer, type Virtualizer } from '@tanstack/react
 import type { Telegram } from '../hooks/useWebSocket';
 import { useCollapse } from '../hooks/useCollapse';
 import { useThrottledValue } from '../hooks/useThrottledValue';
-import { ChevronUp, ChevronDown, Filter, LineChart, List, X, Clock, Minus, Plus, Search, Settings } from 'lucide-react';
+import { ChevronUp, ChevronDown, Filter, LineChart, List, X, Clock, Crosshair, Minus, Plus, Search, Settings } from 'lucide-react';
+import { targetToggleTitle, useMonitorTargetName } from './monitorTargetContext';
 import { CategoryPowerToggle, categoryPowerStyle } from './FilterPanel';
 import { ThemedDatetimePicker } from './ThemedDatetimePicker';
 import { RecentTextField } from './RecentTextField';
@@ -19,6 +20,7 @@ import type { SendCorrespondenceKey } from '../utils/sendCorrespondence';
 import type { BusPayload, ValueDisplayMode } from '../utils/dptValues';
 import { DATE_TIME_FACETS, type DateTimeFacet } from '../utils/timeFormat';
 import { GotoTimeControl } from './GotoTimeControl';
+import { layoutEdgePills, type EdgePillLayout } from '../utils/edgePills';
 import { indexAgainstTimeSort } from '../utils/gotoTime';
 import { telegramTimeMs } from '../utils/telegramTime';
 import { bindListSelectionKeys, nextListSelection, selectionTargets } from '../utils/listSelectionKeys';
@@ -91,6 +93,23 @@ import { formatDeltaFacet, rateDisplayValue, rateWindowMs, toDeltaFacetLabel } f
 import { RateReadout, useRateMode } from './RateReadout';
 import { columnFirstLine, type ColumnFirstLineContext } from '../utils/columnFirstLine';
 import { moveColumn, readColumnOrderPref, writeColumnOrderPref } from '../utils/columnOrder';
+import { listPrefKey } from '../utils/listColumnPrefs';
+import { applyFitKeepTotalWidth, fitTelegramColumnWidthPx } from '../utils/fitTelegramColumnWidth';
+import { applyWheelScrollY, wheelDeltaToPx } from '../utils/wheelScroll';
+import {
+  addrActionIconCount,
+  addrActionsFitInColumn,
+} from '../utils/addrActionStrip';
+import {
+  freezeHorizontalBarLayoutPx,
+  freezeHorizontalSnapOffsetsPx,
+  freezeStickyLeftPx,
+  magnetSnapScrollLeft,
+  resolveLastColumnTrack,
+  parseFixColumnPref,
+  resolveFreezeBoundaryColId,
+  SHEET_FIT_SLACK_PX,
+} from '../utils/freezeBoundary';
 import { TT, ttTypeClass, ttDirectionClass, ttDptDotClass } from '../utils/telegramCellStyles';
 import { PANE_HEADER_H, TABLE_BAR_H } from './ResizablePane';
 import {
@@ -143,7 +162,7 @@ interface TelegramTableProps {
   ) => void;
   /** Visualize a GA (`ga`) or device (`pa`). */
   onQuickVisualize: (address: string | readonly string[], mode?: 'ga' | 'pa', gesture?: ToggleGesture) => void;
-  onQuickLastSeen?: (address: string | readonly string[], mode: 'ga' | 'pa', gesture?: ToggleGesture) => void;
+  onQuickTarget?: (address: string | readonly string[], mode: 'ga' | 'pa', gesture?: ToggleGesture) => void;
   /** Toggle Focus selection for a device (`pa`) or GA (`ga`). */
   onRowFocus?: (address: string | readonly string[], mode: 'ga' | 'pa', gesture?: ToggleGesture) => void;
   /** Toggle Focus-panel filter for a device (`pa`) or GA (`ga`). */
@@ -296,9 +315,10 @@ interface TelegramTableProps {
   visualizedSources?: readonly string[];
   /** GAs with visualize on. */
   visualizedTargets?: readonly string[];
-  /** Addresses shown in Last Seen (mode selects PA vs GA). */
-  lastSeenAddresses?: readonly string[];
-  lastSeenMode?: 'ga' | 'pa';
+  /** Addresses toggled on for the active target (mode selects PA vs GA). */
+  targetSources?: readonly string[];
+  /** GAs toggled on for the active target (lights the TARGET-column toggle). */
+  targetTargets?: readonly string[];
   /** Global "all" state of the Time-Delta-Context (#319): every row that is
    * not itself context anchors a window, whether flagged or not. */
   contextForAllMatches?: boolean;
@@ -334,11 +354,16 @@ interface TelegramTableProps {
   /**
    * Toolbar above the column headers (not the column-header row).
    * `headerLeading` stays on the left, `headerCenter` is centered,
-   * `headerTrailing` on the right (Focus chrome spacer).
+   * `headerTrailing` on the right (actions + closed Focus chrome).
    */
   headerLeading?: ReactNode;
   headerCenter?: ReactNode;
   headerTrailing?: ReactNode;
+  /**
+   * Additional-view trash: absolute top-right of the list chrome just below
+   * the ear header (stable across QI open/close). Does not reserve layout.
+   */
+  viewDeleteControl?: ReactNode;
 
   /**
    * Bottom of the orange/gray status rule in px from the top of the telegram
@@ -347,6 +372,32 @@ interface TelegramTableProps {
    * the shared pane header.
    */
   onFilterStatusSeamTopChange?: (topPx: number) => void;
+  /**
+   * Namespace for the persisted column layout (widths, order, line order,
+   * repeat-blank): keys become `list.<namespace>.*`. Absent → the legacy
+   * global keys. Read once on mount, so remount (React `key`) per list.
+   */
+  columnPrefNamespace?: string;
+  /**
+   * When the table writes order / widths / fix / line-order / repeat-blank,
+   * also report the patch so the host can keep catalog SoT in sync (A1).
+   * Prefs are still written here; the host mirrors into `columnConfig`.
+   */
+  onColumnLayoutChange?: (patch: {
+    order?: string[];
+    widths?: Record<string, number>;
+    lineOrder?: unknown;
+    repeatBlank?: string[];
+    fixColumn?: string | null;
+    columnSeparators?: boolean;
+    contentPadding?: boolean;
+  }) => void;
+  /**
+   * Ideal center width so every column fits at its current width (rail +
+   * columns). Overlay scrollbars do not add gutter. Used by the monitor row
+   * layout — column widths themselves are never changed on window resize.
+   */
+  onSheetMinWidthChange?: (px: number) => void;
 }
 
 export interface ListGotoRequest {
@@ -397,8 +448,41 @@ const COLUMNS: ColumnDef[] = [
   { id: 'value', label: 'Value', sortKey: 'value_numeric', defaultWidth: 220, minWidth: 120 },
 ];
 
+const COL_SORT_KEY: Record<string, string | undefined> = Object.fromEntries(
+  COLUMNS.map(c => [c.id, c.sortKey]),
+);
+const FREEZEABLE_COL_IDS = COLUMNS.map(c => c.id);
+const FREEZE_COL_Z = 2;
+const FREEZE_RAIL_Z = 3;
+/** Pull scrollLeft to a column edge when within this many px of a snap point. */
+const H_SNAP_MAGNET_PX = 56;
+/** Opaque page chrome under sticky freeze cells (theme panel/tag colours are translucent). */
+const FREEZE_OPAQUE_BASE = 'var(--bg-dark)';
+
+/**
+ * Sticky freeze cells must fully obscure scrolled neighbours. Theme tokens like
+ * `--bg-panel` / `--bg-tag` are translucent — layer any wash over opaque `--bg-dark`.
+ */
+function opaqueFreezeBackground(wash?: string | null): string {
+  if (!wash || wash === 'transparent') return FREEZE_OPAQUE_BASE;
+  return `linear-gradient(${wash}, ${wash}), ${FREEZE_OPAQUE_BASE}`;
+}
 
 const COLUMN_WIDTHS_PREF = 'columnWidths';
+const FIX_COLUMN_PREF = 'telegramTable.fixColumn';
+const COLUMN_SEPARATORS_PREF = 'telegramTable.columnSeparators';
+const CONTENT_PADDING_PREF = 'telegramTable.contentPadding';
+
+function readBoolPref(key: string, fallback: boolean): boolean {
+  try {
+    const raw = getPref(key);
+    if (!raw) return fallback;
+    const v = JSON.parse(raw);
+    return typeof v === 'boolean' ? v : fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 /** Columns whose two body lines share one order with the QF top/bottom pair. */
 type LineOrderCol = 'type' | 'source' | 'target' | 'dpt' | 'delta';
@@ -410,9 +494,9 @@ const REPEAT_BLANK_IDS: readonly ColId[] = ['time', 'delta', 'source', 'target',
 const DEFAULT_LINE_ORDERS: Record<LineOrderCol, LineOrder> = {
   type: 'natural', source: 'natural', target: 'natural', dpt: 'natural', delta: 'natural',
 };
-function readLineOrders(): Record<LineOrderCol, LineOrder> {
+function readLineOrders(key: string): Record<LineOrderCol, LineOrder> {
   try {
-    const raw = getPref(LINE_ORDER_PREF);
+    const raw = getPref(key);
     if (!raw) return { ...DEFAULT_LINE_ORDERS };
     const parsed = JSON.parse(raw) as Partial<Record<LineOrderCol, LineOrder>>;
     const next = { ...DEFAULT_LINE_ORDERS };
@@ -424,9 +508,9 @@ function readLineOrders(): Record<LineOrderCol, LineOrder> {
     return { ...DEFAULT_LINE_ORDERS };
   }
 }
-function readRepeatBlank(): Set<ColId> {
+function readRepeatBlank(key: string): Set<ColId> {
   try {
-    const raw = getPref(REPEAT_BLANK_PREF);
+    const raw = getPref(key);
     if (!raw) return new Set();
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return new Set();
@@ -503,12 +587,10 @@ const REVEAL_TIMEOUT_MS = 300;
 const PAGE_STEP_SHARE = 0.875;
 /** Px a line key (arrow up/down) scrolls. */
 const KEY_LINE_PX = 40;
-/** Visual scrollbar track width (matches header paddingRight / index.css). */
+/** Visual scrollbar track width (overlay thumb; does not reserve layout). */
 const LIST_SB_WIDTH_PX = 8;
 /** Buffer overview under the thumb — a touch wider so the three stripes read. */
 const LIST_OVERVIEW_WIDTH_PX = 16;
-/** Right gutter: room for the wider overview (thumb stays `LIST_SB_WIDTH_PX`). */
-const LIST_SB_GUTTER_PX = LIST_OVERVIEW_WIDTH_PX;
 /** Thumb is never shorter than this, so a long buffer stays easy to grab. */
 export const LIST_SB_THUMB_MIN_PX = 32;
 
@@ -593,12 +675,16 @@ interface NewerPillProps {
   isManualPause: boolean;
   onJump: (e: React.MouseEvent) => void;
   attachWheel: (node: HTMLElement | null) => (() => void) | undefined;
+  /** Measured row. `null` until the host has laid the pills out. */
+  layout: EdgePillLayout | null;
 }
 
 /** Jump-to-live pill: how many telegrams are newer than what is on screen. */
-function NewerPill({ store, liveEdge, isManualPause, onJump, attachWheel }: NewerPillProps) {
+function NewerPill({ store, liveEdge, isManualPause, onJump, attachWheel, layout }: NewerPillProps) {
   const count = useSyncExternalStore(store.subscribe, store.get);
   if (count <= 0) return null;
+  const newerLeft = layout?.newerLeft;
+  const shifted = newerLeft != null;
   return (
     <button
       onClick={onJump}
@@ -607,8 +693,11 @@ function NewerPill({ store, liveEdge, isManualPause, onJump, attachWheel }: Newe
       ref={attachWheel}
       data-edge={liveEdge}
       style={{
-        position: 'absolute', left: '50%', transform: 'translateX(-50%)',
-        [liveEdge]: '1rem', zIndex: 20,
+        position: 'absolute',
+        zIndex: 20,
+        left: shifted ? newerLeft : '50%',
+        transform: shifted ? undefined : 'translateX(-50%)',
+        [liveEdge]: layout ? layout.newerEdge : '1rem',
       }}
       title={isManualPause
         ? 'Jump to the newest telegram. Ctrl-click resumes.'
@@ -662,16 +751,23 @@ function countMergedScrolledOut(
   return count - lo;
 }
 
-const cellPadding = '0.25rem 1rem';
+/** Vertical cell pad; horizontal comes from `--tt-cell-pad-x` (content-padding pref). */
+const CELL_PAD_Y = '0.25rem';
+/** Minimal horizontal inset when content padding is on (rem at root font-size). */
+const CONTENT_PAD_X_REM = 0.28;
 const TT_LINE1 = '1.4rem';
 const TT_LINE2 = '1.05rem';
 const cellBox: React.CSSProperties = {
-  padding: cellPadding,
+  padding: `${CELL_PAD_Y} var(--tt-cell-pad-x, 0px)`,
+  boxSizing: 'border-box',
+  position: 'relative',
   minWidth: 0,
   overflow: 'hidden',
   display: 'grid',
   gridTemplateRows: `${TT_LINE1} ${TT_LINE2}`,
   alignItems: 'center',
+  justifyItems: 'stretch',
+  textAlign: 'left',
   rowGap: '0.05rem',
   lineHeight: 1.2,
 };
@@ -845,7 +941,7 @@ interface RowActions {
     value: readonly (string | number)[],
     gesture: ToggleGesture,
   ) => void;
-  quickLastSeen: (address: readonly string[], mode: 'ga' | 'pa', gesture: ToggleGesture) => void;
+  quickTarget: (address: readonly string[], mode: 'ga' | 'pa', gesture: ToggleGesture) => void;
   quickVisualize: (address: readonly string[], mode: 'ga' | 'pa', gesture: ToggleGesture) => void;
   rowFocus: (address: readonly string[], mode: 'ga' | 'pa', gesture: ToggleGesture) => void;
   rowFocusFilter: (address: readonly string[], mode: 'ga' | 'pa', gesture: ToggleGesture) => void;
@@ -890,12 +986,12 @@ interface RowCellsProps {
   targetFocusFiltered: boolean;
   sourceVisualized: boolean;
   targetVisualized: boolean;
-  sourceLastSeen: boolean;
-  targetLastSeen: boolean;
+  sourceTargeted: boolean;
+  targetTargeted: boolean;
   answered: boolean;
   /** Classified Read outcome for TT type suffix (- / +1 / +x). */
   readOutcome: ReadOutcome | null;
-  hasQuickLastSeen: boolean;
+  hasQuickTarget: boolean;
   hasRowFocus: boolean;
   hasRowFocusFilter: boolean;
   canSend: boolean;
@@ -928,12 +1024,21 @@ interface RowCellsProps {
    * Comma-separated column ids; empty when this row shows every column.
    */
   blanked: string;
+  /** Sticky left offsets (px) for frozen prefix columns; omit scrolling cols. */
+  freezeLeftByColId: Record<string, number>;
+  /**
+   * Track widths (px) for Source/Target — used to hide the right action strip
+   * when the column cannot fit every toggle beside the address.
+   */
+  colWidthPxById: Partial<Record<ColId, number>>;
+  /** Horizontal cell inset (both sides) when content padding is on. */
+  contentPadXPx?: number;
 }
 
 // Static glyphs: one element each for every row and render.
 const ICON_FILTER = <Filter className="filter-icon" size={12} />;
 const ICON_CANCEL = <X className="cancel-icon" size={12} />;
-const ICON_CLOCK = <Clock size={12} />;
+const ICON_TARGET = <Crosshair size={12} />;
 const ICON_VISUALIZE = <LineChart size={12} />;
 const ICON_FOCUS = <Search size={12} />;
 const ICON_FOCUS_FILTER = <List size={12} />;
@@ -956,14 +1061,51 @@ const ROW_GRID_BASE: React.CSSProperties = {
 };
 const CELL_LINE: React.CSSProperties = { display: 'flex', alignItems: 'center', gap: '0.4rem', minWidth: 0 };
 const CELL_LINE_CLIP: React.CSSProperties = { ...CELL_LINE, overflow: 'hidden' };
-/** Type / DPT: filter icon sits closer to the label than the default cell gap. */
-const CELL_LINE_FILTER: React.CSSProperties = { ...CELL_LINE_CLIP, gap: '0.12rem' };
-/** Compact PA/GA icon strip — tight so five toggles do not stretch the address column. */
+/** Type / DPT: tight gap; full width so the filter can pin to the right edge. */
+const CELL_LINE_FILTER: React.CSSProperties = {
+  ...CELL_LINE_CLIP,
+  gap: '0.12rem',
+  width: '100%',
+  boxSizing: 'border-box',
+};
+/** Source/Target address row: fill the cell so action icons can pin to the right edge. */
+const CELL_LINE_ADDR: React.CSSProperties = {
+  ...CELL_LINE,
+  width: '100%',
+  boxSizing: 'border-box',
+  overflow: 'hidden',
+};
+/** Address text grows/shrinks; icons stay at the trailing edge. */
+const ADDR_TEXT_LINE: React.CSSProperties = {
+  display: 'block',
+  flex: '1 1 0%',
+  minWidth: 0,
+  width: 'auto',
+  maxWidth: '100%',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+  textAlign: 'left',
+};
+/** Target address beside the send icon — hug the text, do not push send away. */
+const ADDR_TEXT_WITH_SEND: React.CSSProperties = {
+  display: 'block',
+  flex: '0 1 auto',
+  minWidth: 0,
+  width: 'max-content',
+  maxWidth: '100%',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+  textAlign: 'left',
+};
+/** Compact PA/GA icon strip — pinned to the right column edge. */
 const ROW_ADDR_ACTIONS: React.CSSProperties = {
   display: 'inline-flex',
   alignItems: 'center',
   gap: '0.12rem',
   flexShrink: 0,
+  marginLeft: 'auto',
 };
 const DELTA_VALUE: React.CSSProperties = {
   overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0,
@@ -997,13 +1139,31 @@ const RowCells = React.memo(function RowCells({
   deltaBeforeMs, deltaAfterMs, timeSortAsc, projectByGa,
   sourceFiltered, targetFiltered, typeFiltered, dptFiltered,
   sourceFocused, targetFocused, sourceFocusFiltered, targetFocusFiltered,
-  sourceVisualized, targetVisualized, sourceLastSeen, targetLastSeen,
-  answered, readOutcome, hasQuickLastSeen, hasRowFocus, hasRowFocusFilter,
+  sourceVisualized, targetVisualized, sourceTargeted, targetTargeted,
+  answered, readOutcome, hasQuickTarget, hasRowFocus, hasRowFocusFilter,
   canSend, panelMatched, jobActive,
   latestTelegram, lineOrders, onToggleLineOrder,
   timeFacets, onTimeFacetsChange, valueFacets, onValueFacetsChange, actions,
-  sourceCellWash, targetCellWash, blanked,
+  sourceCellWash, targetCellWash, blanked, freezeLeftByColId, colWidthPxById,
+  contentPadXPx = 0,
 }: RowCellsProps) {
+  const targetName = useMonitorTargetName();
+  const addrIconCount = addrActionIconCount({
+    hasRowFocus,
+    hasRowFocusFilter,
+    hasQuickTarget,
+  });
+  const showSourceAddrActions = addrActionsFitInColumn({
+    colWidthPx: colWidthPxById.source ?? 0,
+    iconCount: addrIconCount,
+    padX: contentPadXPx,
+  });
+  const showTargetAddrActions = addrActionsFitInColumn({
+    colWidthPx: colWidthPxById.target ?? 0,
+    iconCount: addrIconCount,
+    withSend: canSend,
+    padX: contentPadXPx,
+  });
   const beforeWindow = deltaBeforeMs > 0;
   const afterWindow = deltaAfterMs > 0;
   const showContextControls = deltaContextEnabled && (beforeWindow || afterWindow);
@@ -1026,13 +1186,14 @@ const RowCells = React.memo(function RowCells({
     // Same hover wash as TIME/VALUE facets — text-sized, not the whole cell line.
     'data-tt-cell-line': '',
     style: {
-      ...style,
       cursor: 'pointer' as const,
       display: 'inline-block' as const,
       width: 'max-content',
       maxWidth: '100%',
       boxSizing: 'border-box' as const,
       verticalAlign: 'top' as const,
+      // Caller overrides last (e.g. address row: flex + ellipsis, icons at edge).
+      ...style,
     },
     onClick: (e: React.MouseEvent) => {
       e.stopPropagation();
@@ -1148,8 +1309,10 @@ const RowCells = React.memo(function RowCells({
         return (
           <div
             className={`mono-addr ${TT.cell}`}
+            data-tt-delta-cell=""
             style={lineBox('delta', {
-              gridTemplateColumns: '12px 1fr',
+              // 16px matches context ± buttons; plain glyphs centre in the same track.
+              gridTemplateColumns: '16px 1fr',
               columnGap: '0.35rem',
               fontSize: '0.75rem',
               color: 'var(--text-dim)',
@@ -1163,13 +1326,14 @@ const RowCells = React.memo(function RowCells({
 
       case 'source': {
         const addr = (
-          <div style={CELL_LINE}>
+          <div style={CELL_LINE_ADDR}>
             <div
               className={`${TT.addr} ${TT.addrSource} mono-addr highlight`}
-              {...lineTextProps('source')}
+              {...lineTextProps('source', ADDR_TEXT_LINE)}
             >
               {t.source_address}
             </div>
+            {showSourceAddrActions && (
             <span className="tt-addr-actions" style={ROW_ADDR_ACTIONS}>
               <button
                 type="button"
@@ -1223,21 +1387,23 @@ const RowCells = React.memo(function RowCells({
               >
                 {ICON_VISUALIZE}
               </button>
-              {hasQuickLastSeen && (
+              {hasQuickTarget && (
                 <button
                   type="button"
-                  className={`quick-last-seen-btn ${sourceLastSeen ? 'active' : ''}`}
-                  aria-pressed={sourceLastSeen}
+                  className={`quick-target-btn ${sourceTargeted ? 'active' : ''}`}
+                  aria-pressed={sourceTargeted}
+                  aria-label="Toggle target"
                   onClick={e => {
                     const step = rowToggle(e, actions, rowKey, 'source', t.source_address);
-                    if (step) actions.quickLastSeen(step.values as string[], 'pa', step.gesture);
+                    if (step) actions.quickTarget(step.values as string[], 'pa', step.gesture);
                   }}
-                  title="Show last seen values for this device"
+                  title={targetToggleTitle(targetName)}
                 >
-                  {ICON_CLOCK}
+                  {ICON_TARGET}
                 </button>
               )}
             </span>
+            )}
           </div>
         );
         const name = (
@@ -1267,35 +1433,47 @@ const RowCells = React.memo(function RowCells({
 
       case 'target': {
         const addr = (
-          <div style={CELL_LINE}>
-            <div
-              className={`${TT.addr} ${TT.addrTarget} mono-addr highlight-target`}
-              {...lineTextProps('target')}
-            >
-              {t.target_address}
-            </div>
-            <span className="tt-addr-actions" style={ROW_ADDR_ACTIONS}>
+          <div style={CELL_LINE_ADDR}>
+            {/* Address + send stay left; other quick actions pin to the right edge. */}
+            <div style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '0.12rem',
+              minWidth: 0,
+              flex: '1 1 0%',
+            }}>
+              <div
+                className={`${TT.addr} ${TT.addrTarget} mono-addr highlight-target`}
+                {...lineTextProps('target', showTargetAddrActions ? ADDR_TEXT_WITH_SEND : ADDR_TEXT_LINE)}
+              >
+                {t.target_address}
+              </div>
               {canSend && (
-                <SendToGaPopover
-                  address={t.target_address}
-                  name={t.target_name}
-                  dptMain={t.dpt_main}
-                  dptSub={t.dpt_sub}
-                  triggerId={rowKey}
-                  suppressTriggerFocus
-                  onGotoTelegram={actions.gotoTelegram}
-                  latestTelegram={latestTelegram}
-                  onAltSend={actions.altSend}
-                  onCtrlSend={actions.ctrlSend}
-                  panelMatched={panelMatched}
-                  jobActive={jobActive}
-                  onScheduleCommit={actions.scheduleCommit}
-                  onWriteWithSchedule={actions.writeWithSchedule}
-                  onReadWithSchedule={actions.readWithSchedule}
-                  onCancelLinked={actions.cancelLinked}
-                  onClearLinked={actions.clearLinked}
-                />
+                <span style={{ flexShrink: 0, display: 'inline-flex' }}>
+                  <SendToGaPopover
+                    address={t.target_address}
+                    name={t.target_name}
+                    dptMain={t.dpt_main}
+                    dptSub={t.dpt_sub}
+                    triggerId={rowKey}
+                    suppressTriggerFocus
+                    onGotoTelegram={actions.gotoTelegram}
+                    latestTelegram={latestTelegram}
+                    onAltSend={actions.altSend}
+                    onCtrlSend={actions.ctrlSend}
+                    panelMatched={panelMatched}
+                    jobActive={jobActive}
+                    onScheduleCommit={actions.scheduleCommit}
+                    onWriteWithSchedule={actions.writeWithSchedule}
+                    onReadWithSchedule={actions.readWithSchedule}
+                    onCancelLinked={actions.cancelLinked}
+                    onClearLinked={actions.clearLinked}
+                  />
+                </span>
               )}
+            </div>
+            {showTargetAddrActions && (
+            <span className="tt-addr-actions" style={ROW_ADDR_ACTIONS}>
               <button
                 type="button"
                 className={`quick-filter-btn ${targetFiltered ? 'active' : ''}`}
@@ -1303,7 +1481,7 @@ const RowCells = React.memo(function RowCells({
                   const step = rowToggle(e, actions, rowKey, 'target', t.target_address);
                   if (step) actions.quickFilter('targets', step.values, step.gesture);
                 }}
-                title="Toggle target filter (Telegram List)"
+                title={targetToggleTitle(targetName)}
               >
                 {ICON_FILTER}
                 {ICON_CANCEL}
@@ -1348,21 +1526,23 @@ const RowCells = React.memo(function RowCells({
               >
                 {ICON_VISUALIZE}
               </button>
-              {hasQuickLastSeen && (
+              {hasQuickTarget && (
                 <button
                   type="button"
-                  className={`quick-last-seen-btn ${targetLastSeen ? 'active' : ''}`}
-                  aria-pressed={targetLastSeen}
+                  className={`quick-target-btn ${targetTargeted ? 'active' : ''}`}
+                  aria-pressed={targetTargeted}
+                  aria-label="Toggle target"
                   onClick={e => {
                     const step = rowToggle(e, actions, rowKey, 'target', t.target_address);
-                    if (step) actions.quickLastSeen(step.values as string[], 'ga', step.gesture);
+                    if (step) actions.quickTarget(step.values as string[], 'ga', step.gesture);
                   }}
-                  title="Show last seen values for this GA"
+                  title={targetToggleTitle(targetName)}
                 >
-                  {ICON_CLOCK}
+                  {ICON_TARGET}
                 </button>
               )}
             </span>
+            )}
           </div>
         );
         const name = (
@@ -1393,23 +1573,40 @@ const RowCells = React.memo(function RowCells({
       case 'type': {
         const typeLine = (
           <div style={CELL_LINE_FILTER}>
-            <span {...lineTextProps('type')}>
-              <EventTypeLabel
-                kind={t.simplified_type || t.telegram_type || ''}
-                answered={answered}
-                outcome={readOutcome}
-                className={ttTypeClass(t.simplified_type, answered)}
-              />
+            <span style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.12rem',
+              minWidth: 0,
+              flex: '1 1 0%',
+            }}>
+              <span {...lineTextProps('type', {
+                flex: '0 1 auto',
+                minWidth: 0,
+                width: 'max-content',
+                maxWidth: '100%',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              })}>
+                <EventTypeLabel
+                  kind={t.simplified_type || t.telegram_type || ''}
+                  answered={answered}
+                  outcome={readOutcome}
+                  className={ttTypeClass(t.simplified_type, answered)}
+                />
+              </span>
+              {answered && (
+                <TelegramWhenJump
+                  onJump={() => actions.jumpToResponse(t)}
+                  jumpLabel="Go to response"
+                />
+              )}
             </span>
-            {answered && (
-              <TelegramWhenJump
-                onJump={() => actions.jumpToResponse(t)}
-                jumpLabel="Go to response"
-              />
-            )}
             <button
               type="button"
               className={`quick-filter-btn ${typeFiltered ? 'active' : ''}`}
+              style={{ flexShrink: 0, marginLeft: 'auto' }}
               onClick={e => {
                 const step = rowToggle(e, actions, rowKey, 'type', t.simplified_type || t.telegram_type);
                 if (step) actions.quickFilter('types', step.values, step.gesture);
@@ -1446,41 +1643,38 @@ const RowCells = React.memo(function RowCells({
         const keyLine = (
           <div style={CELL_LINE_FILTER}>
             {eff != null && (
-              <div title={getDPTLabel(eff.main)} className={ttDptDotClass(eff.main)} />
+              <div title={getDPTLabel(eff.main)} className={ttDptDotClass(eff.main)} style={{ flexShrink: 0 }} />
             )}
-            {/* Key + filter as one content-sized group: icon sits after the text;
-                the key only ellipsizes when the cell is too narrow for both. */}
-            <span style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '0.12rem',
-              minWidth: 0,
-              maxWidth: '100%',
-              overflow: 'hidden',
-            }}>
-              <span
-                className={TT.dptKey}
-                {...lineTextProps('dpt', { flex: '0 1 auto', minWidth: 0 })}
-                title={eff?.key ? `${eff.key} — ${LINE_SWAP_TITLE}` : LINE_SWAP_TITLE}
-              >
-                {eff?.key || NBSP}
-              </span>
-              {eff != null && (
-                <button
-                  type="button"
-                  className={`quick-filter-btn ${dptFiltered ? 'active' : ''}`}
-                  style={{ flexShrink: 0 }}
-                  onClick={e => {
-                    const step = rowToggle(e, actions, rowKey, 'dpt', dptKey(eff.main, eff.sub));
-                    if (step) actions.quickFilter('dpts', step.values, step.gesture);
-                  }}
-                  title="Toggle DPT filter (Telegram List)"
-                >
-                  {ICON_FILTER}
-                  {ICON_CANCEL}
-                </button>
-              )}
+            <span
+              className={TT.dptKey}
+              {...lineTextProps('dpt', {
+                flex: '1 1 0%',
+                minWidth: 0,
+                width: 'auto',
+                maxWidth: '100%',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              })}
+              title={eff?.key ? `${eff.key} — ${LINE_SWAP_TITLE}` : LINE_SWAP_TITLE}
+            >
+              {eff?.key || NBSP}
             </span>
+            {eff != null && (
+              <button
+                type="button"
+                className={`quick-filter-btn ${dptFiltered ? 'active' : ''}`}
+                style={{ flexShrink: 0, marginLeft: 'auto' }}
+                onClick={e => {
+                  const step = rowToggle(e, actions, rowKey, 'dpt', dptKey(eff.main, eff.sub));
+                  if (step) actions.quickFilter('dpts', step.values, step.gesture);
+                }}
+                title="Toggle DPT filter (Telegram List)"
+              >
+                {ICON_FILTER}
+                {ICON_CANCEL}
+              </button>
+            )}
           </div>
         );
         const descLine = (
@@ -1534,10 +1728,28 @@ const RowCells = React.memo(function RowCells({
   };
 
   return (
-    <div style={gridStyle}>
-      {visibleCols.map(c => (
-        <React.Fragment key={c.id}>{renderCell(c.id)}</React.Fragment>
-      ))}
+    <div data-tt-col-grid="" style={gridStyle}>
+      {visibleCols.map(c => {
+        const left = freezeLeftByColId[c.id];
+        const cell = renderCell(c.id);
+        if (left == null) return <React.Fragment key={c.id}>{cell}</React.Fragment>;
+        return (
+          <div
+            key={c.id}
+            data-tt-freeze-sticky=""
+            style={{
+              position: 'sticky',
+              left,
+              zIndex: FREEZE_COL_Z,
+              minWidth: 0,
+              alignSelf: 'stretch',
+              background: 'var(--tt-freeze-bg, var(--bg-dark))',
+            }}
+          >
+            {cell}
+          </div>
+        );
+      })}
     </div>
   );
 });
@@ -1551,7 +1763,7 @@ const RowCells = React.memo(function RowCells({
 
 
 const TelegramTableImpl: React.FC<TelegramTableProps> = ({
-  telegrams, readPhaseTelegrams, visibleColumns, onToggleColumn, sortConfig, onSort, activeFilters, filterIconFilters, onQuickFilter, onQuickVisualize, onQuickLastSeen, canSend, onGotoTelegram,
+  telegrams, readPhaseTelegrams, visibleColumns, onToggleColumn, sortConfig, onSort, activeFilters, filterIconFilters, onQuickFilter, onQuickVisualize, onQuickTarget, canSend, onGotoTelegram,
   latestTelegram, onAltSend, onCtrlSend, sendPanelAddresses,
   activeSendJobAddresses,
   gaJobStatuses,
@@ -1578,7 +1790,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   targetFocusOn: targetFocusOnProp, onTargetFocusOnChange,
   focusedSources, focusedTargets,
   visualizedSources, visualizedTargets,
-  lastSeenAddresses, lastSeenMode,
+  targetSources, targetTargets,
   onRowFocus, onRowFocusFilter,
   contextForAllMatches, onContextForAllMatchesChange,
   contextKeys,
@@ -1589,8 +1801,26 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   headerLeading,
   headerCenter,
   headerTrailing,
+  viewDeleteControl,
   onFilterStatusSeamTopChange,
+  columnPrefNamespace,
+  onColumnLayoutChange,
+  onSheetMinWidthChange,
 }) => {
+  // Column layout prefs live under `list.<namespace>.*` when a namespace is
+  // given (multi-view tabs); without one they use the legacy global keys.
+  // Read once per mount — the host remounts the table (key) per list.
+  const widthsPrefKey = columnPrefNamespace ? listPrefKey(columnPrefNamespace, 'columnWidths') : COLUMN_WIDTHS_PREF;
+  const orderPrefKey = columnPrefNamespace ? listPrefKey(columnPrefNamespace, 'columnOrder') : undefined;
+  const lineOrderPrefKey = columnPrefNamespace ? listPrefKey(columnPrefNamespace, 'columnLineOrder') : LINE_ORDER_PREF;
+  const repeatBlankPrefKey = columnPrefNamespace ? listPrefKey(columnPrefNamespace, 'repeatBlank') : REPEAT_BLANK_PREF;
+  const fixColumnPrefKey = columnPrefNamespace ? listPrefKey(columnPrefNamespace, 'fixColumn') : FIX_COLUMN_PREF;
+  const columnSeparatorsPrefKey = columnPrefNamespace
+    ? listPrefKey(columnPrefNamespace, 'columnSeparators')
+    : COLUMN_SEPARATORS_PREF;
+  const contentPaddingPrefKey = columnPrefNamespace
+    ? listPrefKey(columnPrefNamespace, 'contentPadding')
+    : CONTENT_PADDING_PREF;
   const tableRootRef = useRef<HTMLDivElement>(null);
   const focusFrameRef = useRef<HTMLDivElement>(null);
   const columnSettingsBtnRef = useRef<HTMLButtonElement>(null);
@@ -1603,15 +1833,29 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   const qfHRef = useRef<HTMLDivElement>(null);
   const chromeRef = useRef<HTMLDivElement>(null);
   const qfBarRef = useRef<HTMLDivElement>(null);
-  const hBarRef = useRef<HTMLDivElement>(null);
+  /** Painted floating H-thumb track (over rows, only past the freeze edge). */
+  const hSbTrackRef = useRef<HTMLDivElement | null>(null);
+  const hSbThumbRef = useRef<HTMLDivElement | null>(null);
+  const hSbDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startScrollLeft: number;
+    trackWidth: number;
+    thumbWidth: number;
+  } | null>(null);
+  /** Suppress freeze-edge magnet while the floating H-thumb is driven. */
+  const hBarDraggingRef = useRef(false);
   const syncHScrollRef = useRef<(left: number, source: EventTarget | null) => void>(() => {});
+  const syncHOverlayScrollbarRef = useRef<() => void>(() => {});
+  const applyHMagnetSnapRef = useRef<() => void>(() => {});
+  const freezeEdgePxRef = useRef(0);
 
   // ── Column widths (persisted, shared across live & history views) ──
   const [columnWidths, setColumnWidths] = useState<Record<string, number>>(() => {
     const defaults: Record<string, number> = {};
     for (const c of COLUMNS) defaults[c.id] = c.defaultWidth;
     try {
-      const saved = getPref(COLUMN_WIDTHS_PREF);
+      const saved = getPref(widthsPrefKey);
       if (saved) return { ...defaults, ...JSON.parse(saved) };
     } catch {
       // Ignore malformed stored value
@@ -1621,17 +1865,44 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
 
   // ── Column order (persisted, shared across live & history views) ──
   // Drag a column header onto another to move it before or after that column.
-  const [columnOrder, setColumnOrder] = useState<string[]>(() => readColumnOrderPref(COLUMNS.map(c => c.id)));
-  const [lineOrders, setLineOrders] = useState<Record<LineOrderCol, LineOrder>>(readLineOrders);
+  const [columnOrder, setColumnOrder] = useState<string[]>(() => readColumnOrderPref(COLUMNS.map(c => c.id), orderPrefKey));
+  const [lineOrders, setLineOrders] = useState<Record<LineOrderCol, LineOrder>>(() => readLineOrders(lineOrderPrefKey));
   // Alt-click a column header: hide consecutive cells whose first line repeats.
-  const [repeatBlank, setRepeatBlank] = useState<ReadonlySet<ColId>>(readRepeatBlank);
+  const [repeatBlank, setRepeatBlank] = useState<ReadonlySet<ColId>>(() => readRepeatBlank(repeatBlankPrefKey));
+  const [fixColumn, setFixColumn] = useState<string | null>(() => {
+    try {
+      const raw = getPref(fixColumnPrefKey);
+      if (!raw) return null;
+      return parseFixColumnPref(JSON.parse(raw));
+    } catch {
+      return null;
+    }
+  });
+  const persistFixColumn = useCallback((next: string | null) => {
+    setFixColumn(next);
+    setPref(fixColumnPrefKey, JSON.stringify(next));
+    onColumnLayoutChange?.({ fixColumn: next });
+  }, [fixColumnPrefKey, onColumnLayoutChange]);
+  const [columnSeparators, setColumnSeparators] = useState(() => readBoolPref(columnSeparatorsPrefKey, true));
+  const [contentPadding, setContentPadding] = useState(() => readBoolPref(contentPaddingPrefKey, true));
+  const persistColumnSeparators = useCallback((next: boolean) => {
+    setColumnSeparators(next);
+    setPref(columnSeparatorsPrefKey, JSON.stringify(next));
+    onColumnLayoutChange?.({ columnSeparators: next });
+  }, [columnSeparatorsPrefKey, onColumnLayoutChange]);
+  const persistContentPadding = useCallback((next: boolean) => {
+    setContentPadding(next);
+    setPref(contentPaddingPrefKey, JSON.stringify(next));
+    onColumnLayoutChange?.({ contentPadding: next });
+  }, [contentPaddingPrefKey, onColumnLayoutChange]);
   const toggleLineOrder = useCallback((id: LineOrderCol) => {
     setLineOrders(prev => {
       const next = { ...prev, [id]: prev[id] === 'swapped' ? 'natural' : 'swapped' };
-      setPref(LINE_ORDER_PREF, JSON.stringify(next));
+      setPref(lineOrderPrefKey, JSON.stringify(next));
+      onColumnLayoutChange?.({ lineOrder: next });
       return next;
     });
-  }, []);
+  }, [lineOrderPrefKey, onColumnLayoutChange]);
   // TIME / VALUE facets are display-only (no quick-filter coupling) but shared
   // by the whole column: one assignment, every row follows it.
   const [timeFacets, setTimeFacets] = useState<DateTimeFacet[]>(() => [...DATE_TIME_FACETS]);
@@ -1654,12 +1925,13 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     if (draggingColumn && draggingColumn !== target) {
       setColumnOrder(prev => {
         const next = moveColumn(prev, draggingColumn, target, side);
-        writeColumnOrderPref(next);
+        writeColumnOrderPref(next, orderPrefKey);
+        onColumnLayoutChange?.({ order: next });
         return next;
       });
     }
     endColumnDrag();
-  }, [draggingColumn, endColumnDrag]);
+  }, [draggingColumn, endColumnDrag, orderPrefKey, onColumnLayoutChange]);
 
   const widthFor = useCallback(
     (id: ColId) => columnWidths[id] ?? COLUMNS.find(c => c.id === id)!.defaultWidth,
@@ -1667,8 +1939,9 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   );
 
   const persistWidths = useCallback((widths: Record<string, number>) => {
-    setPref(COLUMN_WIDTHS_PREF, JSON.stringify(widths));
-  }, []);
+    setPref(widthsPrefKey, JSON.stringify(widths));
+    onColumnLayoutChange?.({ widths });
+  }, [widthsPrefKey, onColumnLayoutChange]);
 
   const handleResizeStart = useCallback((e: React.MouseEvent, col: ColumnDef) => {
     e.preventDefault();
@@ -1715,15 +1988,6 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   const hideNearestResize = useCallback(() => {
     setNearResizeCol(prev => (prev === null ? prev : null));
   }, []);
-
-  // Double-click a handle to reset that column to its default width.
-  const handleResetWidth = useCallback((col: ColumnDef) => {
-    setColumnWidths(prev => {
-      const next = { ...prev, [col.id]: col.defaultWidth };
-      persistWidths(next);
-      return next;
-    });
-  }, [persistWidths]);
 
   // ── Quick filter bar (#271): per-column regex/literal filter on top of the
   // complex filter. Expanding enables it, collapsing disables it; the toggle
@@ -2003,14 +2267,13 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
       disableAllQuickColumns();
       setQuickEnabled(false);
     } else {
-      // Master on ⇒ needs content; re-enable columns that still have patterns.
-      if (!hasQuickContent) return;
+      // Master always toggles on (even with empty cells); arm columns that have patterns.
       enableQuickColumnsWithContent();
       setQuickEnabled(true);
     }
     requestDisplayPinRef.current();
   }, [
-    clearAllQuickInputs, setQuickEnabled, quickEnabled, hasQuickContent,
+    clearAllQuickInputs, setQuickEnabled, quickEnabled,
     disableAllQuickColumns, enableQuickColumnsWithContent,
   ]);
 
@@ -2549,10 +2812,12 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
-      setPref(REPEAT_BLANK_PREF, JSON.stringify([...next]));
+      const list = [...next];
+      setPref(repeatBlankPrefKey, JSON.stringify(list));
+      onColumnLayoutChange?.({ repeatBlank: list });
       return next;
     });
-  }, []);
+  }, [repeatBlankPrefKey, onColumnLayoutChange]);
 
   // Alt-click only toggles the display mode — sorting stays on a plain click.
   const applyAltColumnHeader = useCallback((col: ColumnDef) => {
@@ -4486,6 +4751,47 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   };
 
   /**
+   * Floating H-thumb over the row area, only across the scrollable band
+   * (freeze edge → overview). Never reserves layout gutter.
+   * Hidden while the preferred sheet fits (incl. rem/subpixel slack).
+   */
+  const syncHOverlayScrollbar = () => {
+    const el = parentRef.current;
+    const track = hSbTrackRef.current;
+    const thumb = hSbThumbRef.current;
+    if (!el || !track || !thumb) return;
+    const { clientWidth, scrollWidth, scrollLeft } = el;
+    const layout = freezeHorizontalBarLayoutPx({
+      freezeEdgeWidthPx: freezeEdgePxRef.current,
+      viewportWidthPx: clientWidth,
+      sheetScrollWidthPx: scrollWidth,
+      trailingInsetPx: LIST_OVERVIEW_WIDTH_PX,
+    });
+    if (
+      preferredSheetFitsRef.current
+      || scrollWidth <= clientWidth + SHEET_FIT_SLACK_PX
+      || layout.trackWidthPx < 1
+    ) {
+      track.style.display = 'none';
+      return;
+    }
+    track.style.display = '';
+    track.style.left = `${layout.edgePadPx}px`;
+    track.style.right = `${layout.trailingPadPx}px`;
+    const trackW = layout.trackWidthPx;
+    const maxScroll = Math.max(0, scrollWidth - clientWidth);
+    const thumbWidth = Math.min(
+      trackW,
+      Math.max(LIST_SB_THUMB_MIN_PX, scrollWidth > 0 ? (clientWidth / scrollWidth) * trackW : trackW),
+    );
+    const maxThumbLeft = Math.max(0, trackW - thumbWidth);
+    const left = maxScroll > 0 ? (scrollLeft / maxScroll) * maxThumbLeft : 0;
+    thumb.style.left = `${left}px`;
+    thumb.style.width = `${thumbWidth}px`;
+  };
+  syncHOverlayScrollbarRef.current = syncHOverlayScrollbar;
+
+  /**
    * Bring the newer-pill count and the overlay thumb in line with where the
    * viewport is now. Called once the scroll position is final — after a commit
    * has compensated for inserted rows, and on every scroll — never from
@@ -4509,6 +4815,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     }
     newerCountStore.set(mergedOut + Math.max(0, visiblePausedCount));
     syncOverlayScrollbar();
+    syncHOverlayScrollbar();
   };
 
   /**
@@ -4547,16 +4854,68 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     const onWheel = (e: WheelEvent) => {
       const scroller = parentRef.current;
       if (!scroller) return;
-      e.preventDefault();
-      e.stopPropagation();
-      handleScrollGestureRef.current(wheelAxisPx(e.deltaY, e.deltaMode, scroller.clientHeight), true);
-      scroller.scrollBy({
-        top: wheelAxisPx(e.deltaY, e.deltaMode, scroller.clientHeight),
-        left: wheelAxisPx(e.deltaX, e.deltaMode, scroller.clientWidth),
-      });
+      const dy = wheelDeltaToPx(e.deltaY, e.deltaMode, scroller.clientHeight, WHEEL_LINE_PX);
+      const dx = wheelDeltaToPx(e.deltaX, e.deltaMode, scroller.clientWidth, WHEEL_LINE_PX);
+      handleScrollGestureRef.current(dy, true);
+      // High-res wheels: bank sub-pixel Y; X stays native scrollBy (rare on pills).
+      const y = applyWheelScrollY(scroller, dy);
+      if (dx !== 0) scroller.scrollBy({ left: dx });
+      if (y.consumed || dx !== 0) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
     };
     node.addEventListener('wheel', onWheel, { passive: false });
     return () => node.removeEventListener('wheel', onWheel);
+  }, []);
+
+  const pillHostRef = useRef<HTMLDivElement>(null);
+  const [edgePills, setEdgePills] = useState<EdgePillLayout | null>(null);
+  useLayoutEffect(() => {
+    const host = pillHostRef.current;
+    if (!host) return;
+    const measure = () => {
+      const newer = host.querySelector<HTMLElement>('[data-jump-to-live-pill]');
+      const marks = host.querySelector<HTMLElement>('[data-marks-pill]');
+      const rootPx = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+      const next = layoutEdgePills({
+        containerWidth: host.clientWidth,
+        newerWidth: newer?.offsetWidth ?? 0,
+        marksWidth: marks?.offsetWidth ?? 0,
+        newerHeight: newer?.offsetHeight ?? 0,
+        marksHeight: marks?.offsetHeight ?? 0,
+        inset: Number.isFinite(rootPx) ? rootPx : 16,
+      });
+      setEdgePills(prev => (
+        prev
+        && prev.newerLeft === next.newerLeft
+        && prev.marksLeft === next.marksLeft
+        && prev.newerEdge === next.newerEdge
+        && prev.marksEdge === next.marksEdge
+          ? prev
+          : next
+      ));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(host);
+    const watchPills = () => {
+      const newer = host.querySelector('[data-jump-to-live-pill]');
+      const marks = host.querySelector('[data-marks-pill]');
+      if (newer) ro.observe(newer);
+      if (marks) ro.observe(marks);
+    };
+    watchPills();
+    const mo = new MutationObserver(() => {
+      watchPills();
+      measure();
+    });
+    // Direct children only: pill mount/unmount. Pill text growth is a resize.
+    mo.observe(host, { childList: true });
+    return () => {
+      ro.disconnect();
+      mo.disconnect();
+    };
   }, []);
 
   /**
@@ -4654,6 +5013,72 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     fillPauseSbPulsedRef.current = false;
     try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* already released */ }
     // Global pointerup listener also clears scrollbarHeldRef + rubber/unlock.
+  };
+
+  const onHSbThumbPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const el = parentRef.current;
+    const track = hSbTrackRef.current;
+    const thumb = hSbThumbRef.current;
+    if (!el || !track || !thumb) return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    hBarDraggingRef.current = true;
+    hSbDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startScrollLeft: el.scrollLeft,
+      trackWidth: track.clientWidth,
+      thumbWidth: Number.parseFloat(thumb.style.width) || thumb.offsetWidth,
+    };
+  };
+
+  const onHSbThumbPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = hSbDragRef.current;
+    const el = parentRef.current;
+    if (!drag || drag.pointerId !== e.pointerId || !el) return;
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    const travel = Math.max(1, drag.trackWidth - drag.thumbWidth);
+    const next = drag.startScrollLeft + ((e.clientX - drag.startX) / travel) * maxScroll;
+    const left = Math.max(0, Math.min(maxScroll, next));
+    if (el.scrollLeft !== left) el.scrollLeft = left;
+    syncHScrollRef.current(left, el);
+    syncHOverlayScrollbarRef.current();
+  };
+
+  const onHSbThumbPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = hSbDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    hSbDragRef.current = null;
+    hBarDraggingRef.current = false;
+    try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* already released */ }
+    // Soft freeze-edge magnet after the thumb is released (same as wheel/scrollend).
+    applyHMagnetSnapRef.current();
+    syncHOverlayScrollbarRef.current();
+  };
+
+  const onHSbTrackPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
+    const el = parentRef.current;
+    const thumb = hSbThumbRef.current;
+    if (!el || !thumb) return;
+    e.preventDefault();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const thumbLeft = Number.parseFloat(thumb.style.left) || 0;
+    const thumbWidth = Number.parseFloat(thumb.style.width) || 0;
+    const x = e.clientX - rect.left;
+    if (x >= thumbLeft && x <= thumbLeft + thumbWidth) return;
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    if (maxScroll <= 0 || rect.width <= 0) return;
+    hBarDraggingRef.current = true;
+    const fraction = Math.min(1, Math.max(0, x / rect.width));
+    const left = Math.max(0, Math.min(maxScroll, fraction * maxScroll));
+    el.scrollLeft = left;
+    syncHScrollRef.current(left, el);
+    hBarDraggingRef.current = false;
+    // Soft magnet after a track jump, same as thumb pointerup.
+    applyHMagnetSnapRef.current();
+    syncHOverlayScrollbarRef.current();
   };
 
   const onSbTrackPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -5604,29 +6029,238 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     [visibleColumns, columnOrder],
   );
 
-  const gridTemplate = useMemo(
-    () => visibleCols
-      .map((c, i) => {
-        const w = widthFor(c.id);
-        // Final column absorbs remaining horizontal space.
-        return i === visibleCols.length - 1 ? `minmax(${w}px, 1fr)` : `${w}px`;
-      })
-      .join(' '),
-    [visibleCols, widthFor],
+  // Divider double-click gestures (left column of the handle):
+  // plain → fit that column; prefer stealing from the right, but always apply
+  //         the full content width (table grows if neighbours hit minWidth so
+  //         resize handles stay separately operable)
+  // ctrl  → fit that column only; other widths unchanged
+  // alt   → fit every visible column
+  const handleAutoFitWidth = useCallback((e: React.MouseEvent, col: ColumnDef) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const root = tableRootRef.current;
+    if (!root) return;
+    const colIndex = visibleCols.findIndex(c => c.id === col.id);
+    if (colIndex < 0) return;
+
+    const addrIconCount = addrActionIconCount({
+      hasRowFocus: onRowFocus != null,
+      hasRowFocusFilter: onRowFocusFilter != null,
+      hasQuickTarget: onQuickTarget != null,
+    });
+    const fitOne = (c: ColumnDef, index: number) => fitTelegramColumnWidthPx({
+      root,
+      colIndex: index,
+      minWidth: c.minWidth,
+      // Source/Target: always reserve the action-icon strip (and send on
+      // Target) so auto-fit never locks the toggles behind a too-narrow column.
+      addrActions: (c.id === 'source' || c.id === 'target')
+        ? {
+            iconCount: addrIconCount,
+            withSend: c.id === 'target' && !!canSend,
+          }
+        : undefined,
+    });
+
+    if (e.altKey) {
+      setColumnWidths(prev => {
+        const next = { ...prev };
+        visibleCols.forEach((c, i) => { next[c.id] = fitOne(c, i); });
+        persistWidths(next);
+        return next;
+      });
+      return;
+    }
+
+    const fitted = fitOne(col, colIndex);
+    if (e.ctrlKey || e.metaKey) {
+      setColumnWidths(prev => {
+        const next = { ...prev, [col.id]: fitted };
+        persistWidths(next);
+        return next;
+      });
+      return;
+    }
+
+    setColumnWidths(prev => {
+      const next = applyFitKeepTotalWidth({
+        widths: prev,
+        visibleCols,
+        fitIndex: colIndex,
+        fittedPx: fitted,
+        widthFor: id => prev[id] ?? COLUMNS.find(c => c.id === id)?.defaultWidth ?? fitted,
+      });
+      persistWidths(next);
+      return next;
+    });
+  }, [visibleCols, persistWidths, onRowFocus, onRowFocusFilter, onQuickTarget, canSend]);
+
+  const sortKeysInConfig = useMemo(
+    () => new Set(sortConfig.map(l => l.key)),
+    [sortConfig],
   );
-  // Column tracks keep their widths. The gap between the side panes scrolls
-  // horizontally instead of clipping them. The gutter matches the overview
-  // strip (header padding / body paddingRight); the thumb stays narrower.
-  const colsPx = useMemo(
+  const freezeBoundaryId = useMemo(
+    () => resolveFreezeBoundaryColId({
+      visibleColIds: visibleCols.map(c => c.id),
+      fixColId: fixColumn,
+      sortKeysInConfig,
+      colSortKey: COL_SORT_KEY,
+    }),
+    [visibleCols, fixColumn, sortKeysInConfig],
+  );
+  const freezeLefts = useMemo(() => {
+    const rootFs = typeof window !== 'undefined'
+      ? parseFloat(getComputedStyle(document.documentElement).fontSize || '16')
+      : 16;
+    const railWidthPx = 1.25 * (Number.isFinite(rootFs) ? rootFs : 16);
+    return freezeStickyLeftPx({
+      visibleColIds: visibleCols.map(c => c.id),
+      boundaryColId: freezeBoundaryId,
+      widthFor: id => widthFor(id as ColId),
+      railWidthPx,
+    });
+  }, [visibleCols, freezeBoundaryId, widthFor]);
+  const freezeHSnapOffsets = useMemo(
+    () => freezeHorizontalSnapOffsetsPx({
+      visibleColIds: visibleCols.map(c => c.id),
+      boundaryColId: freezeBoundaryId,
+      widthFor: id => widthFor(id as ColId),
+    }),
+    [visibleCols, freezeBoundaryId, widthFor],
+  );
+  const freezeHSnapOffsetsRef = useRef(freezeHSnapOffsets);
+  freezeHSnapOffsetsRef.current = freezeHSnapOffsets;
+  freezeEdgePxRef.current = freezeLefts.edgeWidthPx;
+  const hSnappingRef = useRef(false);
+  const applyHMagnetSnap = useCallback(() => {
+    // Never fight an active h-bar drag — writing scrollLeft mid-drag flickers the thumb.
+    if (hSnappingRef.current || hBarDraggingRef.current) return;
+    const el = parentRef.current;
+    if (!el) return;
+    // Preferred sheet fits the viewport → no freeze-edge magnet (and no
+    // last-column alone snap). Do not trust scrollWidth alone; snapFloor can
+    // inflate it and keep the magnet alive without real overflow.
+    if (preferredSheetFitsRef.current) return;
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    if (maxScroll < 1) return;
+    // Soft magnet (wheel / scrollend / H-thumb pointerup / track jump).
+    const next = magnetSnapScrollLeft(el.scrollLeft, freezeHSnapOffsetsRef.current, {
+      maxScroll,
+      magnetPx: H_SNAP_MAGNET_PX,
+    });
+    if (Math.abs(next - el.scrollLeft) < 0.5) return;
+    hSnappingRef.current = true;
+    el.scrollLeft = next;
+    syncHScrollRef.current(next, el);
+    syncHOverlayScrollbarRef.current();
+    // Hold through the sync cascade (parent ↔ chrome scroll events).
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        hSnappingRef.current = false;
+      });
+    });
+  }, []);
+  applyHMagnetSnapRef.current = applyHMagnetSnap;
+  const freezeChromeSticky = useCallback((colId: ColId, wash: string): React.CSSProperties | undefined => {
+    const left = freezeLefts.leftPxByColId[colId];
+    if (left == null) return undefined;
+    return {
+      position: 'sticky',
+      left,
+      zIndex: FREEZE_COL_Z,
+      background: opaqueFreezeBackground(wash),
+    };
+  }, [freezeLefts]);
+  const freezeRailSticky = useCallback((wash?: string | null): React.CSSProperties => ({
+    position: 'sticky',
+    left: freezeLefts.railLeftPx,
+    zIndex: FREEZE_RAIL_Z,
+    background: opaqueFreezeBackground(wash),
+  }), [freezeLefts]);
+
+  // Scrollport width — last column floor needs the room past the freeze edge.
+  const [hViewportPx, setHViewportPx] = useState(0);
+  // Preferred column sum only — never include last-col snapFloor here.
+  // Feeding the floored width into minWidth / centerIdeal shrinks the viewport,
+  // false-triggers overflow, and locks in a phantom H-scrollbar + last-col magnet.
+  const preferredColsPx = useMemo(
     () => visibleCols.reduce((sum, c) => sum + widthFor(c.id), 0),
     [visibleCols, widthFor],
   );
-  const sheetMinWidth = `calc(${RAIL_WIDTH} + ${colsPx + LIST_SB_GUTTER_PX}px)`;
-  const bodyMinWidth = `calc(${RAIL_WIDTH} + ${colsPx}px)`;
+  const lastColLayout = useMemo(() => {
+    if (visibleCols.length === 0) return { trackPx: 0, mode: 'flex' as const };
+    const last = visibleCols[visibleCols.length - 1]!;
+    let leadingCols = 0;
+    for (let i = 0; i < visibleCols.length - 1; i++) {
+      leadingCols += widthFor(visibleCols[i]!.id);
+    }
+    return resolveLastColumnTrack({
+      preferredWidth: widthFor(last.id),
+      minWidth: last.minWidth,
+      viewportWidthPx: hViewportPx,
+      freezeEdgeWidthPx: freezeLefts.edgeWidthPx,
+      leadingWidthPx: freezeLefts.railWidthPx + leadingCols,
+    });
+  }, [visibleCols, widthFor, hViewportPx, freezeLefts.edgeWidthPx, freezeLefts.railWidthPx]);
+  const lastColTrackPx = lastColLayout.trackPx;
+  // Sheet fits (preferred last column has room) → no H-bar, no freeze-edge
+  // magnet. Otherwise keep preferred width and show a real H-scrollbar — never
+  // shrink the last column under preferred (that clipped VALUE hex with no bar).
+  const preferredSheetFits = lastColLayout.mode !== 'overflow';
+  const preferredSheetFitsRef = useRef(preferredSheetFits);
+  preferredSheetFitsRef.current = preferredSheetFits;
+  const colTrackPx = useCallback(
+    (c: ColumnDef, index: number) => (
+      index === visibleCols.length - 1 ? lastColTrackPx : widthFor(c.id)
+    ),
+    [visibleCols.length, lastColTrackPx, widthFor],
+  );
+  const colWidthPxById = useMemo(() => {
+    const out: Partial<Record<ColId, number>> = {};
+    visibleCols.forEach((c, i) => {
+      out[c.id] = colTrackPx(c, i);
+    });
+    return out;
+  }, [visibleCols, colTrackPx]);
+
+  // When the sheet fits, last track is minmax(preferred, 1fr) so slack is
+  // absorbed in-flow — a viewport-sized px floor caused phantom H-scroll.
+  // Snap floor (lastCol > preferred) keeps a fixed px track only under overflow.
+  const gridTemplate = useMemo(
+    () => visibleCols
+      .map((c, i) => {
+        if (i !== visibleCols.length - 1) return `${widthFor(c.id)}px`;
+        const preferred = widthFor(c.id);
+        // Overflow / alone-snap: fixed track. Flex grows with 1fr and must not
+        // invent a px floor (that phantom-scrolls).
+        if (lastColLayout.mode === 'flex') return `minmax(${preferred}px, 1fr)`;
+        return `${lastColTrackPx}px`;
+      })
+      .join(' '),
+    [visibleCols, widthFor, lastColTrackPx, lastColLayout.mode],
+  );
+  // Painted width: last column may grow via alone-snap under overflow.
+  // preferredColsPx stays the layout ideal (never shrink below preferred).
+  const paintedColsPx = useMemo(() => {
+    if (visibleCols.length === 0) return 0;
+    const last = visibleCols[visibleCols.length - 1]!;
+    return preferredColsPx - widthFor(last.id) + lastColTrackPx;
+  }, [visibleCols, preferredColsPx, widthFor, lastColTrackPx]);
+  // Overlay scrollbars / overview float over content — no gutter in size math.
+  const sheetMinWidth = `calc(${RAIL_WIDTH} + ${paintedColsPx}px)`;
+  const bodyMinWidth = `calc(${RAIL_WIDTH} + ${paintedColsPx}px)`;
+  // Ideal center width for the monitor row layout (column px widths stay put).
+  useLayoutEffect(() => {
+    if (!onSheetMinWidthChange) return;
+    const rootFs = typeof window !== 'undefined'
+      ? parseFloat(getComputedStyle(document.documentElement).fontSize || '16')
+      : 16;
+    const railPx = 1.25 * (Number.isFinite(rootFs) ? rootFs : 16);
+    onSheetMinWidthChange(Math.ceil(railPx + preferredColsPx));
+  }, [preferredColsPx, onSheetMinWidthChange]);
   const [hOverflow, setHOverflow] = useState(false);
-  const [hScrollWidth, setHScrollWidth] = useState(0);
   syncHScrollRef.current = (left, source) => {
-    const nodes = [parentRef.current, hBarRef.current, colHRef.current, infoHRef.current, qfHRef.current];
+    const nodes = [parentRef.current, colHRef.current, infoHRef.current, qfHRef.current];
     for (const node of nodes) {
       if (!node || node === source) continue;
       if (node.scrollLeft !== left) node.scrollLeft = left;
@@ -5636,16 +6270,50 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     const el = parentRef.current;
     if (!el) return;
     const measure = () => {
-      const overflow = el.scrollWidth > el.clientWidth + 1;
-      const width = el.scrollWidth;
-      setHOverflow(prev => prev === overflow ? prev : overflow);
-      setHScrollWidth(prev => prev === width ? prev : width);
+      const cw = el.clientWidth;
+      setHViewportPx(prev => (prev === cw ? prev : cw));
+      // Flex mode means the preferred sheet fits. A snapFloor track can still
+      // inflate scrollWidth for a frame — don't keep the bar then. Ignore
+      // rem/rounding noise under SHEET_FIT_SLACK_PX so a phantom H-bar does
+      // not appear when every column is already reachable.
+      const fits = preferredSheetFitsRef.current;
+      const overflow = !fits && el.scrollWidth > cw + SHEET_FIT_SLACK_PX;
+      setHOverflow(prev => (prev === overflow ? prev : overflow));
+      if (fits && el.scrollLeft !== 0) {
+        el.scrollLeft = 0;
+        syncHScrollRef.current(0, el);
+      }
+      syncHOverlayScrollbarRef.current();
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [sheetMinWidth]);
+  }, [sheetMinWidth, lastColTrackPx, preferredSheetFits, freezeLefts.edgeWidthPx]);
+
+  // Soft magnetic horizontal snap after a scroll gesture ends (wheel /
+  // trackpad / programmatic). H-bar thumb/track gestures suppress magnet
+  // while active and keep the user-chosen scrollLeft on release.
+  useEffect(() => {
+    const el = parentRef.current;
+    if (!el) return;
+    const supportsScrollEnd = 'onscrollend' in window;
+    let debounce = 0;
+    const onEnd = () => applyHMagnetSnap();
+    const onScrollIdle = () => {
+      if (hBarDraggingRef.current || hSnappingRef.current) return;
+      window.clearTimeout(debounce);
+      debounce = window.setTimeout(onEnd, 140);
+    };
+    // Only the main port — syncing to the h-bar must not re-enter snap.
+    if (supportsScrollEnd) el.addEventListener('scrollend', onEnd);
+    else el.addEventListener('scroll', onScrollIdle);
+    return () => {
+      window.clearTimeout(debounce);
+      if (supportsScrollEnd) el.removeEventListener('scrollend', onEnd);
+      else el.removeEventListener('scroll', onScrollIdle);
+    };
+  }, [applyHMagnetSnap, hOverflow]);
 
   // Which values are selected in each column's filter (the quick-filter
   // button of a row is lit for them). Sets, so a row asks once instead of
@@ -5661,7 +6329,8 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   const [paintFocusFilterTargets, setPaintFocusFilterTargets] = useState<readonly string[] | null>(null);
   const [paintVisualizedSources, setPaintVisualizedSources] = useState<readonly string[] | null>(null);
   const [paintVisualizedTargets, setPaintVisualizedTargets] = useState<readonly string[] | null>(null);
-  const [paintLastSeen, setPaintLastSeen] = useState<{ addresses: readonly string[]; mode: 'ga' | 'pa' } | null>(null);
+  const [paintTargetSources, setPaintTargetSources] = useState<readonly string[] | null>(null);
+  const [paintTargetTargets, setPaintTargetTargets] = useState<readonly string[] | null>(null);
   const shownFilters = paintFilters ?? iconFilterSource;
   const shownFocusSources = paintFocusSources ?? focusedSources ?? EMPTY_ROW_KEYS;
   const shownFocusTargets = paintFocusTargets ?? focusedTargets ?? EMPTY_ROW_KEYS;
@@ -5669,8 +6338,8 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   const shownFocusFilterTargets = paintFocusFilterTargets ?? focusTargetAddresses ?? EMPTY_ROW_KEYS;
   const shownVisualizedSources = paintVisualizedSources ?? visualizedSources ?? EMPTY_ROW_KEYS;
   const shownVisualizedTargets = paintVisualizedTargets ?? visualizedTargets ?? EMPTY_ROW_KEYS;
-  const shownLastSeen = paintLastSeen?.addresses ?? lastSeenAddresses ?? EMPTY_ROW_KEYS;
-  const shownLastSeenMode = paintLastSeen?.mode ?? lastSeenMode;
+  const shownTargetSources = paintTargetSources ?? targetSources ?? EMPTY_ROW_KEYS;
+  const shownTargetTargets = paintTargetTargets ?? targetTargets ?? EMPTY_ROW_KEYS;
   const filterPaintRef = useRef(shownFilters);
   const focusSourceRef = useRef(shownFocusSources);
   const focusTargetRef = useRef(shownFocusTargets);
@@ -5678,7 +6347,8 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   const focusFilterTargetRef = useRef(shownFocusFilterTargets);
   const visualizedSourceRef = useRef(shownVisualizedSources);
   const visualizedTargetRef = useRef(shownVisualizedTargets);
-  const lastSeenRef = useRef(shownLastSeen);
+  const targetSourceRef = useRef(shownTargetSources);
+  const targetTargetRef = useRef(shownTargetTargets);
   filterPaintRef.current = shownFilters;
   focusSourceRef.current = shownFocusSources;
   focusTargetRef.current = shownFocusTargets;
@@ -5686,7 +6356,8 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   focusFilterTargetRef.current = shownFocusFilterTargets;
   visualizedSourceRef.current = shownVisualizedSources;
   visualizedTargetRef.current = shownVisualizedTargets;
-  lastSeenRef.current = shownLastSeen;
+  targetSourceRef.current = shownTargetSources;
+  targetTargetRef.current = shownTargetTargets;
   useEffect(() => {
     if (!paintFilters) return;
     const src = filterIconFilters ?? activeFilters;
@@ -5716,11 +6387,11 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     if (paintVisualizedTargets && sameMembers(paintVisualizedTargets, visualizedTargets ?? [])) setPaintVisualizedTargets(null);
   }, [paintVisualizedTargets, visualizedTargets]);
   useEffect(() => {
-    if (!paintLastSeen) return;
-    if (paintLastSeen.mode === lastSeenMode && sameMembers(paintLastSeen.addresses, lastSeenAddresses ?? [])) {
-      setPaintLastSeen(null);
-    }
-  }, [paintLastSeen, lastSeenAddresses, lastSeenMode]);
+    if (paintTargetSources && sameMembers(paintTargetSources, targetSources ?? [])) setPaintTargetSources(null);
+  }, [paintTargetSources, targetSources]);
+  useEffect(() => {
+    if (paintTargetTargets && sameMembers(paintTargetTargets, targetTargets ?? [])) setPaintTargetTargets(null);
+  }, [paintTargetTargets, targetTargets]);
   const filterSets = useMemo(() => ({
     sources: new Set(shownFilters.sources),
     targets: new Set(shownFilters.targets),
@@ -5733,7 +6404,8 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   const focusFilterTargetSet = useMemo(() => new Set(shownFocusFilterTargets), [shownFocusFilterTargets]);
   const visualizedSourceSet = useMemo(() => new Set(shownVisualizedSources), [shownVisualizedSources]);
   const visualizedTargetSet = useMemo(() => new Set(shownVisualizedTargets), [shownVisualizedTargets]);
-  const lastSeenSet = useMemo(() => new Set(shownLastSeen), [shownLastSeen]);
+  const targetSourceSet = useMemo(() => new Set(shownTargetSources), [shownTargetSources]);
+  const targetTargetSet = useMemo(() => new Set(shownTargetTargets), [shownTargetTargets]);
 
   // Row cells are memoized, so what they call must keep its identity while the
   // handlers behind it change with every render. `rowActions` is one object
@@ -5767,14 +6439,17 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
         }
         startTransition(() => onQuickFilter(key, value, gesture));
       },
-      quickLastSeen: (address, mode, gesture) => {
-        if (onQuickLastSeen) {
+      quickTarget: (address, mode, gesture) => {
+        if (onQuickTarget) {
           const next = gesture.kind === 'navigate'
-            ? lastSeenRef.current
-            : nextAddressList(lastSeenRef.current, address, gesture);
-          if (next) setPaintLastSeen({ addresses: next, mode });
+            ? (mode === 'pa' ? targetSourceRef.current : targetTargetRef.current)
+            : nextAddressList(mode === 'pa' ? targetSourceRef.current : targetTargetRef.current, address, gesture);
+          if (next) {
+            if (mode === 'pa') setPaintTargetSources(next);
+            else setPaintTargetTargets(next);
+          }
         }
-        startTransition(() => onQuickLastSeen?.(address, mode, gesture));
+        startTransition(() => onQuickTarget?.(address, mode, gesture));
       },
       quickVisualize: (address, mode, gesture) => {
         const next = nextAddressList(
@@ -5835,7 +6510,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
       selectedKeys: () => now().selectedKeys(),
       rowValue: (key, field) => now().rowValue(key, field),
       quickFilter: (key, value, gesture) => now().quickFilter(key, value, gesture),
-      quickLastSeen: (address, mode, gesture) => now().quickLastSeen(address, mode, gesture),
+      quickTarget: (address, mode, gesture) => now().quickTarget(address, mode, gesture),
       quickVisualize: (address, mode, gesture) => now().quickVisualize(address, mode, gesture),
       rowFocus: (address, mode, gesture) => now().rowFocus(address, mode, gesture),
       rowFocusFilter: (address, mode, gesture) => now().rowFocusFilter(address, mode, gesture),
@@ -5886,10 +6561,18 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
     fontVariantNumeric: 'tabular-nums',
   };
-  const infoColStyle: React.CSSProperties = {
-    padding: '0.35rem 0.5rem', display: 'flex', flexDirection: 'column',
-    justifyContent: 'center', gap: '0.15rem', minWidth: 0, height: '100%', boxSizing: 'border-box',
-  };
+  const infoColStyle = (colId: ColId): React.CSSProperties => ({
+    padding: `0.35rem var(--tt-cell-pad-x, 0px)`,
+    display: 'flex',
+    flexDirection: 'column',
+    justifyContent: 'center',
+    gap: '0.15rem',
+    minWidth: 0,
+    height: '100%',
+    boxSizing: 'border-box',
+    position: 'relative',
+    ...freezeChromeSticky(colId, 'var(--bg-tag)'),
+  });
   // Empty slot keeps the same frame as a filled field.
   const infoBlank = <span style={infoLineStyle} aria-hidden>&nbsp;</span>;
   const projectSourceCount = projectLoaded ? (projectSources?.length ?? 0) : null;
@@ -5900,6 +6583,8 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
       ref={tableRootRef}
       className="list-focus"
       data-telegram-table
+      data-tt-col-sep={columnSeparators ? '' : undefined}
+      data-tt-content-pad={contentPadding ? '' : undefined}
       tabIndex={-1}
       onMouseDownCapture={e => {
         // Primary-button press anywhere in the TT (chrome, rows, empty list):
@@ -5919,6 +6604,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
         position: 'relative',
         flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden',
         userSelect: 'none',
+        ['--tt-cell-pad-x' as string]: contentPadding ? `${CONTENT_PAD_X_REM}rem` : '0px',
       }}
     >
       <SendToGaHost
@@ -5939,27 +6625,35 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
             <div
         ref={chromeRef}
         data-tt-chrome=""
-        style={{ flexShrink: 0, display: 'flex', flexDirection: 'column' }}
+        style={{
+          position: 'relative',
+          flexShrink: 0,
+          display: 'flex',
+          flexDirection: 'column',
+        }}
       >
       {(headerLeading != null || headerCenter != null || headerTrailing != null) && (
         <div
           data-tt-header=""
           style={{
             display: 'flex',
-            flexWrap: 'wrap',
+            // nowrap: wrapping gives the ear strip a full-width row so pack
+            // never sees a tight clientWidth and chevron mode never engages.
+            flexWrap: 'nowrap',
             alignItems: 'center',
             justifyContent: headerCenter != null ? 'center' : 'space-between',
             gap: '0.5rem',
             height: PANE_HEADER_H,
-            // No left padding — leading content lines up with the icon rail below.
-            // No right padding when Focus trailing chrome is present.
-            padding: headerTrailing != null ? 0 : '0 0.75rem 0 0',
+            // Flush left/right — leading content lines up with the icon rail below.
+            padding: 0,
             flexShrink: 0,
             minWidth: 0,
             width: '100%',
             maxWidth: '100%',
             boxSizing: 'border-box',
-            borderBottom: '1px solid var(--border-color)',
+            // --tt-header-rule becomes transparent when panel ears are present so
+            // the active ear can cover the seam (see App.tsx ear CSS).
+            borderBottom: '1px solid var(--tt-header-rule, var(--border-color))',
           }}
         >
           {/* Same width as the column-header icon rail so Filter chrome stacks on it. */}
@@ -5967,7 +6661,10 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
             data-tt-header-leading=""
             style={{
               flex: headerCenter != null || headerTrailing != null ? '1 1 0' : '0 0 auto',
-              minWidth: headerLeading != null ? 'min-content' : 0,
+              // Allow shrink so MonitorEars can overflow extras into the chevron.
+              // Center floor / pack logic own the minimum; min-content would block it.
+              // No overflow:hidden — clips the active ear's seam bridge into the panel.
+              minWidth: 0,
               alignSelf: 'stretch',
               display: 'flex',
               alignItems: 'flex-end',
@@ -5998,7 +6695,10 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
             <div
               data-tt-header-trailing=""
               style={{
-                flex: headerCenter != null || headerLeading != null ? '1 1 0' : '0 0 auto',
+                // Hug the action buttons — leftover width goes to leading/ears
+                // so the strip fills before switching to chevron overflow.
+                flex: '0 0 auto',
+                flexShrink: 0,
                 minWidth: headerTrailing != null ? 'min-content' : 0,
                 display: 'flex',
                 alignItems: 'center',
@@ -6016,6 +6716,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
           lines per column (time edges, Δt + rates, buffer/project/filter counts). */}
       {infoShown && infoMetrics && (
         <div {...infoFold.outer} data-info-bar=""><div {...infoFold.inner}>
+        <div style={{ position: 'relative', minWidth: 0, backdropFilter: 'var(--glass-blur)' }}>
         <div
           ref={infoHRef}
           onWheel={e => {
@@ -6031,13 +6732,17 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
             // No fixed height: overflow-x: hidden computes overflow-y to auto,
             // and the two framed lines (body line-height 1.5) are taller than
             // TABLE_BAR_H, which showed a vertical scrollbar. Size to content.
+            // Glass stays on the non-scrolling wrapper — backdrop-filter on this
+            // sheet would break position:sticky freeze columns.
             display: 'flex', borderBottom: '1px solid var(--border-color)', background: 'var(--bg-tag)',
-            backdropFilter: 'var(--glass-blur)',
             flexShrink: 0, boxSizing: 'border-box',
             width: '100%', minWidth: sheetMinWidth,
           }}
         >
-          <div style={{ width: RAIL_WIDTH, flexShrink: 0, display: 'flex', flexDirection: 'column' }}>
+          <div style={{
+            width: RAIL_WIDTH, flexShrink: 0, display: 'flex', flexDirection: 'column',
+            ...freezeRailSticky('var(--bg-tag)'),
+          }}>
             <div style={{ flex: 1, display: 'flex', alignItems: 'flex-start', justifyContent: 'center' }}>
               <button
                 className="quick-filter-bar-toggle open"
@@ -6050,12 +6755,12 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
             <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }} />
           </div>
           <div
+            data-tt-col-grid=""
             style={{
               flex: 1,
               minWidth: 0,
               display: 'grid',
               gridTemplateColumns: gridTemplate,
-              paddingRight: LIST_SB_GUTTER_PX,
             }}
           >
           {visibleCols.map(c => {
@@ -6072,7 +6777,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                 ) : infoBlank
               );
               return (
-                <div key={c.id} style={infoColStyle}>
+                <div key={c.id} style={infoColStyle(c.id)}>
                   {timeEdge('oldest', infoMetrics.oldest, infoMetrics.oldestKey)}
                   {timeEdge('newest', infoMetrics.newest, infoMetrics.newestKey)}
                 </div>
@@ -6148,7 +6853,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                 );
               };
               return (
-                <div key={c.id} style={infoColStyle}>
+                <div key={c.id} style={infoColStyle(c.id)}>
                   {deltaRow(
                     'low',
                     peak,
@@ -6182,7 +6887,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                 : `${bufferCount} ${kind(bufferCount)} in the buffer`;
               const filteredTitle = `${filteredCount} ${kind(filteredCount)} after SP/QF filters`;
               return (
-                <div key={c.id} style={infoColStyle}>
+                <div key={c.id} style={infoColStyle(c.id)}>
                   <span style={infoLineStyle} title={topTitle}>{topLabel}</span>
                   <span style={infoLineStyle} title={filteredTitle}>
                     {filteredCount}
@@ -6196,7 +6901,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
               const top = types[0];
               const bottom = types[1];
               return (
-                <div key={c.id} style={infoColStyle}>
+                <div key={c.id} style={infoColStyle(c.id)}>
                   {top
                     ? <span style={infoLineStyle} title={allTitle}>{top[0]}: {top[1]}</span>
                     : <span style={infoLineStyle}>0 types</span>}
@@ -6212,14 +6917,14 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
             }
             if (c.id === 'dpt') {
               return (
-                <div key={c.id} style={infoColStyle}>
+                <div key={c.id} style={infoColStyle(c.id)}>
                   <span style={infoLineStyle}>{infoMetrics.dptCount} DPT{infoMetrics.dptCount !== 1 ? 's' : ''}</span>
                   {infoBlank}
                 </div>
               );
             }
             return (
-              <div key={c.id} style={infoColStyle}>
+              <div key={c.id} style={infoColStyle(c.id)}>
                 <span
                   style={infoLineStyle}
                   title={infoMetrics.contextCount > 0
@@ -6234,6 +6939,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
             );
           })}
           </div>
+        </div>
         </div>
         </div>
         </div></div>
@@ -6256,7 +6962,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
       <div
         data-tt-col-header=""
         data-col-header-status={colHeaderOwnsStatusRule ? 'filtering' : undefined}
-        style={{ position: 'relative', minWidth: 0, flexShrink: 0 }}
+        style={{ position: 'relative', minWidth: 0, flexShrink: 0, backdropFilter: 'var(--glass-blur)' }}
       >
       <div
         ref={colHRef}
@@ -6273,7 +6979,8 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
           display: 'flex',
           background: 'var(--bg-tag)',
           zIndex: 10,
-          backdropFilter: 'var(--glass-blur)',
+          // Glass stays on the non-scrolling wrapper — backdrop-filter on this
+          // sheet would break position:sticky freeze columns.
           // Inline border wins over stylesheet — set the status color here
           // (same orange/gray rule as the QF bar when Focus owns it).
           borderBottom: colHeaderOwnsStatusRule
@@ -6286,7 +6993,10 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
         }}
       >
         {/* Left icon rail: show info / GotoTime / quick filter */}
-        <div style={{ width: RAIL_WIDTH, flexShrink: 0, display: 'flex', flexDirection: 'column' }}>
+        <div style={{
+          width: RAIL_WIDTH, flexShrink: 0, display: 'flex', flexDirection: 'column',
+          ...freezeRailSticky('var(--bg-tag)'),
+        }}>
           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'flex-start', gap: '0.15rem' }}>
             {showInfoBarToggle && (
               <button
@@ -6309,14 +7019,13 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
               <CategoryPowerToggle
                 enabled={quickEnabled}
                 hasSelections={hasQuickContent}
+                allowEnableEmpty
                 iconSize={11}
                 onClick={handleQuickEnabledToggleClick}
                 title={
                   quickEnabled
                     ? 'Disable quick filter (keeps patterns) · Ctrl clears all quick-filter cells'
-                    : hasQuickContent
-                      ? 'Enable quick filter · Ctrl clears all quick-filter cells'
-                      : 'Enable quick filter (needs patterns) · Ctrl clears all quick-filter cells'
+                    : 'Enable quick filter · Ctrl clears all quick-filter cells'
                 }
                 ariaLabel={quickEnabled ? 'Disable quick filter (keeps patterns)' : 'Enable quick filter'}
               />
@@ -6332,6 +7041,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
           </div>
         </div>
         <div
+          data-tt-col-grid=""
           onMouseMove={showNearestResize}
           onMouseLeave={hideNearestResize}
           style={{
@@ -6342,14 +7052,27 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
             color: 'var(--text-main)',
             fontSize: '0.875rem',
             fontWeight: 700,
-            paddingRight: LIST_SB_GUTTER_PX,
           }}
         >
         {visibleCols.map((c, i) => (
           <div
             key={c.id}
             className={`header-col${draggingColumn === c.id ? ' drag-source' : ''}${dropTarget?.id === c.id ? ` drop-${dropTarget.side}` : ''}`}
-            style={{ position: 'relative', display: 'flex', flexDirection: 'column', minWidth: 0 }}
+            data-tt-freeze-sticky={freezeLefts.leftPxByColId[c.id] != null ? '' : undefined}
+            style={{
+              position: freezeLefts.leftPxByColId[c.id] != null ? 'sticky' : 'relative',
+              left: freezeLefts.leftPxByColId[c.id],
+              zIndex: freezeLefts.leftPxByColId[c.id] != null ? FREEZE_COL_Z : undefined,
+              background: freezeLefts.leftPxByColId[c.id] != null
+                ? opaqueFreezeBackground('var(--bg-tag)')
+                : undefined,
+              display: 'flex',
+              flexDirection: 'column',
+              minWidth: 0,
+              paddingLeft: 'var(--tt-cell-pad-x, 0px)',
+              paddingRight: 'var(--tt-cell-pad-x, 0px)',
+              boxSizing: 'border-box',
+            }}
             draggable
             onMouseDownCapture={e => { dragOriginRef.current = e.target; }}
             onDragStart={e => {
@@ -6385,7 +7108,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
               applyAltColumnHeader(c);
             }}
           >
-            <div style={{ flex: 1, minHeight: 0, padding: '0 1rem', display: 'flex', alignItems: 'center', justifyContent: 'flex-start', gap: '0.4rem' }}>
+            <div style={{ flex: 1, minHeight: 0, padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'flex-start', gap: '0.4rem' }}>
               {c.id === 'delta' && (deltaBeforeMs > 0 || deltaAfterMs > 0) && (
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                   {deltaBeforeMs > 0 && (
@@ -6415,13 +7138,17 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                     <button
                       type="button"
                       aria-pressed={focusOn}
-                      disabled={!focusEnabled}
+                      disabled={!focusEnabled && !onFocusCategorySelect}
                       aria-label={isSource ? 'Filter list by focused sources' : 'Filter list by focused targets'}
                       data-focus-only={isSource ? 'source' : 'target'}
                       data-power={focusEnabled ? (focusOn ? 'on' : 'armed') : 'off'}
                       onClick={e => {
                         e.stopPropagation();
-                        if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+                        const gesture = toggleGesture(e);
+                        if (gesture.kind === 'none') return;
+                        // Ctrl-only: clear focused filter addresses (header
+                        // power has no multi-select to "collect").
+                        if (gesture.kind === 'toggle' && !gesture.exclusive && !gesture.navigate) {
                           if (isSource) {
                             onFocusSourceAddressesChange?.([]);
                             setSourceFocusOn(false);
@@ -6432,20 +7159,33 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                           requestDisplayPinRef.current();
                           return;
                         }
-                        if (!focusEnabled) return;
-                        if (isSource) setSourceFocusOn(on => !on);
-                        else setTargetFocusOn(on => !on);
+                        if (gesture.kind === 'toggle') {
+                          if (gesture.navigate) {
+                            // Alt / Ctrl-Alt: activate (when armed) + open Focus.
+                            if (focusEnabled) {
+                              if (isSource) setSourceFocusOn(true);
+                              else setTargetFocusOn(true);
+                            }
+                          } else if (focusEnabled) {
+                            // Plain: exclusive power toggle.
+                            if (isSource) setSourceFocusOn(on => !on);
+                            else setTargetFocusOn(on => !on);
+                          }
+                        }
+                        if (gesture.kind === 'navigate' || (gesture.kind === 'toggle' && gesture.navigate)) {
+                          onFocusCategorySelect?.(isSource ? 'pa' : 'ga');
+                        }
                         requestDisplayPinRef.current();
                       }}
                       title={!focusEnabled
-                        ? `Turn on a ${side} filter toggle in the Focus panel to filter the list`
+                        ? `Turn on a ${side} filter toggle in the Focus panel to filter the list · Alt-click opens Focus`
                         : isSource
                           ? (focusOn
-                            ? `Filtering the list to ${focusCount} source filter toggle${focusCount === 1 ? '' : 's'} — click to show every source · Ctrl-click clears them and turns this filter off`
-                            : 'Show only sources whose filter toggle is on in the Focus panel · Ctrl-click clears them and turns this filter off')
+                            ? `Filtering the list to ${focusCount} source filter toggle${focusCount === 1 ? '' : 's'} — click to show every source · Ctrl-click clears them · Alt-click keeps filtering and opens Focus`
+                            : 'Show only sources whose filter toggle is on in the Focus panel · Ctrl-click clears them · Alt-click activates and opens Focus')
                           : (focusOn
-                            ? `Filtering the list to ${focusCount} target filter toggle${focusCount === 1 ? '' : 's'} — click to show every target · Ctrl-click clears them and turns this filter off`
-                            : 'Show only targets whose filter toggle is on in the Focus panel · Ctrl-click clears them and turns this filter off')}
+                            ? `Filtering the list to ${focusCount} target filter toggle${focusCount === 1 ? '' : 's'} — click to show every target · Ctrl-click clears them · Alt-click keeps filtering and opens Focus`
+                            : 'Show only targets whose filter toggle is on in the Focus panel · Ctrl-click clears them · Alt-click activates and opens Focus')}
                       style={{
                         ...categoryPowerStyle(focusOn, focusEnabled),
                         width: 16,
@@ -6454,7 +7194,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                         justifyContent: 'center',
                         boxSizing: 'border-box',
                         userSelect: 'none',
-                        cursor: focusEnabled ? 'pointer' : 'not-allowed',
+                        cursor: focusEnabled || onFocusCategorySelect ? 'pointer' : 'not-allowed',
                         opacity: focusEnabled ? 1 : 0.4,
                         transition: 'background 0.15s, border-color 0.15s, color 0.15s',
                       }}
@@ -6464,6 +7204,8 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                     <span
                       onClick={e => {
                         e.stopPropagation();
+                        // Plain click only — modifiers belong to the filter toggle.
+                        if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
                         onFocusCategorySelect?.(isSource ? 'pa' : 'ga');
                       }}
                       title={isSource ? 'Switch the Focus panel to Devices' : 'Switch the Focus panel to Group Addresses'}
@@ -6479,7 +7221,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                 );
               })()}
             </div>
-            <div style={{ flex: 1, minHeight: 0, padding: '0 1rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+            <div style={{ flex: 1, minHeight: 0, padding: 0, display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
               {c.id === 'delta' ? (
                 <button
                   className="sort-header"
@@ -6507,7 +7249,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                 <span>{c.label}</span>
               )}
             </div>
-            <div style={{ flex: 1, minHeight: 0, padding: '0 1rem', display: 'flex', alignItems: 'flex-end', justifyContent: 'flex-start', gap: '0.35rem' }}>
+            <div style={{ flex: 1, minHeight: 0, padding: 0, display: 'flex', alignItems: 'flex-end', justifyContent: 'flex-start', gap: '0.35rem' }}>
               {c.id === 'delta' && !quickOpen && spContextPossible && (
                 <CategoryPowerToggle
                   enabled={activeFilters.qfDeltaContextEnabled}
@@ -6582,8 +7324,8 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                 className={`col-resize-handle${nearResizeCol === c.id ? ' near' : ''}`}
                 data-resize-col={c.id}
                 onMouseDown={(e) => handleResizeStart(e, c)}
-                onDoubleClick={() => handleResetWidth(c)}
-                title="Drag to resize · double-click to reset"
+                onDoubleClick={(e) => handleAutoFitWidth(e, c)}
+                title="Drag to resize · double-click fit (prefer keep width; grow table if needed) · Ctrl-double-click fit one · Alt-double-click fit all"
               />
             )}
           </div>
@@ -6591,7 +7333,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
         </div>
       </div>
       </div>
-      {/* Gear on the label row (middle band), right edge. Larger than the gutter so it stays easy to hit. */}
+      {/* Gear floats on the label row — absolute, no layout shift. */}
       <div
         data-tt-col-header-settings=""
         style={{
@@ -6600,50 +7342,55 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
           right: 0,
           bottom: 0,
           width: 28,
-          display: 'flex',
-          flexDirection: 'column',
-          zIndex: 12,
+          zIndex: 20,
           pointerEvents: 'none',
         }}
       >
-        <div style={{ flex: 1 }} />
-        <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', pointerEvents: 'auto' }}>
-          <button
-            ref={columnSettingsBtnRef}
-            type="button"
-            className={`quick-filter-bar-toggle${columnSettingsOpen ? ' open' : ''}`}
-            aria-label="Column settings"
-            aria-pressed={columnSettingsOpen}
-            data-tt-column-settings=""
-            title="Column settings"
-            style={{ width: 28, height: 28, padding: 0, flexShrink: 0 }}
-            onClick={() => {
-              if (columnSettingsOpen) {
-                setColumnSettingsOpen(false);
-                return;
-              }
-              const root = tableRootRef.current;
-              const btn = columnSettingsBtnRef.current;
-              if (!root || !btn) {
-                setColumnSettingsOpen(true);
-                return;
-              }
-              const rr = root.getBoundingClientRect();
-              const br = btn.getBoundingClientRect();
-              if (rr.width < 1 || rr.height < 1) {
-                setColumnSettingsPos({ left: 12, top: 72 });
-              } else {
-                const left = Math.max(8, Math.min(br.right - rr.left - COLUMN_SETTINGS_DIALOG_W, rr.width - COLUMN_SETTINGS_DIALOG_W - 8));
-                const top = Math.max(8, Math.min(br.bottom - rr.top + 6, rr.height - 48));
-                setColumnSettingsPos({ left, top });
-              }
+        <button
+          ref={columnSettingsBtnRef}
+          type="button"
+          className={`quick-filter-bar-toggle tt-col-settings-float${columnSettingsOpen ? ' open' : ''}`}
+          aria-label="Column settings"
+          aria-pressed={columnSettingsOpen}
+          data-tt-column-settings=""
+          title="Column settings"
+          style={{
+            position: 'absolute',
+            top: '50%',
+            right: 0,
+            transform: 'translateY(-50%)',
+            width: 28,
+            height: 28,
+            padding: 0,
+            flexShrink: 0,
+            pointerEvents: 'auto',
+            zIndex: 1,
+          }}
+          onClick={() => {
+            if (columnSettingsOpen) {
+              setColumnSettingsOpen(false);
+              return;
+            }
+            const root = tableRootRef.current;
+            const btn = columnSettingsBtnRef.current;
+            if (!root || !btn) {
               setColumnSettingsOpen(true);
-            }}
-          >
-            <Settings size={16} strokeWidth={2.25} />
-          </button>
-        </div>
-        <div style={{ flex: 1 }} />
+              return;
+            }
+            const rr = root.getBoundingClientRect();
+            const br = btn.getBoundingClientRect();
+            if (rr.width < 1 || rr.height < 1) {
+              setColumnSettingsPos({ left: 12, top: 72 });
+            } else {
+              const left = Math.max(8, Math.min(br.right - rr.left - COLUMN_SETTINGS_DIALOG_W, rr.width - COLUMN_SETTINGS_DIALOG_W - 8));
+              const top = Math.max(8, Math.min(br.bottom - rr.top + 6, rr.height - 48));
+              setColumnSettingsPos({ left, top });
+            }
+            setColumnSettingsOpen(true);
+          }}
+        >
+          <Settings size={16} strokeWidth={2.25} />
+        </button>
       </div>
       </div>
 
@@ -6676,7 +7423,10 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
             width: '100%', minWidth: sheetMinWidth,
           }}
         >
-          <div style={{ width: RAIL_WIDTH, flexShrink: 0, display: 'flex', flexDirection: 'column' }}>
+          <div style={{
+            width: RAIL_WIDTH, flexShrink: 0, display: 'flex', flexDirection: 'column',
+            ...freezeRailSticky('var(--bg-panel)'),
+          }}>
             <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }} />
             <div style={{ flex: 1, display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}>
               <button
@@ -6689,23 +7439,25 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
             </div>
           </div>
           <div
+            data-tt-col-grid=""
             style={{
               flex: 1,
               minWidth: 0,
               display: 'grid',
               gridTemplateColumns: gridTemplate,
-              paddingRight: LIST_SB_GUTTER_PX,
             }}
           >
           {visibleCols.map(c => (
             <div key={c.id} style={{
-              padding: '0.25rem 0.5rem',
+              padding: `0.25rem var(--tt-cell-pad-x, 0px)`,
               display: 'flex',
               alignItems: 'center',
               gap: '0.35rem',
               minWidth: 0,
               height: '100%',
               boxSizing: 'border-box',
+              position: 'relative',
+              ...freezeChromeSticky(c.id, 'var(--bg-panel)'),
             }}>
               <div style={{
                 display: 'flex',
@@ -6818,11 +7570,34 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
         </div>
         </div></div>
       )}
+      {/* Extra-view trash: one stable slot just below the ear header so QI
+          open/close does not move the control between bands. */}
+      {viewDeleteControl != null && (
+        <div
+          data-tt-view-delete=""
+          style={{
+            position: 'absolute',
+            top: (headerLeading != null || headerCenter != null || headerTrailing != null)
+              ? PANE_HEADER_H
+              : 0,
+            right: 0,
+            width: 28,
+            height: 28,
+            zIndex: 30,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            pointerEvents: 'auto',
+          }}
+        >
+          {viewDeleteControl}
+        </div>
+      )}
       </div>
 
       {/* Body area — relative wrapper so the jump-to-live pill (#202) anchors
           below the header, not over it. */}
-      <div style={{ flex: 1, position: 'relative', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      <div ref={pillHostRef} style={{ flex: 1, position: 'relative', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
 
       {/* Jump-to-live pill — telegrams newer than the newest one on screen
           (including pause-buffer backlog while follow is still on). */}
@@ -6835,6 +7610,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
           isManualPause={!!isManualPause}
           onJump={e => jumpToLive(e.ctrlKey, !e.ctrlKey)}
           attachWheel={attachPillWheel}
+          layout={edgePills}
         />
       )}
 
@@ -6866,8 +7642,15 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
         <div
           className="marks-pill"
           data-marks-pill=""
+          data-edge={liveEdge}
           ref={attachPillWheel}
-          style={{ position: 'absolute', right: '1rem', top: '0.75rem', zIndex: 20 }}
+          style={{
+            position: 'absolute',
+            zIndex: 20,
+            ...(edgePills?.marksLeft != null
+              ? { left: edgePills.marksLeft, [liveEdge]: edgePills.marksEdge }
+              : { right: '1rem', [liveEdge]: edgePills ? edgePills.marksEdge : '1rem' }),
+          }}
         >
           <button onClick={() => jumpToMark(-1)} disabled={markedIndices.length === 0} title="Jump to previous mark">
             <ChevronUp size={14} />
@@ -6908,15 +7691,15 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
         }}
         // overflow-anchor off: we compensate scrollTop manually on prepend (#202),
         // so the browser's native anchoring must not also move the viewport.
-        // paddingRight reserves space for the visual overlay scrollbar track.
+        // Overlay thumb + overview float over content (no layout gutter).
         style={{
           flex: 1,
+          // Native H bar hidden; floating H-thumb paints over the scrollable band.
           overflowX: 'auto',
           overflowY: 'auto',
           minWidth: 0,
           position: 'relative',
           overflowAnchor: 'none',
-          paddingRight: LIST_SB_GUTTER_PX,
         }}
         className="custom-scrollbar"
       >
@@ -7034,11 +7817,14 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                     onClick={(e) => handleRowClick(e, key, virtualRow.index)}
                     ref={virtualizer.measureElement}
                     style={{
+                      // Use top (not transform) so position:sticky freeze
+                      // columns still stick to the horizontal scrollport —
+                      // a translateY ancestor creates a containing block and
+                      // lets frozen cells scroll away.
                       position: 'absolute',
-                      top: 0,
+                      top: virtualRow.start,
                       left: 0,
                       width: '100%',
-                      transform: `translateY(${virtualRow.start}px)`,
                       display: 'flex',
                       borderBottom: '1px solid var(--border-color)',
                       fontSize: '0.8125rem',
@@ -7081,8 +7867,8 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                         alignSelf: 'stretch',
                         display: 'grid',
                         gridTemplateRows: '1fr auto 1fr',
-                        background: railBackground,
                         cursor: 'pointer',
+                        ...freezeRailSticky(railBackground),
                       }}
                     >
                       <div
@@ -7136,6 +7922,10 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                         alignSelf: 'stretch',
                         background: cellsBackground,
                         position: 'relative',
+                        // Sticky frozen cells: opaque base + row wash (see opaqueFreezeBackground).
+                        ['--tt-freeze-bg' as string]: opaqueFreezeBackground(
+                          cellsBackground === 'transparent' ? null : cellsBackground,
+                        ),
                       }}
                     >
                       {packFlash?.key === key ? (
@@ -7197,13 +7987,13 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                         targetFocusFiltered={!!target && focusFilterTargetSet.has(target)}
                         sourceVisualized={visualizedSourceSet.has(t.source_address)}
                         targetVisualized={!!target && visualizedTargetSet.has(target)}
-                        sourceLastSeen={shownLastSeenMode === 'pa' && lastSeenSet.has(t.source_address)}
-                        targetLastSeen={shownLastSeenMode === 'ga' && !!target && lastSeenSet.has(target)}
+                        sourceTargeted={targetSourceSet.has(t.source_address)}
+                        targetTargeted={!!target && targetTargetSet.has(target)}
                         answered={isGroupRead(t) && readHasLaterResponse(gaReadIndex, t)}
                         readOutcome={isGroupRead(t)
                           ? (readOutcomes.get(readFollowKey(t)) ?? 'unanswered')
                           : null}
-                        hasQuickLastSeen={onQuickLastSeen != null}
+                        hasQuickTarget={onQuickTarget != null}
                         hasRowFocus={onRowFocus != null}
                         hasRowFocusFilter={onRowFocusFilter != null}
                         canSend={!!canSend}
@@ -7219,6 +8009,9 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                         actions={rowActions}
                         sourceCellWash={sourceCellWash}
                         targetCellWash={targetCellWash}
+                        freezeLeftByColId={freezeLefts.leftPxByColId}
+                        colWidthPxById={colWidthPxById}
+                        contentPadXPx={contentPadding ? CONTENT_PAD_X_REM * 16 * 2 : 0}
                       />
                     </div>
                   </div>
@@ -7239,7 +8032,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
         data-testid="buffer-overview"
         aria-hidden
         className="list-sb-overview"
-        style={{ bottom: hOverflow ? LIST_SB_WIDTH_PX : 0 }}
+        style={{ bottom: 0 }}
       />
       {/* Visual scrollbar only — thumb sized as if pausedCount rows were in
           scrollHeight; real scrollHeight / scroll behavior unchanged.
@@ -7249,7 +8042,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
         className="list-sb-track"
         data-testid="list-scrollbar-track"
         aria-hidden
-        style={{ display: 'none', bottom: hOverflow ? LIST_SB_WIDTH_PX : 0 }}
+        style={{ display: 'none', bottom: 0 }}
         onPointerDown={onSbTrackPointerDown}
       >
         <div
@@ -7262,22 +8055,28 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
           onPointerCancel={onSbThumbPointerUp}
         />
       </div>
-      {hOverflow && (
+      {/* Floating H-thumb over rows — only the scrollable band past the freeze
+          edge (left) through the overview inset (right). No layout gutter.
+          Always mounted; syncHOverlayScrollbar toggles display. */}
+      <div
+        ref={hSbTrackRef}
+        className="list-hsb-track"
+        data-tt-h-scroll=""
+        data-testid="list-h-scrollbar-track"
+        aria-hidden
+        style={{ display: 'none' }}
+        onPointerDown={onHSbTrackPointerDown}
+      >
         <div
-          ref={hBarRef}
-          data-tt-h-scroll=""
-          onScroll={e => syncHScrollRef.current(e.currentTarget.scrollLeft, e.currentTarget)}
-          style={{
-            flexShrink: 0,
-            overflowX: 'auto',
-            overflowY: 'hidden',
-            minWidth: 0,
-            height: LIST_SB_WIDTH_PX,
-          }}
-        >
-          <div style={{ width: hScrollWidth, height: 1 }} />
-        </div>
-      )}
+          ref={hSbThumbRef}
+          className="list-hsb-thumb"
+          data-testid="list-h-scrollbar-thumb"
+          onPointerDown={onHSbThumbPointerDown}
+          onPointerMove={onHSbThumbPointerMove}
+          onPointerUp={onHSbThumbPointerUp}
+          onPointerCancel={onHSbThumbPointerUp}
+        />
+      </div>
       </div>
       </SendToGaHost>
       <div
@@ -7291,6 +8090,13 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
         <ColumnSettingsDialog
           visibleColumns={visibleColumns}
           onToggle={col => onToggleColumn?.(col)}
+          freezeableColumns={FREEZEABLE_COL_IDS}
+          fixColumn={fixColumn}
+          onFixColumnChange={persistFixColumn}
+          columnSeparators={columnSeparators}
+          onColumnSeparatorsChange={persistColumnSeparators}
+          contentPadding={contentPadding}
+          onContentPaddingChange={persistContentPadding}
           pos={columnSettingsPos}
           onPosChange={setColumnSettingsPos}
           boundsEl={tableRootRef.current}
@@ -7381,7 +8187,33 @@ style.textContent = `
     background: var(--scrollbar-thumb-hover);
   }
 
-  .quick-filter-btn, .quick-visualize-btn, .quick-last-seen-btn, .quick-focus-btn {
+  /* Floating H-thumb: over rows, only the scrollable band (freeze → overview). */
+  .list-hsb-track {
+    position: absolute;
+    bottom: 0;
+    height: ${LIST_SB_WIDTH_PX}px;
+    z-index: 16;
+    pointer-events: auto;
+    overflow: hidden;
+    background: transparent;
+  }
+
+  .list-hsb-thumb {
+    position: absolute;
+    top: 0;
+    height: 100%;
+    background: var(--scrollbar-thumb);
+    border-radius: 10px;
+    cursor: default;
+    pointer-events: auto;
+  }
+
+  .list-hsb-thumb:hover,
+  .list-hsb-thumb:active {
+    background: var(--scrollbar-thumb-hover);
+  }
+
+  .quick-filter-btn, .quick-visualize-btn, .quick-target-btn, .quick-focus-btn {
     background: transparent;
     border: none;
     cursor: pointer;
@@ -7399,7 +8231,7 @@ style.textContent = `
   /* PA/GA strip: less padding so icons sit closer than type/DPT singles. */
   .tt-addr-actions .quick-filter-btn,
   .tt-addr-actions .quick-visualize-btn,
-  .tt-addr-actions .quick-last-seen-btn,
+  .tt-addr-actions .quick-target-btn,
   .tt-addr-actions .quick-focus-btn,
   .tt-addr-actions .quick-send-btn {
     padding: 0.05rem;
@@ -7407,7 +8239,7 @@ style.textContent = `
 
   .quick-filter-btn:focus, .quick-filter-btn:focus-visible,
   .quick-visualize-btn:focus, .quick-visualize-btn:focus-visible,
-  .quick-last-seen-btn:focus, .quick-last-seen-btn:focus-visible,
+  .quick-target-btn:focus, .quick-target-btn:focus-visible,
   .quick-focus-btn:focus, .quick-focus-btn:focus-visible {
     /* Beat .log-row:hover … opacity: 0.6 so the focus ring stays full strength. */
     opacity: 1 !important;
@@ -7415,7 +8247,7 @@ style.textContent = `
 
   .quick-filter-btn.active,
   .quick-visualize-btn.active,
-  .quick-last-seen-btn.active,
+  .quick-target-btn.active,
   .quick-focus-btn.active {
     opacity: 1;
     color: var(--accent-primary);
@@ -7438,22 +8270,22 @@ style.textContent = `
 
   .log-row:hover .quick-filter-btn:not(.active),
   .log-row:hover .quick-visualize-btn:not(.active),
-  .log-row:hover .quick-last-seen-btn:not(.active),
+  .log-row:hover .quick-target-btn:not(.active),
   .log-row:hover .quick-focus-btn:not(.active),
   .log-row.marked .quick-filter-btn:not(.active),
   .log-row.marked .quick-visualize-btn:not(.active),
-  .log-row.marked .quick-last-seen-btn:not(.active),
+  .log-row.marked .quick-target-btn:not(.active),
   .log-row.marked .quick-focus-btn:not(.active),
   .log-row.row-marked .quick-filter-btn:not(.active),
   .log-row.row-marked .quick-visualize-btn:not(.active),
-  .log-row.row-marked .quick-last-seen-btn:not(.active),
+  .log-row.row-marked .quick-target-btn:not(.active),
   .log-row.row-marked .quick-focus-btn:not(.active) {
     opacity: 0.6;
   }
 
   /* .quick-send-btn look lives in index.css (shared with Filter / Focus / overlays). */
 
-  .quick-filter-btn:hover, .quick-visualize-btn:hover, .quick-last-seen-btn:hover, .quick-focus-btn:hover {
+  .quick-filter-btn:hover, .quick-visualize-btn:hover, .quick-target-btn:hover, .quick-focus-btn:hover {
     opacity: 1 !important;
     background: var(--bg-hover);
     color: var(--accent-primary);
@@ -7463,13 +8295,13 @@ style.textContent = `
   /* Packed strip: no hover scale (would overlap neighbours). */
   .tt-addr-actions .quick-filter-btn:hover,
   .tt-addr-actions .quick-visualize-btn:hover,
-  .tt-addr-actions .quick-last-seen-btn:hover,
+  .tt-addr-actions .quick-target-btn:hover,
   .tt-addr-actions .quick-focus-btn:hover,
   .tt-addr-actions .quick-send-btn:hover {
     transform: none;
   }
 
-  .quick-last-seen-btn:hover {
+  .quick-target-btn:hover {
     color: var(--accent-primary);
   }
 
@@ -7525,7 +8357,7 @@ style.textContent = `
 
   .jump-to-live-pill:hover {
     filter: brightness(1.08);
-    transform: translateX(-50%) scale(1.03);
+    transform: scale(1.03);
   }
 
   .marks-pill {
@@ -7611,6 +8443,22 @@ style.textContent = `
 
   .quick-filter-bar-toggle.open {
     color: var(--accent-primary);
+  }
+
+  /* Float above scrolling column labels — same fill as the col header. */
+  .tt-col-settings-float {
+    background:
+      linear-gradient(var(--bg-tag), var(--bg-tag)),
+      var(--bg-panel);
+    box-shadow: -6px 0 8px -2px color-mix(in srgb, var(--bg-tag) 85%, transparent);
+  }
+  .tt-col-settings-float:hover {
+    background: var(--bg-hover);
+  }
+  .tt-col-settings-float.open {
+    background:
+      linear-gradient(var(--bg-tag), var(--bg-tag)),
+      var(--bg-panel);
   }
 
   .quick-filter-bar-input {
@@ -7713,6 +8561,19 @@ style.textContent = `
     box-shadow: inset -3px 0 0 var(--accent-primary);
   }
 
+  /* Optional column separators: hairline, very low contrast (layout-neutral). */
+  [data-telegram-table][data-tt-col-sep] [data-tt-col-grid] > *:not(:last-child)::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 1px;
+    background: color-mix(in srgb, var(--text-main) 7%, transparent);
+    pointer-events: none;
+    z-index: 1;
+  }
+
   .col-resize-handle {
     position: absolute;
     top: 0;
@@ -7752,6 +8613,15 @@ button.tt-context-edge-slot:focus-visible,
 button.tt-context-edge-slot[data-context-side-on] {
   opacity: 1;
   pointer-events: auto;
+}
+/* Idle row ±: dim via filter so it multiplies with edge-slot opacity
+   (hidden stays hidden; row-hover idle edges match other idle buttons). */
+button[data-context-flag]:not([data-context-side-on]) {
+  filter: opacity(var(--tt-context-idle-opacity, 1));
+}
+button[data-context-flag]:not([data-context-side-on]):hover,
+button[data-context-flag]:not([data-context-side-on]):focus-visible {
+  filter: none;
 }
 ${ROW_OUTLINE_FLASH_CSS}
 .log-row > .${ROW_OUTLINE_FLASH_CLASS} {

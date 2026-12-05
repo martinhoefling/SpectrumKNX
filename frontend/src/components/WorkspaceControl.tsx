@@ -68,6 +68,9 @@ export const WorkspaceControl = ({
   children,
   showSend = false,
   wsConnected = false,
+  chromeOverlayRef,
+  brandPillHostRef,
+  pillElevated = false,
 }: {
   active: WorkspaceSelection;
   onSelect: (sel: WorkspaceSelection) => void;
@@ -76,6 +79,18 @@ export const WorkspaceControl = ({
   showSend?: boolean;
   /** Live WebSocket: green LED on the Settings tab, red when down. */
   wsConnected?: boolean;
+  /**
+   * Absolute layer over the tab panel (below the tablist) for the buffer
+   * status pill in its monitor-header home position.
+   */
+  chromeOverlayRef?: (el: HTMLDivElement | null) => void;
+  /**
+   * Host under the brand title for the elevated status pill. Centered on the
+   * brand box via CSS (no pill width reserve); main tabs stay above via z-index.
+   */
+  brandPillHostRef?: (el: HTMLDivElement | null) => void;
+  /** Buffer status pill is parked under the brand — lift the title for it. */
+  pillElevated?: boolean;
 }) => {
   const rootRef = useRef<HTMLDivElement>(null);
   const tabpanelRef = useRef<HTMLDivElement>(null);
@@ -121,6 +136,10 @@ export const WorkspaceControl = ({
     const rootRect = root.getBoundingClientRect();
     const w = rootRect.width;
     const h = rootRect.height;
+    const tablist = root.querySelector('.ws-tablist');
+    if (tablist instanceof HTMLElement) {
+      root.style.setProperty('--ws-tablist-h', `${Math.round(tablist.getBoundingClientRect().height)}px`);
+    }
 
     const selectedEl = tabRefs.current[activeKey] ?? null;
     if (selectedEl) {
@@ -305,6 +324,7 @@ export const WorkspaceControl = ({
     ref={rootRef}
     data-workspace-control
     data-tab-focused={tabFocused ? 'true' : undefined}
+    data-pill-elevated={pillElevated ? 'true' : undefined}
     onFocusCapture={(e) => {
       const t = e.target;
       if (
@@ -354,9 +374,9 @@ export const WorkspaceControl = ({
       }
       [data-workspace-control] .ws-tablist {
         position: relative;
-        z-index: 1;
+        z-index: 5;
         display: flex;
-        align-items: flex-end;
+        align-items: stretch;
         flex-shrink: 0;
         padding: 0;
         background: var(--ws-chrome-bg);
@@ -367,24 +387,53 @@ export const WorkspaceControl = ({
         align-items: flex-end;
         gap: 0;
         padding-top: 0.7rem;
-        padding-left: 0.3rem;
-        padding-right: 0.3rem;
-        min-width: 0;
+        padding-left: 0;
+        padding-right: 0;
+        flex-shrink: 0;
+        position: relative;
+        z-index: 2;
+      }
+      /* Remaining width beside main tabs. Brand title sizes the slot floor
+         (--ws-chrome-brand-slot-min); the status pill centers under the brand
+         via CSS and must not expand this. */
+      [data-workspace-control] .ws-brand-slot {
+        flex: 1 1 auto;
+        min-width: var(--ws-chrome-brand-slot-min, 0px);
+        position: relative;
+        z-index: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        overflow: visible;
+        pointer-events: none;
+      }
+      [data-workspace-control][data-pill-elevated] .ws-brand-slot {
+        justify-content: flex-start;
+        padding-top: 0.35rem;
+        padding-bottom: 1.75rem;
       }
       [data-workspace-control] .ws-brand {
-        position: absolute;
-        left: 50%;
-        top: 50%;
-        transform: translate(-50%, -50%);
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 0.2rem;
+        pointer-events: none;
+        flex-shrink: 0;
+        max-width: 100%;
+      }
+      [data-workspace-control] .ws-brand-title {
         display: flex;
         align-items: center;
         gap: 0.5rem;
-        pointer-events: none;
-        z-index: 0;
+        max-width: 100%;
+        overflow: hidden;
       }
       [data-workspace-control] .ws-brand img {
         width: 18px;
         height: 18px;
+        flex-shrink: 0;
       }
       [data-workspace-control] .ws-brand h1 {
         margin: 0;
@@ -394,6 +443,32 @@ export const WorkspaceControl = ({
         white-space: nowrap;
         line-height: 1.2;
         color: var(--text-main);
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      /* Pill parks under the brand box — left 50% of brand, no width math. */
+      [data-workspace-control] .ws-brand-pill-host {
+        position: absolute;
+        left: 50%;
+        top: 100%;
+        transform: translateX(-50%);
+        margin-top: 0.15rem;
+        pointer-events: none;
+        z-index: 1;
+      }
+      [data-workspace-control] .ws-brand-pill-host > * {
+        pointer-events: auto;
+      }
+      /* Below the tablist only — never covers main panel tabs. */
+      [data-workspace-control] .ws-chrome-overlay {
+        position: absolute;
+        top: var(--ws-tablist-h, 2.75rem);
+        left: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 4;
+        pointer-events: none;
+        overflow: visible;
       }
       [data-workspace-control] .ws-tablist::after {
         content: '';
@@ -612,11 +687,21 @@ export const WorkspaceControl = ({
           <LayoutDashboard size={18} strokeWidth={2.25} aria-hidden />
         </button>
       </div>
-      <div className="ws-brand">
-        <img src={`${import.meta.env.BASE_URL}logo.svg`} alt="" />
-        <h1>Spectrum KNX</h1>
+      <div className="ws-brand-slot" data-ws-brand-slot="">
+        <div className="ws-brand" data-ws-brand="">
+          <div className="ws-brand-title" data-ws-brand-title="">
+            <img src={`${import.meta.env.BASE_URL}logo.svg`} alt="" />
+            <h1>Spectrum KNX</h1>
+          </div>
+          <div
+            ref={brandPillHostRef}
+            className="ws-brand-pill-host"
+            data-ws-brand-pill-host=""
+          />
+        </div>
       </div>
     </div>
+    <div ref={chromeOverlayRef} className="ws-chrome-overlay" data-ws-chrome-overlay="" />
     {focusRing && (
       <svg
         className="ws-focus-ring"

@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Chart iframe</title>
+    <style>
+      html, body {
+        margin: 0;
+        height: 100%;
+        background: #e8eaef;
+        color: #0f172a;
+        font: 14px/1.4 system-ui, sans-serif;
+      }
+      form {
+        display: flex;
+        align-items: center;
+        gap: 0.75rem;
+        padding: 0.75rem 1rem;
+        background: #fff;
+        border-bottom: 1px solid #d5d9e2;
+      }
+      label { display: flex; align-items: center; gap: 0.35rem; }
+      label.url { flex: 1; min-width: 0; }
+      input[type="number"],
+      input[type="url"] {
+        padding: 0.25rem 0.4rem;
+        border: 1px solid #c5cad6;
+        border-radius: 4px;
+        font: inherit;
+      }
+      input[type="number"] { width: 6rem; }
+      input[type="url"] { flex: 1; min-width: 0; }
+      .stage {
+        padding: 1rem;
+      }
+      iframe {
+        display: block;
+        border: 1px solid #94a3b8;
+        background: transparent;
+      }
+    </style>
+  </head>
+  <body>
+    <form id="controls">
+      <label class="url">URL
+        <input id="url" type="url" spellcheck="false" value="http://localhost:5173/?view=viz&amp;embed=1&amp;chart=1&amp;plot=0%2F6%2F3&amp;start=2026-12-01T15%3A27%3A58.243Z&amp;follow=1&amp;legend=1&amp;lpos=over-right&amp;step=0&amp;dots=0&amp;vlines=0&amp;yscale=1&amp;time=1&amp;band=1&amp;col=0&amp;bg=0&amp;theme=light&amp;bandw=100" />
+      </label>
+      <label>Breite
+        <input id="width" type="number" min="0" step="1" value="640" /> px
+      </label>
+      <label>Höhe
+        <input id="height" type="number" min="0" step="1" value="360" /> px
+      </label>
+    </form>
+    <div class="stage">
+      <iframe id="frame" title="Chart"></iframe>
+    </div>
+    <script>
+      const frame = document.getElementById('frame');
+      const url = document.getElementById('url');
+      const width = document.getElementById('width');
+      const height = document.getElementById('height');
+      const applySize = () => {
+        frame.style.width = `${Math.max(0, Number(width.value) || 0)}px`;
+        frame.style.height = `${Math.max(0, Number(height.value) || 0)}px`;
+      };
+      const applyUrl = () => {
+        const next = url.value.trim();
+        if (next && frame.src !== next) frame.src = next;
+      };
+      width.addEventListener('input', applySize);
+      height.addEventListener('input', applySize);
+      url.addEventListener('change', applyUrl);
+      document.getElementById('controls').addEventListener('submit', (event) => {
+        event.preventDefault();
+        applyUrl();
+      });
+      applySize();
+      applyUrl();
+    </script>
+  </body>
+</html>

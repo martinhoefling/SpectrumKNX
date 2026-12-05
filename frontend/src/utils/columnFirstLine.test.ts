@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { makeTelegram } from '../test/telegramFactory';
-import { columnFirstLine, type ColumnFirstLineContext } from './columnFirstLine';
+import { columnCellLineTexts, columnFirstLine, type ColumnFirstLineContext } from './columnFirstLine';
 import { formatDateTimeFacet } from './timeFormat';
 import { readOutcomeLabelSuffix } from './groupValueEvents';
 
@@ -38,5 +38,16 @@ describe('columnFirstLine', () => {
     expect(columnFirstLine(row, 'time', { ...ctx, timeFacets: ['none', 'time'] })).toBe('');
     expect(columnFirstLine(row, 'value', ctx)).toBe('on');
     expect(columnFirstLine(row, 'value', { ...ctx, valueFacets: ['hex', 'decoded'] })).toBe('0x01');
+  });
+
+  test('columnCellLineTexts returns both natural lines', () => {
+    const row = {
+      ...makeTelegram({ source_address: '1.1.1', source_name: 'Lamp', direction: 'Outgoing' }),
+      deltaStr: '- 00:01.000',
+      deltaNextStr: '+ 00:02.000',
+    };
+    expect(columnCellLineTexts(row, 'source', ctx)).toEqual(['1.1.1', 'Lamp']);
+    expect(columnCellLineTexts(row, 'delta', ctx)).toEqual(['- 00:01.000', '+ 00:02.000']);
+    expect(columnCellLineTexts(row, 'type', ctx)).toEqual(['Write', 'Outgoing']);
   });
 });

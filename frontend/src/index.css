@@ -46,8 +46,10 @@
   --dpt-9: #22c55e;  /* Temperature/Floats */
   --dpt-unknown: #64748b;
 
-  /* Telegram table cell tokens (--tt-*). Override later for user prefs. */
-  --tt-cell-padding: 0.75rem 1rem;
+  /* Telegram table cell tokens (--tt-*). Override later for user prefs.
+     Horizontal inset is `--tt-cell-pad-x` on the table when content padding is on. */
+  --tt-cell-padding: 0.25rem var(--tt-cell-pad-x, 0px);
+  --tt-cell-pad-x: 0px;
   --tt-mono-size: 0.8125rem;
   --tt-time-color: var(--text-main);
   --tt-time-weight: 500;
@@ -55,6 +57,9 @@
   --tt-time-date-color: var(--text-dim);
   --tt-delta-size: 0.75rem;
   --tt-delta-color: var(--text-dim);
+  /* Idle ± context rings on a telegram row. Light theme dims these so the
+     accent "on" ring reads clearly; dark already recedes via --text-dim. */
+  --tt-context-idle-opacity: 1;
   --tt-addr-source-color: var(--text-main);
   --tt-addr-source-weight: 400;
   --tt-addr-target-color: var(--accent-primary);
@@ -110,6 +115,7 @@
     --warning-text: #a04a08;
     --tt-incoming: #0369a1;
     --tt-outgoing: #c2410c;
+    --tt-context-idle-opacity: 0.48;
     --success: #13733a;
     /* Same live green as dark mode. #13733a is for text and reads dull on the LED and icons. */
     --success-signal: #22c55e;
@@ -174,6 +180,7 @@
   --warning-text: #a04a08;
   --tt-incoming: #0369a1;
   --tt-outgoing: #c2410c;
+  --tt-context-idle-opacity: 0.48;
   --success: #13733a;
   --success-signal: #22c55e; /* live marks, not the darkened text green */
   --error: #c81e1e;
@@ -210,6 +217,13 @@ code, pre {
   border: 1px solid var(--border-color);
   box-shadow: var(--shadow-lg);
   border-radius: 12px;
+}
+
+/* App shell fills the viewport edge-to-edge (no side inset / rounded frame). */
+.dashboard-grid > main.glass {
+  border-radius: 0;
+  border-left: none;
+  border-right: none;
 }
 
 .glass-card {
@@ -451,6 +465,8 @@ textarea::placeholder {
 .tt-cell {
   padding: var(--tt-cell-padding);
   box-sizing: border-box;
+  /* Cell lines stay left-aligned; overflow ellipsizes on the right only. */
+  text-align: left;
 }
 
 .tt-time {
@@ -608,6 +624,10 @@ textarea::placeholder {
   border-radius: 3px;
   padding: 0 0.15rem;
   margin: 0 -0.15rem;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .tt-facet-toggle:hover,
 .tt-facet-toggle:focus-visible,
@@ -629,7 +649,7 @@ textarea::placeholder {
 .address-actions-inline .quick-focus-btn,
 .address-actions-inline .quick-filter-btn,
 .address-actions-inline .quick-visualize-btn,
-.address-actions-inline .quick-last-seen-btn {
+.address-actions-inline .quick-target-btn {
   background: transparent;
   border: none;
   cursor: pointer;
@@ -648,14 +668,14 @@ textarea::placeholder {
 .address-actions-inline .quick-focus-btn.active,
 .address-actions-inline .quick-filter-btn.active,
 .address-actions-inline .quick-visualize-btn.active,
-.address-actions-inline .quick-last-seen-btn.active {
+.address-actions-inline .quick-target-btn.active {
   opacity: 1;
   color: var(--accent-primary);
 }
 .address-actions-inline .quick-focus-btn:hover,
 .address-actions-inline .quick-filter-btn:hover,
 .address-actions-inline .quick-visualize-btn:hover,
-.address-actions-inline .quick-last-seen-btn:hover {
+.address-actions-inline .quick-target-btn:hover {
   opacity: 1 !important;
   background: var(--bg-hover);
   color: var(--accent-primary);
@@ -666,7 +686,7 @@ textarea::placeholder {
 .legend-ga-actions .quick-focus-btn,
 .legend-ga-actions .quick-filter-btn,
 .legend-ga-actions .quick-visualize-btn,
-.legend-ga-actions .quick-last-seen-btn,
+.legend-ga-actions .quick-target-btn,
 .legend-ga-actions .quick-send-btn {
   background: transparent;
   border: none;
@@ -687,14 +707,14 @@ textarea::placeholder {
 .legend-ga-actions .quick-focus-btn.active,
 .legend-ga-actions .quick-filter-btn.active,
 .legend-ga-actions .quick-visualize-btn.active,
-.legend-ga-actions .quick-last-seen-btn.active {
+.legend-ga-actions .quick-target-btn.active {
   opacity: 1;
   color: var(--accent-primary);
 }
 .legend-ga-actions .quick-focus-btn:hover,
 .legend-ga-actions .quick-filter-btn:hover,
 .legend-ga-actions .quick-visualize-btn:hover,
-.legend-ga-actions .quick-last-seen-btn:hover,
+.legend-ga-actions .quick-target-btn:hover,
 .legend-ga-actions .quick-send-btn:hover,
 .legend-ga-actions .quick-send-btn[data-send-popover-open] {
   opacity: 1 !important;
@@ -976,36 +996,64 @@ button[data-bus-pulse="Outgoing"] {
 }
 
 /*
- * Native scrollbars — same tokens / look as TelegramTable `.list-sb-thumb`
- * (overlay). Do NOT set `scrollbar-color` globally: in Chromium it overrides
- * `::-webkit-scrollbar-thumb:hover` and kills the hover match with the TT bar.
+ * Spectrum scrollbar: 8px rounded thumb, transparent track, same tokens as
+ * `.overlay-scroll-thumb`. Do not set `scrollbar-width` or `scrollbar-color`
+ * here — in Chromium either one replaces these pseudos with the OS bar.
+ * Ports that paint their own thumb hide the native bar below.
  */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
-
 ::-webkit-scrollbar-track,
 ::-webkit-scrollbar-corner {
   background: transparent;
 }
-
 ::-webkit-scrollbar-thumb {
   background: var(--scrollbar-thumb);
   border-radius: 10px;
 }
-
 ::-webkit-scrollbar-thumb:hover,
 ::-webkit-scrollbar-thumb:active {
   background: var(--scrollbar-thumb-hover);
 }
 
-/* Firefox only: no ::-webkit-scrollbar — thin bars, same thumb token (no hover API). */
+/* Firefox has no ::-webkit-scrollbar. Thin bar, same thumb token (no hover API). */
 @supports not selector(::-webkit-scrollbar-thumb) {
   * {
     scrollbar-width: thin;
     scrollbar-color: var(--scrollbar-thumb) transparent;
   }
+}
+
+/* Painted thumbs (FloatingScrollArea, telegram list). Native bar would double up. */
+.overlay-scroll-port,
+.custom-scrollbar {
+  scrollbar-width: none;
+}
+.overlay-scroll-port::-webkit-scrollbar,
+.custom-scrollbar::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+.overlay-scroll-thumb {
+  position: absolute;
+  z-index: 20;
+  background: var(--scrollbar-thumb);
+  border-radius: 10px;
+  pointer-events: auto;
+  cursor: default;
+}
+.overlay-scroll-thumb:hover,
+.overlay-scroll-thumb:active {
+  background: var(--scrollbar-thumb-hover);
+}
+.overlay-scroll-thumb--v {
+  right: 0;
+}
+.overlay-scroll-thumb--h {
+  bottom: 0;
 }
 
 @keyframes loss-flash {
@@ -1018,3 +1066,34 @@ button[data-bus-pulse="Outgoing"] {
 }
 
 
+
+/* Chart bottom-edge resize handle — shared by MixedChart / Timeline / EventDots (A4).
+   The hairline stays put through a click. Hover only changes its colour. */
+.chart-resize-handle {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  height: 7px;
+  cursor: row-resize;
+  z-index: 11;
+  user-select: none;
+  touch-action: none;
+}
+.chart-resize-handle::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  height: 2px;
+  background: var(--border-color);
+  opacity: 1;
+}
+.chart-resize-handle:hover::after,
+.chart-resize-handle:active::after,
+.chart-resize-handle.hot::after,
+.chart-resize-handle.dragging::after {
+  background: var(--accent-primary);
+  opacity: 1;
+}

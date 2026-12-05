@@ -139,6 +139,21 @@ test('the toggle disables filtering without losing patterns; collapsing restores
   expect(rowCount(container)).toBe(3);
 });
 
+test('QF master Power toggles on even with empty cells', () => {
+  const { container } = renderTable();
+  fireEvent.click(screen.getByTitle('Show quick filter bar'));
+  // Opening enables master; turn off, clear (already empty), turn on again.
+  const on = screen.getByLabelText('Disable quick filter (keeps patterns)');
+  fireEvent.click(on);
+  const off = screen.getByLabelText('Enable quick filter');
+  expect(off).not.toHaveAttribute('aria-disabled');
+  expect(off).toHaveAttribute('data-power', 'off');
+  fireEvent.click(off);
+  expect(screen.getByLabelText('Disable quick filter (keeps patterns)')).toHaveAttribute('aria-pressed', 'true');
+  // Empty patterns ⇒ no filtering yet.
+  expect(rowCount(container)).toBe(3);
+});
+
 test('filters combine across columns (AND)', () => {
   const { container } = renderTable();
   fireEvent.click(screen.getByTitle('Show quick filter bar'));

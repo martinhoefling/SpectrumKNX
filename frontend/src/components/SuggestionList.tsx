@@ -2,6 +2,7 @@ import { createPortal } from 'react-dom';
 import type { CSSProperties, ReactNode, Ref, RefObject } from 'react';
 import { X } from 'lucide-react';
 
+import { KeepInWindow } from '../hooks/useFitInWindow';
 import { PORTAL_MENU_Z, type ValuehelpBox } from '../hooks/useValuehelpField';
 
 export type SuggestionRow = {
@@ -75,6 +76,7 @@ export function SuggestionList({
         padding: '0.25rem',
       }}
     >
+      <KeepInWindow boxRef={menuRef} />
       {items.map((item, i) => (
         <div key={item.key}>
           {showDivider && i === recentCount && (

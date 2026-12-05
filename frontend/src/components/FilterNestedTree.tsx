@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, Clock } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronRight, Crosshair } from 'lucide-react';
 import { SendToGaPopover } from './SendToGaPopover';
 import { TriCheckbox } from './TriCheckbox';
 import { anyHasName, ChevronSpacer, CHEVRON_SIZE, FilterTreeLabel } from './filterTreeLabel';
@@ -16,6 +16,8 @@ import { applyToggleInDomain, checkboxGesture, checkboxTitle, soloExclusiveTurnO
 import { foldOptsFromEvent, nextOpenMap } from '../utils/branchFold';
 import { LIST_LATEST_WASH, LIST_SELECTED_WASH, useSiblingSelection } from '../utils/siblingSelection';
 import { SiblingLeafList } from './SiblingLeafList';
+import { makeAnyTextMatcher } from '../utils/quickFilter';
+import { useClearHoverOnBlur } from '../utils/clearHoverOnBlur';
 
 function getCheckState(leafAddresses: string[], selected: string[]): Tristate {
   const count = leafAddresses.filter(a => selected.includes(a)).length;
@@ -93,6 +95,11 @@ const BranchRow: React.FC<{
   writeEnabled, onGotoTelegram, panelMatched = false, jobActive = false,
 }) => {
   const [hovered, setHovered] = useState(false);
+  const branchRef = useRef<HTMLDivElement>(null);
+  useClearHoverOnBlur(() => {
+    setHovered(false);
+    if (branchRef.current) branchRef.current.style.background = 'transparent';
+  });
   const showActions = pinActions || hovered;
   const isAddress = !!branchOption?.address;
   const isGA = isAddress && branchRole === 'target';
@@ -113,6 +120,7 @@ const BranchRow: React.FC<{
   ) : null;
   return (
     <div
+      ref={branchRef}
       data-filter-branch=""
       data-assoc-address={isAddress ? branchOption.address : undefined}
       title={isAddress ? leafFrameTitle(isGA, branchOption.sending, observed) : undefined}
@@ -140,7 +148,14 @@ const BranchRow: React.FC<{
           onChange={onCheck}
         />
       </div>
-      <div style={{ flex: 1, minWidth: 0, overflow: 'hidden' }} onClick={onToggleOpen}>
+      <div
+        style={{
+          flex: 1, minWidth: 0,
+          // Address branches must not clip PA/GA; name groups may ellipsize.
+          overflow: isAddress ? 'visible' : 'hidden',
+        }}
+        onClick={onToggleOpen}
+      >
         <FilterTreeLabel
           keyText={label}
           descText={sublabel}
@@ -193,6 +208,7 @@ const LeafRow: React.FC<LeafRowProps> = ({
   panelMatched = false, jobActive = false, actions, pinActions = false, reserveNameLine = true,
 }) => {
   const [hovered, setHovered] = useState(false);
+  useClearHoverOnBlur(() => setHovered(false));
   const showActions = checked || hovered || pinActions || mouseSelected;
   const background = mouseLatest
     ? LIST_LATEST_WASH
@@ -271,7 +287,7 @@ const LeafRow: React.FC<LeafRowProps> = ({
             {onLastSeen && (
               <button
                 onClick={e => { e.stopPropagation(); onLastSeen(); }}
-                title="Show last seen values"
+                title="Toggle target"
                 style={{
                   background: 'transparent', border: 'none', cursor: 'pointer',
                   color: 'var(--text-dim)', padding: '0.15rem', borderRadius: '3px',
@@ -282,7 +298,7 @@ const LeafRow: React.FC<LeafRowProps> = ({
                   pointerEvents: showActions ? 'auto' : 'none',
                 }}
               >
-                <Clock size={12} />
+                <Crosshair size={12} />
               </button>
             )}
             {count !== undefined && (
@@ -307,28 +323,28 @@ function storedOpen(treeId: string | undefined): Record<string, boolean> {
   return map;
 }
 
-function nodeMatchesSearch(node: NestedFilterNode, q: string): boolean {
-  if (!q) return true;
-  if (node.label.toLowerCase().includes(q) || (node.sublabel ?? '').toLowerCase().includes(q)) return true;
+type TreeTextMatch = (...values: (string | number | null | undefined)[]) => boolean;
+
+function nodeMatchesSearch(node: NestedFilterNode, active: boolean, match: TreeTextMatch): boolean {
+  if (!active) return true;
+  if (match(node.label, node.sublabel ?? '')) return true;
   for (const leaf of node.leaves ?? []) {
-    if (leaf.address?.toLowerCase().includes(q) || (leaf.name ?? '').toLowerCase().includes(q)) return true;
+    if (match(leaf.address, leaf.name ?? '')) return true;
   }
-  return (node.children ?? []).some(child => nodeMatchesSearch(child, q));
+  return (node.children ?? []).some(child => nodeMatchesSearch(child, active, match));
 }
 
 function leafPassesFilters(
   leaf: { address?: string; name?: string | null },
-  q: string,
+  active: boolean,
+  match: TreeTextMatch,
   keepLeaf: ((address: string) => boolean) | undefined,
   nodeLabel: string,
   nodeSublabel?: string,
 ): boolean {
   if (leaf.address && keepLeaf && !keepLeaf(leaf.address)) return false;
-  return !q
-    || leaf.address?.toLowerCase().includes(q)
-    || (leaf.name ?? '').toLowerCase().includes(q)
-    || nodeLabel.toLowerCase().includes(q)
-    || (nodeSublabel ?? '').toLowerCase().includes(q);
+  return !active
+    || match(leaf.address, leaf.name ?? '', nodeLabel, nodeSublabel ?? '');
 }
 
 /**
@@ -338,17 +354,19 @@ function leafPassesFilters(
 // eslint-disable-next-line react-refresh/only-export-components -- shared tree-search helper
 export function nestedSearchHidesLeaves(
   nodes: NestedFilterNode[],
-  q: string,
+  searchQuery: string,
   keepLeaf?: (address: string) => boolean,
 ): boolean {
-  if (!q) return false;
+  if (!searchQuery.trim()) return false;
   const count = (query: string) => {
+    const active = query.trim().length > 0;
+    const match = makeAnyTextMatcher(query);
     let n = 0;
     const walk = (list: NestedFilterNode[]) => {
       for (const node of list) {
-        if (!nodeMatchesSearch(node, query) || !nodeHasVisibleLeaf(node, query, keepLeaf)) continue;
+        if (!nodeMatchesSearch(node, active, match) || !nodeHasVisibleLeaf(node, active, match, keepLeaf)) continue;
         for (const leaf of node.leaves ?? []) {
-          if (leafPassesFilters(leaf, query, keepLeaf, node.label, node.sublabel)) n += 1;
+          if (leafPassesFilters(leaf, active, match, keepLeaf, node.label, node.sublabel)) n += 1;
         }
         walk(node.children ?? []);
       }
@@ -356,20 +374,21 @@ export function nestedSearchHidesLeaves(
     walk(nodes);
     return n;
   };
-  return count(q) < count('');
+  return count(searchQuery) < count('');
 }
 
 /** True when the node still has a Verdichten/search-visible leaf under it. */
 function nodeHasVisibleLeaf(
   node: NestedFilterNode,
-  q: string,
+  active: boolean,
+  match: TreeTextMatch,
   keepLeaf: ((address: string) => boolean) | undefined,
 ): boolean {
   for (const leaf of node.leaves ?? []) {
-    if (leafPassesFilters(leaf, q, keepLeaf, node.label, node.sublabel)) return true;
+    if (leafPassesFilters(leaf, active, match, keepLeaf, node.label, node.sublabel)) return true;
   }
   return (node.children ?? []).some(child =>
-    nodeMatchesSearch(child, q) && nodeHasVisibleLeaf(child, q, keepLeaf),
+    nodeMatchesSearch(child, active, match) && nodeHasVisibleLeaf(child, active, match, keepLeaf),
   );
 }
 
@@ -442,7 +461,8 @@ export const FilterNestedTree: React.FC<FilterNestedTreeProps> = ({
   emptyLabel = 'Nothing to show',
 }) => {
   const reserveNameLine = useMemo(() => nestedLeavesHaveNames(nodes), [nodes]);
-  const q = searchQuery.toLowerCase();
+  const searchActive = searchQuery.trim().length > 0;
+  const matchSearch = useMemo(() => makeAnyTextMatcher(searchQuery), [searchQuery]);
   const [openMap, setOpenMap] = useState<Record<string, boolean>>(() => storedOpen(treeId));
   const allCollapsed = openMap[TREE_ALL_COLLAPSED] === true;
   const isOpen = (id: string, fallback: boolean) =>
@@ -472,8 +492,8 @@ export const FilterNestedTree: React.FC<FilterNestedTreeProps> = ({
   };
 
   const visible = useMemo(
-    () => nodes.filter(n => nodeMatchesSearch(n, q)),
-    [nodes, q],
+    () => nodes.filter(n => nodeMatchesSearch(n, searchActive, matchSearch)),
+    [nodes, searchActive, matchSearch],
   );
 
   const { groupKeyCol, leafKeyCol } = useMemo(() => {
@@ -490,16 +510,16 @@ export const FilterNestedTree: React.FC<FilterNestedTreeProps> = ({
   }
 
   const renderNode = (node: NestedFilterNode, depth: number, siblings: NestedFilterNode[]): React.ReactNode => {
-    if (!nodeMatchesSearch(node, q)) return null;
-    if (!nodeHasVisibleLeaf(node, q, keepLeaf)) return null;
+    if (!nodeMatchesSearch(node, searchActive, matchSearch)) return null;
+    if (!nodeHasVisibleLeaf(node, searchActive, matchSearch, keepLeaf)) return null;
     const allLeaves = collectLeafAddresses(node);
     const open = isOpen(node.id, depth === 0);
     const childIds = descendantNodeIds(node);
     const visibleChildren = (node.children ?? []).filter(c =>
-      nodeMatchesSearch(c, q) && nodeHasVisibleLeaf(c, q, keepLeaf),
+      nodeMatchesSearch(c, searchActive, matchSearch) && nodeHasVisibleLeaf(c, searchActive, matchSearch, keepLeaf),
     );
     const visibleLeaves = (node.leaves ?? []).filter(leaf =>
-      leafPassesFilters(leaf, q, keepLeaf, node.label, node.sublabel),
+      leafPassesFilters(leaf, searchActive, matchSearch, keepLeaf, node.label, node.sublabel),
     );
     const state = getCheckState(allLeaves, selected);
     const groupTotal = sumLeafCounts(allLeaves, counts);

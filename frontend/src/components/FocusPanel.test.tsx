@@ -110,6 +110,43 @@ test('ctrl-click on Sources or Targets clears that side only', () => {
   expect(onFocusDevicesChange).toHaveBeenCalledTimes(1);
 });
 
+test('Clear hands the plot / visualized-devices part to onClearVisualized (M2)', () => {
+  const onFocusGasChange = vi.fn();
+  const onFocusFilterGasChange = vi.fn();
+  const onVisualizedGasChange = vi.fn();
+  const onVisualizedDevicesChange = vi.fn();
+  const onClearVisualized = vi.fn();
+  const onLastSeenGasChange = vi.fn();
+  render(
+    <FocusPanel
+      {...base}
+      onFocusGasChange={onFocusGasChange}
+      focusFilterGas={['1/1/1']}
+      onFocusFilterGasChange={onFocusFilterGasChange}
+      visualizedGas={['1/1/1']}
+      onVisualizedGasChange={onVisualizedGasChange}
+      onVisualizedDevicesChange={onVisualizedDevicesChange}
+      onClearVisualized={onClearVisualized}
+      lastSeenGas={['1/1/1']}
+      onLastSeenGasChange={onLastSeenGasChange}
+    />,
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: 'Targets' }), { ctrlKey: true });
+  // Pins, Focus-Filter and target stay with their own callbacks ...
+  expect(onFocusGasChange).toHaveBeenCalledWith([]);
+  expect(onFocusFilterGasChange).toHaveBeenCalledWith([]);
+  expect(onLastSeenGasChange).toHaveBeenCalledWith([]);
+  // ... the plot part is routed to the owner, not written through the toggle setter.
+  expect(onClearVisualized).toHaveBeenCalledWith('ga');
+  expect(onVisualizedGasChange).not.toHaveBeenCalled();
+  expect(onVisualizedDevicesChange).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Sources' }), { ctrlKey: true });
+  expect(onClearVisualized).toHaveBeenLastCalledWith('pa');
+  expect(onVisualizedDevicesChange).not.toHaveBeenCalled();
+});
+
 test('ctrl-click on Focus clears source and target together', () => {
   const onFocusTabChange = vi.fn();
   const onFocusGasChange = vi.fn();

@@ -41,12 +41,10 @@ test('column-header middle row has a right-aligned settings gear', () => {
   expect(header).toBeTruthy();
   expect(rail?.parentElement).toBe(header);
   expect(rail).toHaveStyle({ right: '0px' });
-  const bands = rail!.children;
-  expect(bands).toHaveLength(3);
-  expect(bands[0].querySelector('button')).toBeNull();
-  expect(bands[1].querySelector('button')).toHaveAttribute('aria-label', 'Column settings');
-  expect(bands[2].querySelector('button')).toBeNull();
-  expect(bands[1]).toHaveStyle({ justifyContent: 'flex-end' });
+  const gear = rail!.querySelector('[data-tt-column-settings]');
+  expect(gear).toHaveAttribute('aria-label', 'Column settings');
+  expect(gear).toHaveClass('tt-col-settings-float');
+  expect(gear).toHaveStyle({ position: 'absolute', top: '50%', right: '0px' });
 });
 
 test('the gear opens the settings column list as a closable draggable dialog over the table', () => {
@@ -61,11 +59,41 @@ test('the gear opens the settings column list as a closable draggable dialog ove
   expect(dialog).toHaveTextContent('Table Columns');
   expect(dialog).toHaveTextContent('Source Name');
   expect(dialog).toHaveTextContent('DPT');
+  expect(dialog).toHaveTextContent('Appearance');
+  expect(dialog).toHaveTextContent('Column separators');
+  expect(dialog).toHaveTextContent('Minimal content padding');
+  expect(dialog).toHaveTextContent('Freeze through');
+  expect(dialog).toHaveTextContent('Sort default');
+
+  const findBtn = (label: string) =>
+    Array.from(container.querySelectorAll('[data-column-settings-dialog] button')).find(b => b.textContent === label);
+  expect(findBtn('Column separators')).toHaveAttribute('aria-pressed', 'true');
+  expect(findBtn('Minimal content padding')).toHaveAttribute('aria-pressed', 'true');
+  expect(container.querySelector('[data-telegram-table]')).toHaveAttribute('data-tt-col-sep');
+  expect(container.querySelector('[data-telegram-table]')).toHaveAttribute('data-tt-content-pad');
+  fireEvent.click(findBtn('Column separators')!);
+  expect(findBtn('Column separators')).toHaveAttribute('aria-pressed', 'false');
+  expect(container.querySelector('[data-telegram-table]')).not.toHaveAttribute('data-tt-col-sep');
+  fireEvent.click(findBtn('Minimal content padding')!);
+  expect(findBtn('Minimal content padding')).toHaveAttribute('aria-pressed', 'false');
+  expect(container.querySelector('[data-telegram-table]')).not.toHaveAttribute('data-tt-content-pad');
 
   const delta = Array.from(dialog!.querySelectorAll('button')).find(b => b.textContent?.includes('Delta'));
   expect(delta).toHaveAttribute('aria-pressed', 'false');
   fireEvent.click(delta!);
   expect(onToggleColumn).toHaveBeenCalledWith('delta');
+
+  const sortDefault = Array.from(dialog!.querySelectorAll('button')).find(b => b.textContent === 'Sort default');
+  expect(sortDefault).toHaveAttribute('aria-pressed', 'true');
+  // Visibility "Source" and freeze "Source" both exist — last "Source" is freeze.
+  const sourceButtons = Array.from(dialog!.querySelectorAll('button')).filter(b => b.textContent === 'Source');
+  expect(sourceButtons.length).toBeGreaterThanOrEqual(1);
+  fireEvent.click(sourceButtons[sourceButtons.length - 1]);
+  const dialogAfter = container.querySelector('[data-column-settings-dialog]')!;
+  const sortDefaultAfter = Array.from(dialogAfter.querySelectorAll('button')).find(b => b.textContent === 'Sort default');
+  const sourceFreezeAfter = Array.from(dialogAfter.querySelectorAll('button')).filter(b => b.textContent === 'Source').at(-1);
+  expect(sourceFreezeAfter).toHaveAttribute('aria-pressed', 'true');
+  expect(sortDefaultAfter).toHaveAttribute('aria-pressed', 'false');
 
   const drag = dialog!.querySelector('[data-column-settings-drag]') as HTMLElement;
   const before = Number.parseFloat((dialog as HTMLElement).style.left);

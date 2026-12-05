@@ -5,6 +5,7 @@ import { Visualizer } from './Visualizer';
 import { useChartData } from '../hooks/useChartData';
 import { makeTelegram } from '../test/telegramFactory';
 import { anchorKey } from '../utils/anchorKey';
+import { writeViewPref } from '../utils/visuViewScope';
 
 const MIN = 1_700_000_000_000;
 const HOUR = 3_600_000;
@@ -55,8 +56,16 @@ interface ChartProps {
 // Stands in for a chart: exposes what the Visualizer passes down, and its
 // root carries the same marker a real chart's does.
 vi.mock('./MixedChart', () => ({
-  MixedChart: ({ maxTime, showCurrentValueBand, onTimeClick, onMarkedDotClick, onResumeLive }: ChartProps) => (
-    <div data-chart-root data-testid="chart" data-max={maxTime} data-band={String(!!showCurrentValueBand)}>
+  MixedChart: ({ bucket, maxTime, showCurrentValueBand, onTimeClick, onMarkedDotClick, onResumeLive }: ChartProps & {
+    bucket?: { series: { address: string }[] };
+  }) => (
+    <div
+      data-chart-root
+      data-testid="chart"
+      data-max={maxTime}
+      data-band={String(!!showCurrentValueBand)}
+      data-series={bucket?.series.map(s => s.address).join(',') ?? ''}
+    >
       <span data-testid="dot" onMouseUp={() => onTimeClick?.(MIN + 1000)} />
       <button type="button" onClick={() => onMarkedDotClick?.({ key: markHit.key, address: '1/1/1', timeMs: MIN })}>mark dot</button>
       <button type="button" onClick={() => onResumeLive?.()}>dblclick chart</button>
@@ -124,6 +133,7 @@ describe('Visualizer', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2024-01-02T03:04:05.000Z'));
+    writeViewPref('chartLegendSearch', undefined, '');
     vi.mocked(useChartData).mockReturnValue({
       buckets: [bucket],
       minTime: MIN,
@@ -252,6 +262,14 @@ describe('Visualizer', () => {
       fireEvent.click(screen.getByText('legend'), { detail: 1 });
       settle();
       expect(onPauseFollow).not.toHaveBeenCalled();
+    });
+
+    it('legend search narrows visible series with quick-filter syntax', () => {
+      renderVisualizer();
+      const search = screen.getByLabelText('Search legend group addresses');
+      fireEvent.change(search, { target: { value: 'Setpoint' } });
+      expect(screen.getByTestId('chart')).toHaveAttribute('data-series', '1/1/2');
+      expect(document.querySelector('[data-search-rule="narrows"]')).toBeTruthy();
     });
 
     it('does not pause on the background between the charts', () => {

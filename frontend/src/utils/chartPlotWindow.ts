@@ -6,8 +6,8 @@
 import type { Telegram } from '../hooks/useWebSocket';
 import { telegramTimeMs } from './telegramTime';
 
-/** Soft cap on uPlot x-columns per bucket (~2× a wide plot). */
-export const MAX_CHART_COLUMNS = 2500;
+/** Cap on shared x-columns per bucket. A longer interval is enveloped to this, so paint stays bounded. */
+export const MAX_CHART_COLUMNS = 960;
 
 /**
  * Telegrams on plotted GAs inside `[startMs, endMs]` (inclusive).
