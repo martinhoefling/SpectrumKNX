@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useLayoutEffect, useState, useMemo } from 're
 import UplotReact from 'uplot-react';
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
+import { useAfterChartCreate } from '../hooks/useAfterChartCreate';
 import type { ChartBucket } from '../hooks/useChartData';
 import { useThemeTick } from '../hooks/useTheme';
 import { useRightSideHover } from '../hooks/useRightSideHover';
@@ -1314,16 +1315,22 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
 
   // Apply the caller's x-range after uPlot has the latest data. A live brush
   // gesture owns the scale until it commits — props can lag a frame behind.
-  useLayoutEffect(() => {
+  const applyXRange = (u: uPlot | null) => {
     const live = getChartLive();
     const minMs = live?.[0] ?? minTime;
     const maxMs = live?.[1] ?? maxTime;
     if (minMs == null || maxMs == null) return;
     yScaleRef.current.minTime = minMs;
     yScaleRef.current.maxTime = maxMs;
-    plotRef.current?.setScale('x', { min: minMs / 1000, max: maxMs / 1000 });
-    if (plotRef.current && !live) syncYFacetOverlayRef.current(plotRef.current);
+    u?.setScale('x', { min: minMs / 1000, max: maxMs / 1000 });
+    if (u && !live) syncYFacetOverlayRef.current(u);
+  };
+  useLayoutEffect(() => {
+    applyXRange(plotRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [minTime, maxTime, data]);
+  // A rebuilt chart needs the range again once uplot-react is done (#585).
+  const markCreated = useAfterChartCreate(applyXRange);
 
   useLayoutEffect(() => subscribeChartScale((minMs, maxMs) => {
     yScaleRef.current.minTime = minMs;
@@ -1464,7 +1471,7 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
              key=series list: uplot-react recreates on options change using a
              stale data ref when series count grows in the same commit — leaving
              a blank plot until the next setData. Remount with matching refs. */}
-         <UplotReact key={seriesAddresses.join('|')} options={options} data={data} resetScales={autoFollow} onCreate={handleCreate} onDelete={handleDelete} />
+         <UplotReact key={seriesAddresses.join('|')} options={options} data={data} resetScales={autoFollow} onCreate={u => { handleCreate(u); markCreated(u); }} onDelete={handleDelete} />
 
          {/* Y-scale ticks + right-band guide: same MetricYFacetLabel as each other. */}
          {!isBinary && yFacetOverlay && (() => {

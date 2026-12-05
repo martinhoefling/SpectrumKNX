@@ -165,6 +165,15 @@ describe('MixedChart', () => {
       expect(screen.getByRole('button', { name: 'Show Temperature' })).toHaveAttribute('aria-pressed', 'false');
     });
 
+    it('gives a newly created chart the visible range again (#585)', () => {
+      const { rerender } = renderChart();
+      const chart = { root: document.createElement('div'), series: [{}, { show: true }], setScale: vi.fn() };
+      // uplot-react calls onCreate inside a commit's effects; the next commit stands in for that
+      act(() => latest().onCreate(chart as unknown as uPlot));
+      rerender(<MixedChart bucket={bucket} minTime={1000} maxTime={10_000} stepped={false} showDots={false} />);
+      expect(chart.setScale).toHaveBeenCalledWith('x', { min: 1, max: 10 });
+    });
+
     it('re-fits the y-scale after unhiding a series', () => {
       renderChart();
       const chart = {
@@ -349,6 +358,7 @@ describe('MixedChart', () => {
         valToPos: (v: number) => (v < 21 ? 48 : 55),
         setSeries: vi.fn(),
         redraw: vi.fn(),
+        setScale: vi.fn(),
       };
       act(() => latest().onCreate(chart as unknown as uPlot));
       fireEvent.mouseEnter(screen.getByText(/Metrics/).closest('div')!.parentElement!);
@@ -396,6 +406,7 @@ describe('MixedChart', () => {
         series: seriesOpts,
         setSeries: vi.fn(),
         redraw: vi.fn(),
+        setScale: vi.fn(),
       };
       act(() => latest().onCreate(chart as unknown as uPlot));
 
@@ -452,6 +463,7 @@ describe('MixedChart', () => {
         series: seriesOpts,
         setSeries: vi.fn(),
         redraw: vi.fn(),
+        setScale: vi.fn(),
       };
       act(() => latest().onCreate(chart as unknown as uPlot));
       const strokeAt = (seriesIdx: number) => {
@@ -487,6 +499,7 @@ describe('MixedChart', () => {
         series: seriesOpts,
         setSeries: vi.fn(),
         redraw: vi.fn(),
+        setScale: vi.fn(),
       };
       act(() => latest().onCreate(chart as unknown as uPlot));
       fireEvent.mouseEnter(screen.getByText(/Metrics/).closest('div')!.parentElement!);
@@ -528,6 +541,7 @@ describe('MixedChart', () => {
         series: seriesOpts,
         setSeries: vi.fn(),
         redraw: vi.fn(),
+        setScale: vi.fn(),
       };
       act(() => latest().onCreate(chart as unknown as uPlot));
 
