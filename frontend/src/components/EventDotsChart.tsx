@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useLayoutEffect, useState, useMemo } from 're
 import UplotReact from 'uplot-react';
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
+import { useAfterChartCreate } from '../hooks/useAfterChartCreate';
 import type { ChartBucket } from '../hooks/useChartData';
 import { useThemeTick } from '../hooks/useTheme';
 import { useRightSideHover } from '../hooks/useRightSideHover';
@@ -716,13 +717,19 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
   // so FF-to-now lands before paint; `data` in the deps covers setData resets.
   // Clock/now ticks only change minTime/maxTime — series data stay put (same
   // robustness as TimelineChart / MixedChart hold-to-edge).
-  useLayoutEffect(() => {
+  const applyXRange = (u: uPlot | null) => {
     const live = getChartLive();
     const minMs = live?.[0] ?? minTime;
     const maxMs = live?.[1] ?? maxTime;
     if (minMs == null || maxMs == null) return;
-    plotRef.current?.setScale('x', { min: minMs / 1000, max: maxMs / 1000 });
+    u?.setScale('x', { min: minMs / 1000, max: maxMs / 1000 });
+  };
+  useLayoutEffect(() => {
+    applyXRange(plotRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [minTime, maxTime, data]);
+  // A rebuilt chart needs the range again once uplot-react is done (#585).
+  const markCreated = useAfterChartCreate(applyXRange);
 
   useLayoutEffect(() => subscribeChartScale((minMs, maxMs) => {
     plotRef.current?.setScale('x', { min: minMs / 1000, max: maxMs / 1000 });
@@ -866,7 +873,7 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
            {/* key=series list: uplot-react recreates on options change using a
                stale data ref when series count grows in the same commit — leaving
                a blank plot until the next setData. Remount with matching refs. */}
-           <UplotReact key={seriesAddresses.join('|')} options={options} data={data} resetScales={autoFollow} onCreate={handleCreate} onDelete={handleDelete} />
+           <UplotReact key={seriesAddresses.join('|')} options={options} data={data} resetScales={autoFollow} onCreate={u => { handleCreate(u); markCreated(u); }} onDelete={handleDelete} />
         </div>}
         {/* Right edge of the plot; the current-value band lies beyond it. */}
         {!flowBand && bandMode !== 'chart' && (
