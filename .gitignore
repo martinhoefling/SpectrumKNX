@@ -77,3 +77,6 @@ backend/unittest.db*
 # SQLite sidecar files
 *.db-shm
 *.db-wal
+
+# Local test data from issue reports (may contain users' bus data)
+testdata/
