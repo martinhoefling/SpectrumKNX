@@ -34,6 +34,7 @@ import { cssLiveGutter, cssLiveGutterMinus } from '../utils/liveGutterCss';
 import { useClearHoverOnBlur } from '../utils/clearHoverOnBlur';
 import { observeContentBox } from '../utils/observeContentBox';
 import { scheduleOnNextFrame } from '../utils/scheduleOnNextFrame';
+import { chartPerfTime } from '../devChartPerf';
 import { TEXT_TONE, type TextTone } from '../utils/chartChrome';
 import type { ChartBandMode, LegendPlace } from '../utils/viewUrl';
 import {
@@ -259,7 +260,9 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
     setHotSeriesIdx(prev => (prev === next ? prev : next));
   }).current;
   const hoverRedrawJob = useRef(() => {
-    plotRef.current?.redraw(false);
+    chartPerfTime('TimelineChart.hoverRedraw', () => {
+      plotRef.current?.redraw(false);
+    });
   }).current;
   const paceHotSeriesIdx = (hot: number) => {
     hotSeriesIdxRef.current = hot;
@@ -535,7 +538,7 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
   setLegendRowHoverRef.current = setLegendRowHover;
 
   const hoverEventKeyRef = useRef('');
-  const writeLegend = (u: uPlot) => {
+  const writeLegend = (u: uPlot) => chartPerfTime('TimelineChart.writeLegend', () => {
     const hovering = !isRightSideHoverActive() && (u.cursor.left ?? -1) >= 0;
     const overThisCard = pointerOverRef.current;
     const active = overThisCard && hovering;
@@ -573,7 +576,7 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
       if (import.meta.env.MODE === 'test') plotRef.current?.redraw(false);
       else scheduleOnNextFrame(hoverRedrawJob);
     }
-  };
+  });
 
   // A click on a telegram dot. Without dots there is nothing to hit.
   const pickDot = (u: uPlot, x: number, y: number) => {
@@ -889,7 +892,9 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
           show: true,
           stroke: axisStroke,
           // Default y splits ignore bar lanes; h-lines are drawn in the plugin.
+          // There is no y scale — those ticks would not line up with the bars.
           grid: { show: false },
+          ticks: { show: false },
           size: LEFT_GUTTER,
           values: () => []
         }

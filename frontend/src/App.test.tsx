@@ -2,6 +2,7 @@ import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
 import { expect, onTestFinished, test, vi } from 'vitest';
 import React from 'react';
 import App from './App';
+import { ROW_HEIGHT_PX } from './components/TelegramTable';
 import { makeTelegram } from './test/telegramFactory';
 import { rebuildGaReadResponseIndex } from './utils/groupValueEvents';
 import { FIXED_VISU_ID, findView } from './utils/monitorViews';
@@ -316,10 +317,9 @@ test('manual → auto pause with the fill spacer on screen reveals one backlog r
   expect(screen.getByRole('button', { name: 'Paused automatically' })).toBeInTheDocument();
   expect(cacheCtl.revealCalls).toEqual([1]);
   expect(screen.getByRole('button', { name: '2 newer telegrams' })).toBeInTheDocument();
-  // The previous edge row kept its place: the viewport moved by the height of
-  // the row that went in above it (the estimate, jsdom has no layout) — no
-  // snap to the settled edge.
-  expect(port.scrollTop).toBe(85);
+  // The previous edge row kept its place: the viewport moved by one row
+  // (jsdom has no layout) — no snap to the settled edge.
+  expect(port.scrollTop).toBe(ROW_HEIGHT_PX);
 });
 
 test('clearing the buffer locks Paused automatically while empty', async () => {

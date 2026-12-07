@@ -34,6 +34,7 @@ import { useLiveGutterPlot, type LiveGutterLayout } from '../hooks/useLiveGutter
 import { cssLiveGutter, cssLiveGutterMinus } from '../utils/liveGutterCss';
 import { observeContentBox } from '../utils/observeContentBox';
 import { scheduleOnNextFrame } from '../utils/scheduleOnNextFrame';
+import { chartPerfTime } from '../devChartPerf';
 import { TEXT_TONE, type TextTone } from '../utils/chartChrome';
 import type { ChartBandMode, LegendPlace } from '../utils/viewUrl';
 import {
@@ -270,7 +271,9 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
     setHotSeriesIdx(prev => (prev === next ? prev : next));
   }).current;
   const hoverRedrawJob = useRef(() => {
-    plotRef.current?.redraw(false);
+    chartPerfTime('EventDotsChart.hoverRedraw', () => {
+      plotRef.current?.redraw(false);
+    });
   }).current;
   const paceHotSeriesIdx = (hot: number) => {
     hotSeriesIdxRef.current = hot;
@@ -542,7 +545,7 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
   ].join('§');
 
   const hoverEventKeyRef = useRef('');
-  const writeLegend = (u: uPlot) => {
+  const writeLegend = (u: uPlot) => chartPerfTime('EventDotsChart.writeLegend', () => {
     const hovering = !isRightSideHoverActive() && (u.cursor.left ?? -1) >= 0;
     const overThisCard = pointerOverRef.current;
     const active = overThisCard && hovering;
@@ -584,7 +587,7 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
       if (import.meta.env.MODE === 'test') plotRef.current?.redraw(false);
       else scheduleOnNextFrame(hoverRedrawJob);
     }
-  };
+  });
 
   // A click on an event dot. Rows share the plot's height evenly, as drawn below.
   // Event dots are always hit-testable (independent of the global dots toggle).
@@ -858,7 +861,9 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
           show: true,
           stroke: axisStroke,
           // Separators are drawn in the plugin (between GAs); no uPlot y-grid.
+          // There is no y scale — those ticks would not line up with the lanes.
           grid: { show: false },
+          ticks: { show: false },
           size: LEFT_GUTTER,
           values: () => []
         }

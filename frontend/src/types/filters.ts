@@ -1475,13 +1475,53 @@ export function countFilteredBufferOptions(
   return counts;
 }
 
-function matchesAnyOmitting(
+/**
+ * Per-set category truths once, then leave-one-out for each facet section.
+ * Same result as four leave-one-out matcher passes — far fewer includes.
+ */
+type FacetLookups = {
+  sources: ReadonlySet<string> | null;
+  targets: ReadonlySet<string> | null;
+  directions: ReadonlySet<string> | null;
+  filters: ActiveFilters;
+};
+
+function facetLookupsFor(f: ActiveFilters): FacetLookups {
+  return {
+    sources: f.sources.length > 0 ? new Set(f.sources) : null,
+    targets: f.targets.length > 0 ? new Set(f.targets) : null,
+    directions: f.directions.length > 0 ? new Set(f.directions) : null,
+    filters: f,
+  };
+}
+
+function facetHitsOmitting(
   t: FilterableTelegram,
-  applied: readonly ActiveFilters[],
-  omit: FilterSection,
-  ctx?: TelegramMatchContext,
-): boolean {
-  return applied.some(f => matchesTelegramOmitting(t, f, omit, ctx));
+  lookups: readonly FacetLookups[],
+  ctx: TelegramMatchContext,
+): Record<FilterSection, boolean> {
+  const hit: Record<FilterSection, boolean> = {
+    sources: false,
+    targets: false,
+    types: false,
+    dpts: false,
+  };
+  for (const look of lookups) {
+    const f = look.filters;
+    const srcOk = look.sources == null || look.sources.has(t.source_address);
+    const tgtOk = look.targets == null || look.targets.has(t.target_address);
+    const typeOk = typeMatchesTelegram(t, f.types, ctx);
+    const dirOk = look.directions == null || look.directions.has(t.direction ?? '');
+    const dptOk = f.dpts.length === 0 || matchesDpt(f.dpts, t.dpt_main, t.dpt_sub);
+    // omit sources → other categories must pass
+    if (!hit.sources && tgtOk && typeOk && dirOk && dptOk) hit.sources = true;
+    if (!hit.targets && srcOk && typeOk && dirOk && dptOk) hit.targets = true;
+    // omit types also skips directions (same pane category)
+    if (!hit.types && srcOk && tgtOk && dptOk) hit.types = true;
+    if (!hit.dpts && srcOk && tgtOk && typeOk && dirOk) hit.dpts = true;
+    if (hit.sources && hit.targets && hit.types && hit.dpts) break;
+  }
+  return hit;
 }
 
 /** Tally only the keys for one filter category (facet leaf / group badges). */
@@ -1550,11 +1590,15 @@ function tallyFacets(
   delta: number,
   applied: readonly ActiveFilters[],
   ctx: TelegramMatchContext,
+  lookups?: readonly FacetLookups[],
 ): void {
+  const hit = facetHitsOmitting(
+    t,
+    lookups ?? applied.map(facetLookupsFor),
+    ctx,
+  );
   for (const section of FILTER_SECTIONS) {
-    if (matchesAnyOmitting(t, applied, section, ctx)) {
-      tallySection(counts, section, t, delta, ctx.readOutcomes);
-    }
+    if (hit[section]) tallySection(counts, section, t, delta, ctx.readOutcomes);
   }
 }
 
@@ -1566,8 +1610,9 @@ function countAllFacetOptions(
     buffer as { timestamp: string; target_address: string; source_address?: string; simplified_type?: string | null }[],
   );
   const ctx: TelegramMatchContext = { readOutcomes: outcomes };
+  const lookups = applied.map(facetLookupsFor);
   const counts = emptyCounts();
-  for (const t of buffer) tallyFacets(counts, t, 1, applied, ctx);
+  for (const t of buffer) tallyFacets(counts, t, 1, applied, ctx, lookups);
   return counts;
 }
 
@@ -1598,8 +1643,9 @@ function facetCountsFromPredecessor(
   };
   // No Read among them, so their matches need no outcomes.
   const ctx: TelegramMatchContext = {};
-  for (const t of added) tallyFacets(counts, t, 1, applied, ctx);
-  for (const t of removed) tallyFacets(counts, t, -1, applied, ctx);
+  const lookups = applied.map(facetLookupsFor);
+  for (const t of added) tallyFacets(counts, t, 1, applied, ctx, lookups);
+  for (const t of removed) tallyFacets(counts, t, -1, applied, ctx, lookups);
   return counts;
 }
 

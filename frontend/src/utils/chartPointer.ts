@@ -120,6 +120,11 @@ export interface ChartPointerHandlers {
   pickMarkedDot?: (x: number, y: number) => MarkedDotSpec | null;
   /** A click on a mark dot: jump to that telegram, not the time under the cursor. */
   onMarkedDotClick?: (dot: MarkedDotSpec) => void;
+  /**
+   * Click on a series line in the plot or the value band. Return true when
+   * that click selected the GA, so it does not also open a telegram.
+   */
+  onSeriesClick?: (x: number, y: number, e: MouseEvent) => boolean;
   /** A click on a telegram dot or on the time ruler below the plot. */
   onTimeClick: (ms: number) => void;
   /** A double-click on the plot or the time ruler. */
@@ -196,16 +201,27 @@ export function attachChartPointer(u: uPlot, handlers: ChartPointerHandlers): ()
     if (!start || Math.hypot(e.clientX - start.x, e.clientY - start.y) >= CLICK_SLOP) return;
     const at = locate(e);
     const x = e.clientX - at.over.left;
-    if (at.inPlot) {
-      const plotX = x;
+    if (at.inPlot || at.inRightBand) {
+      const plotX = at.inRightBand ? at.over.width : x;
       const plotY = e.clientY - at.over.top;
-      const marked = handlers.pickMarkedDot?.(plotX, plotY);
+      const marked = at.inPlot ? handlers.pickMarkedDot?.(plotX, plotY) : null;
       if (marked) {
         handlers.onMarkedDotClick?.(marked);
         return;
       }
-      const ms = handlers.pickDot(plotX, plotY);
-      if (ms !== null) handlers.onTimeClick(ms);
+      // A line click selects that GA, the same as a click on its legend row.
+      if (handlers.onSeriesClick?.(plotX, plotY, e)) {
+        const swallow = (ev: Event) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+        };
+        u.root.addEventListener('click', swallow, { capture: true, once: true });
+        return;
+      }
+      if (at.inPlot) {
+        const ms = handlers.pickDot(plotX, plotY);
+        if (ms !== null) handlers.onTimeClick(ms);
+      }
     } else if (at.onRuler) {
       // Delayed past the double-click window, so the first click of a
       // double-click doesn't navigate before the zoom reset cancels it.

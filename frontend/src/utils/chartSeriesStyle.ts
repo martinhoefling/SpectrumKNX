@@ -2,7 +2,7 @@
 export const CHART_SERIES_WIDTH_CSS = 1.25;
 /** A GA with a set swatch colour — thicker than an ordinary line. */
 export const CHART_SERIES_WIDTH_EMPHASIS_CSS = 2;
-/** The legend row under the pointer. Thicker than a coloured line, drawn on top. */
+/** Legend selection and line hover. Thicker than a coloured line, drawn on top. */
 export const CHART_SERIES_WIDTH_HOVER_CSS = 3.25;
 
 /**

@@ -12,6 +12,13 @@ import { EventDotsChart } from './EventDotsChart';
 import type { LegendListActions } from './legendListActions';
 import { TimeBrush } from './TimeBrush';
 import { readViewPref, viewScopedKey, writeViewPref } from '../utils/visuViewScope';
+import { clipPlotRuleSpans } from '../utils/plotRuleScroll';
+import {
+  readVizChartScroll,
+  vizScrollAfterEvent,
+  vizScrollCanRestore,
+  writeVizChartScroll,
+} from '../utils/vizChartScroll';
 import { expandDegenerateRange, telegramTimeSpan } from '../utils/timeRange';
 import { telegramTimeMs } from '../utils/telegramTime';
 import {
@@ -65,9 +72,11 @@ import {
   gaNameGutter,
   metricAxisWidth,
 } from '../utils/chartGutter';
+import { readPlotGutterWant, writePlotGutterWant } from '../utils/chartPlotGutterPref';
 import { hiddenAddressesInChart, seriesHiddenRevision, subscribeSeriesHidden } from '../utils/legendVisibility';
 import { CLICK_SLOP, RIGHT_VALUE_BAND } from '../utils/chartPointer';
 import { applyVizWheelChain } from '../utils/vizWheelChain';
+import { chartPerfTime } from '../devChartPerf';
 import { useHeaderActionsSlot } from './HeaderActionsSlot';
 import { ExportIcon } from './ExportIcon';
 import { DateTimeInline } from './TelegramWhenJump';
@@ -378,18 +387,10 @@ function samePlotRuleSpans(a: readonly PlotRuleSpan[], b: readonly PlotRuleSpan[
   return true;
 }
 
-function pushRuleBox(
-  out: PlotRuleSpan[],
-  el: HTMLElement,
-  hostTop: number,
-  viewTop: number,
-  viewBottom: number,
-) {
+function pushRuleBox(out: PlotRuleSpan[], el: HTMLElement, hostTop: number) {
   const r = el.getBoundingClientRect();
-  const top = Math.max(r.top, viewTop) - hostTop;
-  const bottom = Math.min(r.bottom, viewBottom) - hostTop;
-  if (bottom - top < 1) return;
-  out.push({ top, height: bottom - top });
+  if (r.height < 1) return;
+  out.push({ top: r.top - hostTop, height: r.height });
 }
 
 /** An expanded chart, section, or group header. Wrappers count when they only hold that header. */
@@ -405,21 +406,16 @@ function openHeaderElement(el: Element | null): HTMLElement | null {
  * Open plot bodies, plus the headers of the expanded chart areas that contain
  * them. A collapsed header stays clear, and so does the gap across it.
  */
-function collectPlotRuleSpans(
-  root: HTMLElement,
-  hostTop: number,
-  viewTop: number,
-  viewBottom: number,
-): PlotRuleSpan[] {
+function collectPlotRuleSpans(root: HTMLElement, hostTop: number): PlotRuleSpan[] {
   const next: PlotRuleSpan[] = [];
   const seen = new Set<HTMLElement>();
   const addHeader = (el: HTMLElement) => {
     if (seen.has(el)) return;
     seen.add(el);
-    pushRuleBox(next, el, hostTop, viewTop, viewBottom);
+    pushRuleBox(next, el, hostTop);
   };
   for (const viewport of root.querySelectorAll<HTMLElement>('[data-chart-viewport]')) {
-    pushRuleBox(next, viewport, hostTop, viewTop, viewBottom);
+    pushRuleBox(next, viewport, hostTop);
     let node: HTMLElement | null = viewport;
     while (node && node !== root) {
       let prev: Element | null = node.previousElementSibling;
@@ -470,6 +466,8 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   const plotSheetRef = useRef<HTMLDivElement>(null);
   const [plotRuleSpans, setPlotRuleSpans] = useState<PlotRuleSpan[]>([]);
   const plotRuleSpansRef = useRef<PlotRuleSpan[]>([]);
+  const plotRuleRawRef = useRef<PlotRuleSpan[]>([]);
+  const plotRuleBoxRef = useRef({ scroll: 0, viewTop: 0, viewBottom: 0 });
   const plotRuleNodesRef = useRef<(HTMLDivElement | null)[]>([]);
   const headerActionsEl = useHeaderActionsSlot();
   const targetColors = useTargetColors();
@@ -524,7 +522,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   const chartTelegrams = useDeferredValue(pacedTelegrams);
 
   const groupIndex: ChartGroupIndex = useMemo(
-    () => {
+    () => chartPerfTime('Visualizer.buildChartGroupIndex', () => {
       if (!anyChartGrouping(headerGroupBy, chartGroupBy)) return EMPTY_CHART_GROUP_INDEX;
       return buildChartGroupIndex(
         building,
@@ -534,7 +532,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
         filterOptions?.ga_group_names ?? {},
         chartTelegrams,
       );
-    },
+    }),
     [building, filterOptions, chartTelegrams, headerGroupBy, chartGroupBy],
   );
 
@@ -542,11 +540,11 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   // follow a frame later so the click is not waiting on uPlot.
   const plotTargets = useDeferredValue(selectedTargets);
   const matrixHold = useRef<ChartMatrixHold | null>(null);
-  const matrixTelegrams = useMemo(() => {
+  const matrixTelegrams = useMemo(() => chartPerfTime('Visualizer.stableChartMatrix', () => {
     const rows = stableChartMatrix(chartTelegrams, plotTargets, null, matrixHold.current);
     matrixHold.current = { source: chartTelegrams, targets: plotTargets, window: null, rows };
     return rows;
-  }, [chartTelegrams, plotTargets]);
+  }), [chartTelegrams, plotTargets]);
 
   const [internalZoomRange, setInternalZoomRange] = useState<[number, number] | null>(null);
   const currentZoomRange = zoomRange !== undefined ? zoomRange : internalZoomRange;
@@ -615,9 +613,13 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   };
   const collapsedRev = useSyncExternalStore(subscribeChartCollapsed, chartCollapsedRevision, chartCollapsedRevision);
   const hiddenRev = useSyncExternalStore(subscribeSeriesHidden, seriesHiddenRevision, seriesHiddenRevision);
-  /** Manual drag pins the gutter across open and close. Null tracks every open chart's GAs. */
-  const [gutterWant, setGutterWant] = useState<number | null>(null);
-  const chartListScrollHoldRef = useRef(0);
+  /** Manual drag pins the gutter across fold, list↔charts, and reload. Null tracks open-chart GAs. */
+  const [gutterWant, setGutterWant] = useState<number | null>(() => readPlotGutterWant(viewId));
+  const pinGutterWant = useCallback((px: number) => {
+    setGutterWant(px);
+    writePlotGutterWant(viewId, px);
+  }, [viewId]);
+  const chartListScrollHoldRef = useRef(readVizChartScroll(viewId));
   const gutterDragRef = useRef<{
     x: number; y: number; base: number; captured: boolean;
     headerFlex: string; plotFlex: string;
@@ -651,12 +653,29 @@ export const Visualizer: React.FC<VisualizerProps> = ({
       watched.add(el);
       ro.observe(el);
     };
+    const writePlaced = (placed: PlotRuleSpan[]) => {
+      const nodes = plotRuleNodesRef.current;
+      for (let i = 0; i < placed.length; i++) {
+        const el = nodes[i];
+        if (!el) return;
+        const span = placed[i]!;
+        el.style.top = `${span.top}px`;
+        el.style.height = `${span.height}px`;
+        el.style.pointerEvents = span.height < 1 ? 'none' : 'auto';
+      }
+    };
+    const placeNow = (scrollTop: number) => {
+      const box = plotRuleBoxRef.current;
+      const placed = clipPlotRuleSpans(plotRuleRawRef.current, box.scroll, scrollTop, box.viewTop, box.viewBottom);
+      plotRuleSpansRef.current = placed;
+      writePlaced(placed);
+    };
     const measure = () => {
       const host = sheet.getBoundingClientRect();
       const view = root.getBoundingClientRect();
       const viewports = root.querySelectorAll('[data-chart-viewport]');
-      const merged = collectPlotRuleSpans(root, host.top, view.top, view.bottom);
-      const prev = plotRuleSpansRef.current;
+      const merged = collectPlotRuleSpans(root, host.top);
+      const prev = plotRuleRawRef.current;
       // A click or a live resize can report an empty clip for one frame.
       // Dropping the spans unmounts the rule, so the second click of a
       // double-click has nothing to hit.
@@ -666,29 +685,16 @@ export const Visualizer: React.FC<VisualizerProps> = ({
         for (const el of root.querySelectorAll('[aria-expanded="true"]')) watch(el);
         return;
       }
-      if (
-        merged.length > 0
-        && merged.length === prev.length
-        && merged.length === plotRuleNodesRef.current.length
-      ) {
-        let patched = true;
-        for (let i = 0; i < merged.length; i++) {
-          const el = plotRuleNodesRef.current[i];
-          if (!el) { patched = false; break; }
-          el.style.top = `${merged[i].top}px`;
-          el.style.height = `${merged[i].height}px`;
-        }
-        if (patched) {
-          plotRuleSpansRef.current = merged;
-          watch(sheet);
-          for (const el of root.querySelectorAll('[data-chart-viewport], [aria-expanded="true"]')) watch(el);
-          return;
-        }
-      }
+      plotRuleBoxRef.current = {
+        scroll: root.scrollTop,
+        viewTop: view.top - host.top,
+        viewBottom: view.bottom - host.top,
+      };
       if (!samePlotRuleSpans(prev, merged)) {
-        plotRuleSpansRef.current = merged;
+        plotRuleRawRef.current = merged;
         setPlotRuleSpans(merged);
       }
+      placeNow(root.scrollTop);
       watch(sheet);
       for (const el of root.querySelectorAll('[data-chart-viewport], [aria-expanded="true"]')) watch(el);
     };
@@ -696,12 +702,24 @@ export const Visualizer: React.FC<VisualizerProps> = ({
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(measure);
     };
+    // Scrolling only shifts the rules. Measuring every frame (layout reads on
+    // every chart) is what made the chart list stutter.
+    let idle = 0;
+    const onScroll = () => {
+      placeNow(root.scrollTop);
+      window.clearTimeout(idle);
+      idle = window.setTimeout(() => {
+        idle = 0;
+        measure();
+      }, 160);
+    };
     measure();
-    root.addEventListener('scroll', schedule, { passive: true });
+    root.addEventListener('scroll', onScroll, { passive: true });
     return () => {
       cancelAnimationFrame(raf);
+      window.clearTimeout(idle);
       ro.disconnect();
-      root.removeEventListener('scroll', schedule);
+      root.removeEventListener('scroll', onScroll);
     };
   }, [embed, chartKeyList, foldSync, collapsedRev]);
 
@@ -714,8 +732,10 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     for (let i = 0; i < spans.length; i++) {
       const el = nodes[i];
       if (!el) continue;
-      el.style.top = `${spans[i].top}px`;
-      el.style.height = `${spans[i].height}px`;
+      const span = spans[i]!;
+      el.style.top = `${span.top}px`;
+      el.style.height = `${span.height}px`;
+      el.style.pointerEvents = span.height < 1 ? 'none' : 'auto';
     }
   });
 
@@ -1232,16 +1252,52 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     () => gutterBuckets.map(b => b.series.map(s => s.address).join(',')).join('|'),
     [gutterBuckets],
   );
+  const rememberChartScroll = (root: HTMLElement) => {
+    const next = vizScrollAfterEvent(
+      chartListScrollHoldRef.current,
+      root.scrollTop,
+      root.scrollHeight,
+      root.clientHeight,
+    );
+    if (next == null) return;
+    chartListScrollHoldRef.current = next;
+    writeVizChartScroll(viewId, next);
+  };
+  // Legend search and a view switch both rebuild the sheet. Hold the list
+  // still: a clamp before the charts have height must not replace the position.
   useLayoutEffect(() => {
     const root = chartWrapperRef.current;
     return () => {
-      if (root) chartListScrollHoldRef.current = root.scrollTop;
+      if (root) rememberChartScroll(root);
     };
-  }, [gutterSeriesSig]);
+  }, [gutterSeriesSig, viewId]);
   useLayoutEffect(() => {
     const root = chartWrapperRef.current;
     if (root) root.scrollTop = chartListScrollHoldRef.current;
   }, [gutterSeriesSig]);
+  useLayoutEffect(() => {
+    if (bare) return;
+    const root = chartWrapperRef.current;
+    if (!root) return;
+    chartListScrollHoldRef.current = readVizChartScroll(viewId);
+    const apply = () => {
+      const want = chartListScrollHoldRef.current;
+      if (!vizScrollCanRestore(want, root.scrollHeight, root.clientHeight)) return;
+      if (Math.abs(root.scrollTop - want) < 1) return;
+      root.scrollTop = want;
+    };
+    apply();
+    const onScroll = () => rememberChartScroll(root);
+    root.addEventListener('scroll', onScroll, { passive: true });
+    const ro = new ResizeObserver(apply);
+    ro.observe(root);
+    for (const child of root.children) ro.observe(child);
+    return () => {
+      root.removeEventListener('scroll', onScroll);
+      ro.disconnect();
+      rememberChartScroll(root);
+    };
+  }, [bare, viewId, chartKeyList]);
 
   const fittedGutter = useMemo(() => {
     const needed = gaNameGutter(gutterBuckets);
@@ -1297,7 +1353,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
   const fitGutterToNames = () => {
     const { min, max, fitted } = gutterLimitsRef.current;
     startTransition(() => {
-      setGutterWant(clampPlotGutter(fitted, min, max));
+      pinGutterWant(clampPlotGutter(fitted, min, max));
     });
   };
   const applyGutterLiveChrome = useCallback((gutterPx: number) => {
@@ -1333,8 +1389,8 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     // jumps to the sheet edge.
     plotSheetRef.current?.style.removeProperty('--viz-left-gutter-live');
     clearGutterLive();
-    setGutterWant(px);
-  }, []);
+    pinGutterWant(px);
+  }, [pinGutterWant]);
   const onGutterPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.stopPropagation();

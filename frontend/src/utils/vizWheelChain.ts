@@ -14,14 +14,23 @@ import { applyWheelScrollY, clearWheelResidual, wheelDeltaToPx } from './wheelSc
 
 const SCROLL_EPS = 0.5;
 
+/** overflow-y does not change while scrolling; getComputedStyle forces style recalc. */
+const overflowYCache = new WeakMap<HTMLElement, string>();
+
 export function wheelDeltaYPx(e: Pick<WheelEvent, 'deltaY' | 'deltaMode'>, portClientHeight: number): number {
   return wheelDeltaToPx(e.deltaY, e.deltaMode, portClientHeight);
 }
 
 export function isVerticallyScrollable(el: HTMLElement): boolean {
-  const oy = getComputedStyle(el).overflowY;
-  if (oy !== 'auto' && oy !== 'scroll') return false;
-  return el.scrollHeight > el.clientHeight + SCROLL_EPS;
+  if (el.scrollHeight <= el.clientHeight + SCROLL_EPS) return false;
+  let oy = overflowYCache.get(el);
+  if (oy == null) {
+    oy = getComputedStyle(el).overflowY;
+    // Only remember a scrolling overflow. A hidden box can become scrollable
+    // when its legend grows; a list that scrolls stays a scroller.
+    if (oy === 'auto' || oy === 'scroll') overflowYCache.set(el, oy);
+  }
+  return oy === 'auto' || oy === 'scroll';
 }
 
 /** True when `deltaY` can still move this port (positive = scroll down). */

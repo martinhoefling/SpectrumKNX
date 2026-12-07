@@ -880,6 +880,17 @@ function App() {
     queueLive(t);
   }, [telegramFeed, queueLive]);
 
+  // Dev-only: fill the monitor buffer for chart-perf measurements.
+  // `window.__spectrumLoadRange(startMs, endMs)` → same path as HistoryLoader.
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    const w = window as Window & {
+      __spectrumLoadRange?: (startMs: number, endMs: number) => Promise<void>;
+    };
+    w.__spectrumLoadRange = (startMs, endMs) => loadRange(startMs, endMs);
+    return () => { delete w.__spectrumLoadRange; };
+  }, [loadRange]);
+
   const handleConnectionState = useCallback((e: ConnectionStateEvent) => {
     // Flip the badge immediately, then refetch for authoritative state
     // (write_enabled depends on the connection and is recomputed server-side).

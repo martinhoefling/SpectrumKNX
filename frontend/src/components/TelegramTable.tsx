@@ -77,12 +77,17 @@ import {
   paintOverviewColumns,
   type OverviewTheme,
 } from '../utils/bufferOverview';
-import { assignMatchStripeParity } from '../utils/matchStripeParity';
+import {
+  assignMatchStripeParity,
+  buildStripeKeys,
+  patchMatchStripeParity,
+  patchStripeKeys,
+} from '../utils/matchStripeParity';
 import { downloadTelegramsCsv } from '../utils/telegramCsv';
 import { useHeaderActionsSlot } from './HeaderActionsSlot';
 import { ExportIcon } from './ExportIcon';
 import { adjacentMark } from '../utils/adjacentMark';
-import { edgeMembers, readListEdge } from '../utils/listEdge';
+import { edgeMembers, readListEdge, type ListEdge } from '../utils/listEdge';
 import { createEdgeFilterCache, filterWithEdgeCache } from '../utils/liveTelegramView';
 import { dropOrphanStructuralContextRows } from '../utils/selectVisibleTelegrams';
 import { coveredByAnchors, createPausedVisState, syncPausedVisibility } from '../utils/pausedVisibility';
@@ -546,14 +551,16 @@ const getDPTLabel = (dpt_main: number | null) => {
 type TelegramRow = TelegramRowOf<Telegram>;
 
 /**
- * Height assumed for a row before any row has been measured (multi-line rows).
- * Once rows are on screen their measured height takes over (`rowHeightRef`).
+ * Fixed list-row height for the virtualizer: two-line `cellBox`
+ * (pad + L1 + gap + L2) + 1px border. Every row is the same height, so there
+ * is no per-row ResizeObserver — measuring on every scroll mount was a major
+ * source of list jank at full buffer. Canonical rem is 16px.
  */
-const ROW_ESTIMATE = 85;
+export const ROW_HEIGHT_PX = Math.round((0.25 * 2 + 1.4 + 1.05 + 0.05) * 16) + 1;
 /** Order argument for a click that does not take a Shift range. */
 const EMPTY_ROW_KEYS: readonly string[] = [];
 /** Fill-axis overscroll rubber; rubber-bands back to the edge telegram. */
-const FILL_RUBBER_PX = Math.round(ROW_ESTIMATE / 2);
+const FILL_RUBBER_PX = Math.round(ROW_HEIGHT_PX / 2);
 /** Stable empty backlog so a missing prop does not change identity every render. */
 const EMPTY_PAUSED: Telegram[] = [];
 const EDGE_SCROLL_EPS = 20;
@@ -2813,15 +2820,24 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     source: null as readonly Telegram[] | null,
     rows: [] as TelegramRow[],
     keys: null as RowKeys | null,
+    /** Edge from the previous `rows` to the current ones after a successful patch. */
+    rowsEdge: null as ListEdge<TelegramRow> | null,
   }));
   const naturalTelegramRows = useMemo<TelegramRow[]>(() => {
     if (rowCache.source === quickFiltered) return rowCache.rows;
     const edge = readListEdge(quickFiltered);
     if (edge && rowCache.source && edge.prev === rowCache.source && timeSortDirection) {
-      const patched = patchTelegramRows(quickFiltered, rowCache.rows, edge, timeSortDirection);
+      const prevRows = rowCache.rows;
+      const patched = patchTelegramRows(quickFiltered, prevRows, edge, timeSortDirection);
       if (patched) {
         rowCache.keys = rowCache.keys ? patchRowKeys(patched, rowCache.keys, edge) : null;
         rowCache.source = quickFiltered;
+        rowCache.rowsEdge = {
+          prev: prevRows,
+          prevFrom: edge.prevFrom,
+          dest: edge.dest,
+          keep: edge.keep,
+        };
         rowCache.rows = patched;
         return patched;
       }
@@ -2830,6 +2846,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     rowCache.source = quickFiltered;
     rowCache.rows = rows;
     rowCache.keys = null;
+    rowCache.rowsEdge = null;
     return rows;
   }, [quickFiltered, timeSortDirection, rowCache]);
 
@@ -3278,7 +3295,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   // sort, where the live edge exists.
   //
   // Rows are dynamically measured (ResizeObserver), so a new row enters the
-  // layout at the 85px estimate and later shrinks to its real height. Estimate-
+  // layout at a fixed row height (no async remeasure). Estimate-
   // based math therefore can't keep an anchored row still. Instead we track a
   // concrete anchor row by key and, after each update, correct scrollTop by the
   // real pixel delta of that row's position — re-run on the next frame so the
@@ -3395,8 +3412,10 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   // the pause backlog is converted to px with it, so a backlog row takes the
   // same room before and after it is merged: nothing below it moves when it is
   // measured, and the scrollbar thumb stays where it is.
-  const rowHeightRef = useRef(ROW_ESTIMATE);
-  const estimateRowSize = useCallback(() => rowHeightRef.current, []);
+  // Fixed row height — backlog ↔ px conversion and rubber use the same value.
+  const rowHeightRef = useRef(ROW_HEIGHT_PX);
+  rowHeightRef.current = ROW_HEIGHT_PX;
+  const estimateRowSize = useCallback(() => ROW_HEIGHT_PX, []);
   // Last scrollTop this component has seen or written. The difference to the
   // next scroll event is what the user (or the browser's own scroll animation)
   // moved — our writes and the virtualizer's are already accounted for.
@@ -3431,28 +3450,12 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     count: telegramRows.length,
     getScrollElement: () => parentRef.current,
     estimateSize: estimateRowSize,
+    // Keep above REVEAL_MAX so a backlog step does not blank the viewport.
     overscan: 10,
     paddingStart: liveEdge === 'top' ? fillRubberPx : 0,
     paddingEnd: liveEdge === 'bottom' ? fillRubberPx : 0,
     getItemKey,
     scrollToFn,
-  });
-
-  // Adopt the measured height of the rows on screen as the typical one, but
-  // only while they agree: in a list of mixed heights the estimate must not
-  // flip with every scroll (each flip would re-lay-out all unmeasured rows).
-  useLayoutEffect(() => {
-    const sizes: number[] = [];
-    for (const item of virtualizer.getVirtualItems()) {
-      const measured = virtualizer.itemSizeCache.get(item.key);
-      if (measured != null && measured > 0) sizes.push(measured);
-    }
-    if (sizes.length < 3) return;
-    sizes.sort((a, b) => a - b);
-    const typical = sizes[sizes.length >> 1];
-    if (Math.abs(typical - rowHeightRef.current) < 0.5) return;
-    const agreeing = sizes.filter(s => Math.abs(s - typical) <= 1).length;
-    if (agreeing >= sizes.length * 0.75) rowHeightRef.current = typical;
   });
 
   const liveVirtTotalPx = virtualizer.getTotalSize();
@@ -3461,7 +3464,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   const contentWithFill = fillRubberPx + rowsHeight;
   const oppositeSettlePadPx =
     viewportHeight > 0 && contentWithFill < viewportHeight
-      ? Math.max(0, viewportHeight - ROW_ESTIMATE)
+      ? Math.max(0, viewportHeight - ROW_HEIGHT_PX)
       : 0;
   const oppositeRubberPx = telegramRows.length > 0 ? FILL_RUBBER_PX : 0;
   const liveOppositeSpacerPx = oppositeSettlePadPx + oppositeRubberPx;
@@ -3599,18 +3602,65 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   // window; the scrolls that causes are ours, not the user's.
   const refindingAnchorRef = useRef(false);
   // Zebra among visible non-context (SP match) rows (#266): always alternates,
-  // phase-locked so ± context and live prepend keep existing washes.
-  const matchStripeRef = useRef<Map<string, number>>(new Map());
+  // phase-locked so ± context and live prepend keep existing washes. A tagged
+  // live prepend patches keys + parity instead of remapping the whole buffer.
+  const matchStripeCacheRef = useRef({
+    rows: null as readonly TelegramRow[] | null,
+    keys: [] as string[],
+    parityAt: new Int32Array(0),
+    byKey: new Map<string, number>(),
+    contextKeys: undefined as ReadonlySet<string> | undefined,
+  });
+  const resetMatchStripeCache = () => {
+    const cache = matchStripeCacheRef.current;
+    cache.rows = null;
+    cache.keys = [];
+    cache.parityAt = new Int32Array(0);
+    cache.byKey = new Map();
+    cache.contextKeys = undefined;
+  };
   const matchStripeAt = useMemo(() => {
-    const keys = telegramRows.map(t => anchorKey(t));
-    const { parityAt, next } = assignMatchStripeParity(
-      keys,
-      k => !!contextKeys?.has(k),
-      matchStripeRef.current,
-    );
-    matchStripeRef.current = next;
+    const cache = matchStripeCacheRef.current;
+    const isContext = (k: string) => !!contextKeys?.has(k);
+    const contextSame = cache.contextKeys === contextKeys
+      || (!cache.contextKeys?.size && !contextKeys?.size);
+    const edge = telegramRows === rowCache.rows ? rowCache.rowsEdge : null;
+    if (
+      contextSame
+      && edge
+      && cache.rows
+      && edge.prev === cache.rows
+      && cache.keys.length === cache.parityAt.length
+    ) {
+      const keys = patchStripeKeys(telegramRows, cache.keys, edge, anchorKey);
+      if (keys) {
+        const patched = patchMatchStripeParity(
+          keys,
+          isContext,
+          cache.byKey,
+          cache.parityAt,
+          edge,
+          cache.keys,
+        );
+        if (patched) {
+          cache.rows = telegramRows;
+          cache.keys = keys;
+          cache.parityAt = patched.parityAt;
+          cache.byKey = patched.next;
+          cache.contextKeys = contextKeys;
+          return patched.parityAt;
+        }
+      }
+    }
+    const keys = buildStripeKeys(telegramRows, anchorKey);
+    const { parityAt, next } = assignMatchStripeParity(keys, isContext, cache.byKey);
+    cache.rows = telegramRows;
+    cache.keys = keys;
+    cache.parityAt = parityAt;
+    cache.byKey = next;
+    cache.contextKeys = contextKeys;
     return parityAt;
-  }, [telegramRows, contextKeys]);
+  }, [telegramRows, contextKeys, rowCache]);
 
   // Diff-style overview of the whole buffer, painted under the scrollbar.
   // Zebra is not a wash and is left blank. The stripe walks every visible row,
@@ -5635,7 +5685,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
       // instead of treating the second one as a real sortConfig change.
       return () => { sortEffectMounted.current = false; };
     }
-    matchStripeRef.current = new Map();
+    resetMatchStripeCache();
     anchorRef.current = null;
     reportAnchorKey(null);
     const atEdge = checkAtEdge();
@@ -5872,7 +5922,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
     }
     const pinArmed = !jumpingToLive && (flushing || flushPinRef.current || revealLanded);
 
-    if (rows.length === 0) matchStripeRef.current = new Map();
+    if (rows.length === 0) resetMatchStripeCache();
     if (isTimeSort && prev.len === 0 && rows.length > 0 && restoredRef.current) {
       // First rows after the list was emptied (buffer clear): the mount-time
       // restore does not run again, so scrollTop still sits at 0 — inside the
@@ -6497,7 +6547,14 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
   const mouseKeysRef = useRef<readonly string[]>([]);
   mouseKeysRef.current = mouseKeysList;
   const rowsByAnchorRef = useRef(new Map<string, TelegramRow>());
-  rowsByAnchorRef.current = new Map(telegramRows.map(t => [anchorKey(t), t]));
+  // Built when the rows change, not on a selection click. A click re-renders
+  // the table; walking the whole buffer there delayed the wash.
+  const rowsByAnchor = useMemo(() => {
+    const map = new Map<string, TelegramRow>();
+    for (const row of telegramRows) map.set(anchorKey(row), row);
+    return map;
+  }, [telegramRows]);
+  rowsByAnchorRef.current = rowsByAnchor;
   useLayoutEffect(() => {
     rowHandlersRef.current = {
       contextSideClick: handleContextSideClick,
@@ -7807,6 +7864,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
             >
               {(() => {
                 const virtualItems = virtualizer.getVirtualItems();
+                const scrolling = virtualizer.isScrolling;
                 // Fully inside the viewport (same coords as snapshotView). A
                 // clipped edge row does not count — the first/last full row
                 // of a repeat-blank column keeps the value instead.
@@ -7817,10 +7875,14 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                 const viewBottom = viewTop + (port?.clientHeight ?? 0);
                 let topFullyVisible: number | undefined;
                 let bottomFullyVisible: number | undefined;
-                for (const item of virtualItems) {
-                  if (item.start < viewTop || item.end > viewBottom) continue;
-                  if (topFullyVisible == null) topFullyVisible = item.index;
-                  bottomFullyVisible = item.index;
+                // Repeat-blank edge detection is cosmetic — skip the O(visible)
+                // first-line compares while the thumb is moving.
+                if (!scrolling && repeatBlank.size > 0) {
+                  for (const item of virtualItems) {
+                    if (item.start < viewTop || item.end > viewBottom) continue;
+                    if (topFullyVisible == null) topFullyVisible = item.index;
+                    bottomFullyVisible = item.index;
+                  }
                 }
                 return virtualItems.map((virtualRow) => {
                 const t = telegramRows[virtualRow.index];
@@ -7851,7 +7913,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                 const target = t.target_address;
                 // ∧ / ∨: a selected anchor later / earlier than this context row
                 // whose − / + window reaches it.
-                const railSigns = isContextRow && railParents.length > 0
+                const railSigns = !scrolling && isContextRow && railParents.length > 0
                   ? contextRailSigns(timeMs(t.timestamp), railParents, deltaBeforeMs, deltaAfterMs)
                   : { before: false, after: false };
                 // Selection / zebra / context / rail-colour wash stays on the
@@ -7898,7 +7960,6 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                     data-akey={key}
                     onMouseDown={handleRowMouseDown}
                     onClick={(e) => handleRowClick(e, key, virtualRow.index)}
-                    ref={virtualizer.measureElement}
                     style={{
                       // Use top (not transform) so position:sticky freeze
                       // columns still stick to the horizontal scrollport —
@@ -7908,10 +7969,13 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                       top: virtualRow.start,
                       left: 0,
                       width: '100%',
+                      height: ROW_HEIGHT_PX,
+                      boxSizing: 'border-box',
                       display: 'flex',
                       borderBottom: '1px solid var(--border-color)',
                       fontSize: '0.8125rem',
-                      // Height comes from the two-line cells (cellBox): equal for every row.
+                      // Fixed height — virtualizer does not measure rows.
+                      contain: 'layout style',
                     }}
                     title={isContext ? 'Unfiltered Time-Delta-Context — this telegram did not match the active filters' : undefined}
                     className={`log-row${selected ? ' marked' : ''}${latest ? ' latest' : ''}${isContext ? ' context' : ''}${rowMarked ? ' row-marked' : ''}`}
@@ -8023,7 +8087,7 @@ const TelegramTableImpl: React.FC<TelegramTableProps> = ({
                         t={t}
                         rowKey={key}
                         blanked={(() => {
-                          if (repeatBlank.size === 0) return '';
+                          if (scrolling || repeatBlank.size === 0) return '';
                           // Ascending → bottommost fully visible row keeps the
                           // value; descending / unsorted → topmost fully visible.
                           // That viewport edge stays filled when a run continues
@@ -8230,6 +8294,9 @@ style.textContent = `
      highlight on address cells must not fight Shift-range selection. */
   .log-row {
     user-select: none;
+    contain: layout style;
+    content-visibility: auto;
+    contain-intrinsic-size: auto ${ROW_HEIGHT_PX}px;
   }
 
   /* Hover wash on cells only (same surface as selection / zebra / mark washes). */

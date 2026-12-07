@@ -10,6 +10,7 @@ import { MAX_CHART_COLUMNS } from '../utils/chartPlotWindow';
 import { envelopeColumnTimes, lastHitColumnTimes, type ColumnSample } from '../utils/chartColumnSample';
 import { isBinaryLikeDpt, parseBinaryPlotValue } from '../utils/binaryPlot';
 import { isSceneDpt, parseSceneControl } from '../utils/sceneControl';
+import { chartPerfTime } from '../devChartPerf';
 
 /** Bus fields needed to render click-cycle legend values. */
 export type ChartValueView = BusValueView & { raw_data?: string | null };
@@ -306,7 +307,7 @@ export function useChartData(
   const view = options.view ?? null;
   const view0 = view?.[0] ?? null;
   const view1 = view?.[1] ?? null;
-  return useMemo(() => {
+  return useMemo(() => chartPerfTime('useChartData.build', () => {
     const cached = chartDataCache.current;
     if (
       cached
@@ -609,7 +610,7 @@ export function useChartData(
     buckets.sort((a, b) => compareBucketsByDpt(a, b));
 
     return store({ buckets, minTime, maxTime, addressToUnit });
-  }, [telegrams, selectedTargets, dptOverrides, maxColumns, view0, view1]);
+  }), [telegrams, selectedTargets, dptOverrides, maxColumns, view0, view1]);
 }
 
 /** Sort key: DPT main, then sub; binary = 1; scenes ≈ 18; events last; unit as tie-break. */

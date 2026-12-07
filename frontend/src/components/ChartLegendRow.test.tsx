@@ -323,6 +323,48 @@ describe('ChartLegendRow actions', () => {
     }
   });
 
+  test('a plot-line highlight shows a truncated GA name in full without icon padding', () => {
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const left = this.hasAttribute('data-legend-name-text') ? 28 : 0;
+      return { left, top: 4, right: left + 20, bottom: 19, width: 20, height: 15, x: left, y: 4, toJSON() { return {}; } } as DOMRect;
+    });
+    const client = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(160);
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute('data-legend-name-text') ? 200 : 0;
+    });
+    const actions: LegendListActions = {
+      filterTargets: [],
+      visualizedGas: ['1/1/1'],
+      onFilter: vi.fn(),
+      onVisualize: vi.fn(),
+    };
+    try {
+      render(
+        <ChartLegendRow
+          address="1/1/1"
+          name="much-longer-ga-name"
+          color="#fff"
+          value="1"
+          highlighted
+          actions={actions}
+        />,
+      );
+      const row = document.querySelector('[data-legend-row]') as HTMLElement;
+      const name = row.querySelector('[data-legend-name]') as HTMLElement;
+      expect(row).toHaveAttribute('data-legend-highlight', '1');
+      expect(name.style.paddingRight).toBe('');
+      expect(row.querySelector('[data-legend-actions-dock]')).toBeNull();
+      const over = document.querySelector('[data-legend-name-over]') as HTMLElement;
+      expect(over).toBeTruthy();
+      expect(over.textContent).toBe('much-longer-ga-name');
+      expect(over.style.pointerEvents).toBe('none');
+    } finally {
+      rect.mockRestore();
+      client.mockRestore();
+      scroll.mockRestore();
+    }
+  });
+
   test('a shortened name hovers as the full name followed by the buttons', () => {
     const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       const left = this.hasAttribute('data-legend-name-text') ? 28 : 0;

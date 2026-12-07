@@ -328,11 +328,16 @@ const ChartLegendRowInner: React.FC<ChartLegendRowProps> = ({
   const tight = dockable && rowWidth > 0 && neededPx > rowWidth + 1;
   const coverWidth = rail?.overlayWidth ?? (tight ? neededPx : null);
   const measured = rowWidth > 0;
-  const showNameOver = nameHot && measured && nameRoom !== 'open';
+  // Plot-line highlight must show a truncated GA in full (same overlay as
+  // hovering the name). Local row hover keeps nameHot / cover ownership.
+  const showNameOver = (
+    nameHot
+    || (highlighted && !hovered && nameRoom === 'truncated')
+  ) && measured && nameRoom !== 'open';
   const cover = dockable && hovered && !nameHot && !iconsPinned && coverWidth != null && (rail?.overlayWidth != null || tight);
   const showDock = dockable && !cover && measured && (iconsPinned || hovered);
   const showFlyout = !!actions && !cover && !showDock && !showNameOver && active && (!dockable || nameRoom !== 'open');
-  const hoverIconInset = dockable && hot && !iconsPinned ? HOVER_ICON_INSET : 0;
+  const hoverIconInset = dockable && hovered && !iconsPinned ? HOVER_ICON_INSET : 0;
 
   useLayoutEffect(() => {
     const row = localRef.current;
@@ -653,9 +658,11 @@ const ChartLegendRowInner: React.FC<ChartLegendRowProps> = ({
               height: NAME_LINE,
               lineHeight: `${NAME_LINE}px`,
               boxSizing: 'border-box',
+              // Reserve icon strip only when icons are actually docked — a
+              // plot-line highlight must not shrink the name into an ellipsis.
               paddingRight: iconsPinned
                 ? (seamPx > 0 ? seamPx : undefined)
-                : ((!selected && hot && dockable) || showDock)
+                : showDock
                   ? LEGEND_BUTTON_STRIP + hoverIconInset
                   : undefined,
             }}

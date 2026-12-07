@@ -17,6 +17,7 @@ interface CapturedProps {
   options: uPlot.Options;
   data: uPlot.AlignedData;
   onCreate: (chart: uPlot) => void;
+  onDelete?: () => void;
 }
 
 const { captured } = vi.hoisted(() => ({ captured: [] as CapturedProps[] }));
@@ -334,6 +335,7 @@ describe('MixedChart', () => {
             name: 'Humidity',
             data: [20.1, 21.1, 22.1],
             real: [true, true, true],
+            keys: ['h1', 'h2', 'h3'],
             dpt: '9.007',
             views: [
               { value_numeric: 20.1, value_formatted: '20.1', unit: '%' },
@@ -344,14 +346,40 @@ describe('MixedChart', () => {
         ],
       };
       renderChart({ bucket: twoSeries });
+      const strokePath = {} as Path2D;
       const seriesOpts = [
         {},
-        { show: true, width: 2, stroke: () => '#aaa' },
-        { show: true, width: 2, stroke: () => '#bbb' },
+        { show: true, width: CHART_SERIES_WIDTH_CSS, stroke: () => '#aaa', _paths: { stroke: strokePath }, _stroke: '#aaa' },
+        { show: true, width: CHART_SERIES_WIDTH_CSS, stroke: () => '#bbb', _paths: { stroke: strokePath }, _stroke: '#bbb' },
       ];
+      const host = document.createElement('div');
+      const over = {
+        offsetLeft: 0,
+        offsetTop: 0,
+        offsetWidth: 400,
+        parentElement: host,
+      };
+      const stroke = vi.fn();
+      const ctx = {
+        setTransform: vi.fn(),
+        clearRect: vi.fn(),
+        save: vi.fn(),
+        restore: vi.fn(),
+        beginPath: vi.fn(),
+        rect: vi.fn(),
+        clip: vi.fn(),
+        stroke,
+        lineJoin: '',
+        lineCap: '',
+        lineWidth: 0,
+        strokeStyle: '',
+      };
+      const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
       const chart = {
         root: document.createElement('div'),
-        over: { offsetLeft: 0, offsetTop: 0, offsetWidth: 400 },
+        over,
+        ctx: { canvas: { width: 400, height: 200, style: { width: '400px', height: '200px' } } },
+        bbox: { left: 0, top: 0, width: 400, height: 200 },
         axes: [ {}, { _splits: [] } ],
         series: seriesOpts,
         data: latest().data,
@@ -363,19 +391,133 @@ describe('MixedChart', () => {
         redraw: vi.fn(),
         setScale: vi.fn(),
       };
-      act(() => latest().onCreate(chart as unknown as uPlot));
-      fireEvent.mouseEnter(screen.getByText(/Metrics/).closest('div')!.parentElement!);
+      try {
+        act(() => latest().onCreate(chart as unknown as uPlot));
+        fireEvent.mouseEnter(screen.getByText(/Metrics/).closest('div')!.parentElement!);
 
-      const [setCursor] = latest().options.hooks!.setCursor!;
-      act(() => setCursor!(chart as unknown as uPlot));
+        const [setCursor] = latest().options.hooks!.setCursor!;
+        act(() => setCursor!(chart as unknown as uPlot));
 
-      const tempRow = screen.getByText('Temperature').closest('[data-legend-row]')!;
-      const humidRow = screen.getByText('Humidity').closest('[data-legend-row]')!;
-      expect(tempRow).toHaveAttribute('data-legend-highlight', '1');
-      expect(humidRow).toHaveAttribute('data-legend-highlight', '1');
-      // Plot scrub must not thicken lines — only a set colour or legend hover does.
-      expect(seriesOpts[1].width).toBe(CHART_SERIES_WIDTH_CSS);
-      expect(seriesOpts[2].width).toBe(CHART_SERIES_WIDTH_CSS);
+        const tempRow = screen.getByText('Temperature').closest('[data-legend-row]')!;
+        const humidRow = screen.getByText('Humidity').closest('[data-legend-row]')!;
+        expect(tempRow).toHaveAttribute('data-legend-highlight', '1');
+        expect(humidRow).toHaveAttribute('data-legend-highlight', '1');
+        // Hover thickness is the overlay canvas — series.width stays the base CSS size.
+        expect(seriesOpts[1].width).toBe(CHART_SERIES_WIDTH_CSS);
+        expect(seriesOpts[2].width).toBe(CHART_SERIES_WIDTH_CSS);
+        expect(host.querySelector('[data-metric-emphasis]')).not.toBeNull();
+        expect(ctx.lineWidth).toBe(CHART_SERIES_WIDTH_HOVER_CSS);
+        expect(stroke).toHaveBeenCalledTimes(2);
+      } finally {
+        getContext.mockRestore();
+      }
+    });
+
+    it('keeps the line hover when a legend filter rebuilds the chart under a still pointer', () => {
+      const humid = {
+        address: '1/1/2',
+        name: 'Humidity',
+        data: [40, 41, 42],
+        real: [true, true, true],
+        keys: ['h1', 'h2', 'h3'],
+        dpt: '9.007',
+        views: [
+          { value_numeric: 40, value_formatted: '40', unit: '%' },
+          { value_numeric: 41, value_formatted: '41', unit: '%' },
+          { value_numeric: 42, value_formatted: '42', unit: '%' },
+        ],
+      };
+      const twoSeries: ChartBucket = { ...bucket, series: [bucket.series[0], humid] };
+      const filtered: ChartBucket = { ...bucket, series: [bucket.series[0]] };
+      const rect = (right: number, bottom: number) => ({
+        left: 0, top: 0, right, bottom, width: right, height: bottom,
+        x: 0, y: 0, toJSON() { return {}; },
+      });
+      const host = document.createElement('div');
+      const over = {
+        offsetLeft: 0,
+        offsetTop: 0,
+        offsetWidth: 400,
+        offsetHeight: 200,
+        parentElement: host,
+        getBoundingClientRect: () => rect(400, 200),
+      };
+      const root = document.createElement('div');
+      root.getBoundingClientRect = () => rect(560, 200);
+      const stroke = vi.fn();
+      const ctx = {
+        setTransform: vi.fn(), clearRect: vi.fn(), save: vi.fn(), restore: vi.fn(),
+        beginPath: vi.fn(), rect: vi.fn(), clip: vi.fn(), stroke, moveTo: vi.fn(), lineTo: vi.fn(),
+        lineJoin: '', lineCap: '', lineWidth: 0, strokeStyle: '', font: '',
+        measureText: () => ({ width: 40 }),
+      };
+      const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+      const elementFromPoint = document.elementFromPoint;
+      const chart = {
+        root,
+        over,
+        ctx: { canvas: { width: 560, height: 200, style: { width: '560px', height: '200px' } } },
+        bbox: { left: 0, top: 0, width: 400, height: 200 },
+        axes: [{}, { _splits: [] }],
+        series: [
+          {},
+          { show: true, width: CHART_SERIES_WIDTH_CSS, stroke: () => '#aaa', _paths: { stroke: {} as Path2D }, _stroke: '#aaa' },
+        ],
+        data: [] as uPlot.AlignedData,
+        cursor: { left: 120, top: 50 },
+        posToVal: (_px: number, scale: string) => (scale === 'y' ? 21 : 2),
+        valToPos: (v: number, scale: string) => (scale === 'y' ? (v < 30 ? 50 : 180) : 100),
+        scales: { x: { min: 0, max: 10 }, y: { min: 0, max: 40 } },
+        setSeries: vi.fn(),
+        redraw: vi.fn(),
+        setScale: vi.fn(),
+        setCursor: vi.fn((pos: { left: number; top: number }) => {
+          chart.cursor.left = pos.left;
+          chart.cursor.top = pos.top;
+        }),
+      };
+      try {
+        const view = renderChart({ bucket: twoSeries });
+        chart.data = latest().data;
+        const card = document.querySelector('[data-chart-card]') as HTMLElement;
+        document.elementFromPoint = () => card;
+        const same = (
+          <MixedChart bucket={twoSeries} minTime={1000} maxTime={10_000} stepped={false} showDots={false} />
+        );
+        act(() => { latest().onCreate(chart as unknown as uPlot); });
+        view.rerender(same);
+        fireEvent.mouseEnter(card);
+        fireEvent.pointerMove(card, { clientX: 120, clientY: 50 });
+        const [setCursor] = latest().options.hooks!.setCursor!;
+        act(() => { setCursor!(chart as unknown as uPlot); });
+
+        const tempRow = () => screen.getByText('Temperature').closest('[data-legend-row]')!;
+        expect(tempRow()).toHaveAttribute('data-legend-highlight', '1');
+
+        act(() => {
+          window.dispatchEvent(new PointerEvent('pointerout', { relatedTarget: null }));
+        });
+        expect(tempRow()).toHaveAttribute('data-legend-highlight', '1');
+
+        const parked = chart.setCursor.mock.calls.length;
+        act(() => { latest().onDelete?.(); });
+        view.rerender(
+          <MixedChart bucket={filtered} minTime={1000} maxTime={10_000} stepped={false} showDots={false} />,
+        );
+        chart.data = latest().data;
+        act(() => { latest().onCreate(chart as unknown as uPlot); });
+        view.rerender(
+          <MixedChart bucket={filtered} minTime={1000} maxTime={10_000} stepped={false} showDots={false} />,
+        );
+
+        expect(chart.setCursor).toHaveBeenCalledTimes(parked + 1);
+        expect(chart.setCursor).toHaveBeenLastCalledWith({ left: 120, top: 50 });
+        expect(tempRow()).toHaveAttribute('data-legend-highlight', '1');
+        expect(screen.queryByText('Humidity')).toBeNull();
+      } finally {
+        document.elementFromPoint = elementFromPoint;
+        getContext.mockRestore();
+      }
     });
 
     it('emphasizes the matching graph line when hovering a GA in the legend', async () => {
@@ -514,7 +656,7 @@ describe('MixedChart', () => {
       expect(chart.redraw).not.toHaveBeenCalled();
     });
 
-    it('selects a legend GA without thickening its line, and a set colour does', async () => {
+    it('highlights the line of a selected legend GA, and a set colour thickens the series', async () => {
       const twoSeries: ChartBucket = {
         ...bucket,
         series: [
@@ -534,45 +676,132 @@ describe('MixedChart', () => {
         ],
       };
       renderChart({ bucket: twoSeries });
+      const strokePath = {} as Path2D;
       const seriesOpts = [
         {},
-        { show: true, width: CHART_SERIES_WIDTH_CSS, stroke: () => '#aaa', _paths: {}, _stroke: '#aaa' },
-        { show: true, width: CHART_SERIES_WIDTH_CSS, stroke: () => '#bbb', _paths: {}, _stroke: '#bbb' },
+        { show: true, width: CHART_SERIES_WIDTH_CSS, stroke: () => '#aaa', _paths: { stroke: strokePath }, _stroke: '#aaa' },
+        { show: true, width: CHART_SERIES_WIDTH_CSS, stroke: () => '#bbb', _paths: { stroke: strokePath }, _stroke: '#bbb' },
       ];
+      const host = document.createElement('div');
+      const over = document.createElement('div');
+      host.appendChild(over);
+      const stroke = vi.fn();
+      const ctx = {
+        setTransform: vi.fn(), clearRect: vi.fn(), save: vi.fn(), restore: vi.fn(),
+        beginPath: vi.fn(), rect: vi.fn(), clip: vi.fn(), stroke, moveTo: vi.fn(), lineTo: vi.fn(),
+        lineJoin: '', lineCap: '', lineWidth: 0, strokeStyle: '', font: '',
+        measureText: () => ({ width: 40 }),
+      };
+      const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
       const chart = {
         root: document.createElement('div'),
+        over,
+        ctx: { canvas: { width: 400, height: 200, style: { width: '400px', height: '200px' } } },
+        bbox: { left: 0, top: 0, width: 400, height: 200 },
         series: seriesOpts,
+        data: latest().data,
+        scales: { x: { min: 0, max: 10 } },
+        valToPos: () => 0,
         setSeries: vi.fn(),
         redraw: vi.fn(),
         setScale: vi.fn(),
       };
+      try {
+        act(() => latest().onCreate(chart as unknown as uPlot));
+
+        const humidityRow = screen.getByText('Humidity').closest('[data-legend-row]')!;
+        fireEvent.click(humidityRow);
+        expect(humidityRow).toHaveAttribute('data-legend-selected', '1');
+        expect(seriesOpts[2].width).toBe(CHART_SERIES_WIDTH_CSS);
+        expect(seriesOpts[1].width).toBe(CHART_SERIES_WIDTH_CSS);
+        expect(stroke).toHaveBeenCalled();
+        expect(ctx.lineWidth).toBe(CHART_SERIES_WIDTH_HOVER_CSS);
+
+        act(() => setTargetColor('1/1/2', TARGET_COLORS[1]));
+        expect(seriesOpts[2].width).toBe(CHART_SERIES_WIDTH_EMPHASIS_CSS);
+        expect(seriesOpts[1].width).toBe(CHART_SERIES_WIDTH_CSS);
+
+        fireEvent.mouseEnter(screen.getByText(/Metrics/).closest('div')!.parentElement!);
+        fireEvent.mouseEnter(humidityRow);
+        await act(async () => {
+          await Promise.resolve();
+        });
+        expect(seriesOpts[2].width).toBe(CHART_SERIES_WIDTH_EMPHASIS_CSS);
+        expect(seriesOpts[1].width).toBe(CHART_SERIES_WIDTH_CSS);
+        fireEvent.mouseLeave(humidityRow);
+        await act(async () => {
+          await Promise.resolve();
+        });
+        expect(seriesOpts[2].width).toBe(CHART_SERIES_WIDTH_EMPHASIS_CSS);
+
+        act(() => resetTargetColors());
+        expect(seriesOpts[2].width).toBe(CHART_SERIES_WIDTH_CSS);
+      } finally {
+        getContext.mockRestore();
+      }
+    });
+
+    it('selects the GA under a line click, and ctrl-click adds another', () => {
+      const twoSeries: ChartBucket = {
+        ...bucket,
+        series: [
+          bucket.series[0],
+          {
+            address: '1/1/2',
+            name: 'Humidity',
+            data: [40, 41, 42],
+            real: [true, true, true],
+            dpt: '9.007',
+            views: [
+              { value_numeric: 40, value_formatted: '40', unit: '%' },
+              { value_numeric: 41, value_formatted: '41', unit: '%' },
+              { value_numeric: 42, value_formatted: '42', unit: '%' },
+            ],
+          },
+        ],
+      };
+      renderChart({ bucket: twoSeries });
+      const rect = (right: number, bottom: number) => ({
+        left: 0, top: 0, right, bottom, width: right, height: bottom, x: 0, y: 0, toJSON() { return {}; },
+      });
+      const root = document.createElement('div');
+      const over = document.createElement('div');
+      root.appendChild(over);
+      root.getBoundingClientRect = () => rect(560, 200);
+      over.getBoundingClientRect = () => rect(400, 200);
+      const chart = {
+        root,
+        over,
+        data: latest().data,
+        cursor: { left: -10, top: -10 },
+        select: { left: 0, top: 0, width: 0, height: 0 },
+        scales: { x: { min: 0, max: 10 }, y: { min: 0, max: 50 } },
+        posToVal: () => 2,
+        valToPos: (v: number) => (v < 30 ? 50 : 180),
+        setCursor: vi.fn(),
+        setSelect: vi.fn(),
+        setSeries: vi.fn(),
+        redraw: vi.fn(),
+        setScale: vi.fn(),
+        series: [{}, { show: true }, { show: true }],
+        bbox: { left: 0, top: 0, width: 400, height: 200 },
+        ctx: { canvas: { width: 400, height: 200, style: {} } },
+        axes: [{}, {}],
+      };
       act(() => latest().onCreate(chart as unknown as uPlot));
-
-      const humidityRow = screen.getByText('Humidity').closest('[data-legend-row]')!;
-      fireEvent.click(humidityRow);
-      expect(humidityRow).toHaveAttribute('data-legend-selected', '1');
-      expect(seriesOpts[2].width).toBe(CHART_SERIES_WIDTH_CSS);
-      expect(seriesOpts[1].width).toBe(CHART_SERIES_WIDTH_CSS);
-
-      act(() => setTargetColor('1/1/2', TARGET_COLORS[1]));
-      expect(seriesOpts[2].width).toBe(CHART_SERIES_WIDTH_EMPHASIS_CSS);
-      expect(seriesOpts[1].width).toBe(CHART_SERIES_WIDTH_CSS);
-
-      fireEvent.mouseEnter(screen.getByText(/Metrics/).closest('div')!.parentElement!);
-      fireEvent.mouseEnter(humidityRow);
-      await act(async () => {
-        await Promise.resolve();
-      });
-      expect(seriesOpts[2].width).toBe(CHART_SERIES_WIDTH_EMPHASIS_CSS);
-      expect(seriesOpts[1].width).toBe(CHART_SERIES_WIDTH_CSS);
-      fireEvent.mouseLeave(humidityRow);
-      await act(async () => {
-        await Promise.resolve();
-      });
-      expect(seriesOpts[2].width).toBe(CHART_SERIES_WIDTH_EMPHASIS_CSS);
-
-      act(() => resetTargetColors());
-      expect(seriesOpts[2].width).toBe(CHART_SERIES_WIDTH_CSS);
+      const clickAt = (y: number, ctrl = false) => {
+        act(() => {
+          root.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 80, clientY: y, ctrlKey: ctrl }));
+          root.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 80, clientY: y, ctrlKey: ctrl }));
+        });
+      };
+      const row = (name: string) => screen.getByText(name).closest('[data-legend-row]')!;
+      clickAt(50);
+      expect(row('Temperature')).toHaveAttribute('data-legend-selected', '1');
+      expect(row('Humidity')).not.toHaveAttribute('data-legend-selected');
+      clickAt(180, true);
+      expect(row('Temperature')).toHaveAttribute('data-legend-selected', '1');
+      expect(row('Humidity')).toHaveAttribute('data-legend-selected', '1');
     });
 
     it('cycles only the clicked GA and leaves the others visible', () => {

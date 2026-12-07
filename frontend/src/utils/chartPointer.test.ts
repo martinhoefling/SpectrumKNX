@@ -137,6 +137,7 @@ describe('attachChartPointer', () => {
     onResetZoom: vi.fn(),
     onRightBandHover: vi.fn(),
     onZoomRange: vi.fn(),
+    onSeriesClick: vi.fn<(x: number, y: number, e: MouseEvent) => boolean>(),
   };
 
   beforeEach(() => {
@@ -167,6 +168,22 @@ describe('attachChartPointer', () => {
     click(u.over, 200, 90);
     expect(handlers.pickDot).toHaveBeenCalledWith(100, 80);
     expect(handlers.onTimeClick).toHaveBeenCalledWith(1_100_000);
+  });
+
+  it('a click on a series line selects it and does not open a telegram', () => {
+    handlers.onSeriesClick.mockReturnValue(true);
+    handlers.pickDot.mockReturnValue(1_100_000);
+    click(u.over, 200, 90);
+    expect(handlers.onSeriesClick).toHaveBeenCalledWith(100, 80, expect.any(MouseEvent));
+    expect(handlers.onTimeClick).not.toHaveBeenCalled();
+    expect(handlers.onMarkedDotClick).not.toHaveBeenCalled();
+  });
+
+  it('passes ctrl through a line click so another GA can be added', () => {
+    handlers.onSeriesClick.mockReturnValue(true);
+    u.over.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 200, clientY: 90, ctrlKey: true }));
+    u.over.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 200, clientY: 90, ctrlKey: true }));
+    expect(handlers.onSeriesClick.mock.calls[0]?.[2].ctrlKey).toBe(true);
   });
 
   it('does not navigate on a click in the plot that hits no dot', () => {

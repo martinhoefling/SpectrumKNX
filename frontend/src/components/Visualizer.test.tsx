@@ -6,6 +6,7 @@ import { useChartData } from '../hooks/useChartData';
 import { makeTelegram } from '../test/telegramFactory';
 import { anchorKey } from '../utils/anchorKey';
 import { writeViewPref } from '../utils/visuViewScope';
+import { clearVizChartScroll, readVizChartScroll } from '../utils/vizChartScroll';
 
 const MIN = 1_700_000_000_000;
 const HOUR = 3_600_000;
@@ -134,6 +135,7 @@ describe('Visualizer', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2024-01-02T03:04:05.000Z'));
     writeViewPref('chartLegendSearch', undefined, '');
+    clearVizChartScroll();
     vi.mocked(useChartData).mockReturnValue({
       buckets: [bucket],
       minTime: MIN,
@@ -658,5 +660,38 @@ describe('Visualizer', () => {
       expect(Number(screen.getByTestId('ruler').getAttribute('data-value-min'))).toBe(domainMin);
       expect(Number(screen.getByTestId('ruler').getAttribute('data-value-max'))).toBe(rightBefore);
     });
+  });
+
+  it('keeps each view\'s chart-list scroll across a panel switch', () => {
+    const tops = new WeakMap<Element, number>();
+    const proto = HTMLElement.prototype;
+    const desc = Object.getOwnPropertyDescriptor(proto, 'scrollTop');
+    Object.defineProperty(proto, 'scrollTop', {
+      configurable: true,
+      get() { return tops.get(this) ?? 0; },
+      set(v: number) { tops.set(this, Number(v)); },
+    });
+    const area = () => screen.getByTestId('visualization-chart-area');
+    try {
+      const first = renderVisualizer({ viewId: 'view-a' });
+      const portA = area();
+      portA.scrollTop = 240;
+      fireEvent.scroll(portA);
+      expect(readVizChartScroll('view-a')).toBe(240);
+      first.unmount();
+
+      const second = renderVisualizer({ viewId: 'view-b' });
+      expect(area().scrollTop).toBe(0);
+      const portB = area();
+      portB.scrollTop = 80;
+      fireEvent.scroll(portB);
+      second.unmount();
+
+      renderVisualizer({ viewId: 'view-a' });
+      expect(area().scrollTop).toBe(240);
+      expect(readVizChartScroll('view-b')).toBe(80);
+    } finally {
+      if (desc) Object.defineProperty(proto, 'scrollTop', desc);
+    }
   });
 });
