@@ -1593,21 +1593,20 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
 
   // Apply the caller's x-range after uPlot has the latest data. A live brush
   // gesture owns the scale until it commits — props can lag a frame behind.
-  // Prefer applyVisibleXScale (y-facet + setScale guards); wrap for #585.
-  const applyXRange = (_u: uPlot | null) => {
-    applyVisibleXScale();
-  };
+  // Prefer applyVisibleXScale (y-facet + setScale guards); #585 re-runs after create.
   useLayoutEffect(() => {
-    applyXRange(plotRef.current);
+    applyVisibleXScale();
   }, [minTime, maxTime, data]);
   // uplot-react setData runs in useEffect (after layout). Re-pin so a
   // view-clipped resample cannot leave x on the sample extent while the
   // TimeBrush still shows the selected window.
   useEffect(() => {
-    applyXRange(plotRef.current);
+    applyVisibleXScale();
   }, [minTime, maxTime, data]);
   // A rebuilt chart needs the range again once uplot-react is done (#585).
-  const markCreated = useAfterChartCreate(applyXRange);
+  const markCreated = useAfterChartCreate(() => {
+    applyVisibleXScale();
+  });
 
   useLayoutEffect(() => subscribeChartScale((minMs, maxMs) => {
     yScaleRef.current.minTime = minMs;

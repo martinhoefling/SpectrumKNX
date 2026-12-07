@@ -931,19 +931,18 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
 
   // Re-pin via our scale helper (brush window + axis plot). Layout covers
   // FF-to-now; the effect covers uplot-react setData after view-clipped zoom.
-  const applyXRange = (_u: uPlot | null) => {
-    applyVisibleXScaleRef.current();
-  };
   useLayoutEffect(() => {
-    applyXRange(plotRef.current);
+    applyVisibleXScaleRef.current();
   }, [minTime, maxTime, data]);
   // Crosshair zoom resamples scene/event columns while resetScales is off.
   // Re-apply after setData so a transient null x scale cannot stick.
   useEffect(() => {
-    applyXRange(plotRef.current);
+    applyVisibleXScaleRef.current();
   }, [minTime, maxTime, data]);
   // A rebuilt chart needs the range again once uplot-react is done (#585).
-  const markCreated = useAfterChartCreate(applyXRange);
+  const markCreated = useAfterChartCreate(() => {
+    applyVisibleXScaleRef.current();
+  });
 
   useLayoutEffect(() => subscribeChartScale((minMs, maxMs) => {
     applyXScaleRef.current(minMs, maxMs);

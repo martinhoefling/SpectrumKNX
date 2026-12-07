@@ -962,19 +962,18 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
 
   // Re-pin via our scale helper (brush window + axis plot). Layout covers
   // FF-to-now; the effect covers uplot-react setData after view-clipped zoom.
-  const applyXRange = (_u: uPlot | null) => {
-    applyVisibleXScale();
-  };
   useLayoutEffect(() => {
-    applyXRange(plotRef.current);
+    applyVisibleXScale();
   }, [minTime, maxTime, data]);
   // uplot-react setData runs in useEffect (after layout). Re-pin so a
   // view-clipped resample cannot leave x on the sample extent.
   useEffect(() => {
-    applyXRange(plotRef.current);
+    applyVisibleXScale();
   }, [minTime, maxTime, data]);
   // A rebuilt chart needs the range again once uplot-react is done (#585).
-  const markCreated = useAfterChartCreate(applyXRange);
+  const markCreated = useAfterChartCreate(() => {
+    applyVisibleXScale();
+  });
 
   useLayoutEffect(() => subscribeChartScale((minMs, maxMs) => {
     applyXScaleRef.current(minMs, maxMs);
