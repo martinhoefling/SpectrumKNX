@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useRef, useLayoutEffect, useState, useMe
 import UplotReact from 'uplot-react';
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
+import { useAfterChartCreate } from '../hooks/useAfterChartCreate';
 import type { ChartBucket } from '../hooks/useChartData';
 import { useThemeTick } from '../hooks/useTheme';
 import { useRightSideHover } from '../hooks/useRightSideHover';
@@ -959,15 +960,21 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
     plotRef.current = null;
   };
 
-  useLayoutEffect(() => {
+  // Re-pin via our scale helper (brush window + axis plot). Layout covers
+  // FF-to-now; the effect covers uplot-react setData after view-clipped zoom.
+  const applyXRange = (_u: uPlot | null) => {
     applyVisibleXScale();
+  };
+  useLayoutEffect(() => {
+    applyXRange(plotRef.current);
   }, [minTime, maxTime, data]);
-
   // uplot-react setData runs in useEffect (after layout). Re-pin so a
   // view-clipped resample cannot leave x on the sample extent.
   useEffect(() => {
-    applyVisibleXScale();
+    applyXRange(plotRef.current);
   }, [minTime, maxTime, data]);
+  // A rebuilt chart needs the range again once uplot-react is done (#585).
+  const markCreated = useAfterChartCreate(applyXRange);
 
   useLayoutEffect(() => subscribeChartScale((minMs, maxMs) => {
     applyXScaleRef.current(minMs, maxMs);
@@ -1218,7 +1225,7 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
                key=series list: uplot-react recreates on options change using a
                stale data ref when series count grows in the same commit — leaving
                a blank plot until the next setData. Remount with matching refs. */}
-           <UplotReact key={seriesAddresses.join('|')} options={options} data={data} resetScales={autoFollow} onCreate={handleCreate} onDelete={handleDelete} />
+           <UplotReact key={seriesAddresses.join('|')} options={options} data={data} resetScales={autoFollow} onCreate={u => { handleCreate(u); markCreated(u); }} onDelete={handleDelete} />
         </div>}
         {/* Right edge of the plot; the current-value band lies beyond it. */}
         {!flowBand && bandMode !== 'chart' && (

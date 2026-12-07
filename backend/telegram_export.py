@@ -11,7 +11,8 @@ from __future__ import annotations
 import csv
 import io
 import re
-from datetime import UTC
+from datetime import UTC, datetime, tzinfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from knx_telegram_store import StoredTelegram
 from knx_telegram_store.formats import RawTelegramRecord
@@ -68,12 +69,16 @@ def stored_to_record(telegram: StoredTelegram) -> RawTelegramRecord | None:
     return RawTelegramRecord(timestamp=timestamp, service="L_Data.ind", raw_data=raw)
 
 
-# ── CSV (#522) ──────────────────────────────────────────────────────────────
+# ── CSV (#522, #537) ────────────────────────────────────────────────────────
 # Columns of the CSV export, keyed by the field of the API telegram dict
-# (``api._build_telegram_response``). Kept in sync with the frontend's
+# (``api._build_telegram_response``) or by a derived column (``date``,
+# ``time``, ``delta_ms``). Kept in sync with the frontend's
 # ``utils/telegramCsv.ts``, which exports the telegram list's current view.
 CSV_COLUMNS: list[tuple[str, str]] = [
     ("timestamp", "timestamp"),
+    ("date", "date"),
+    ("time", "time"),
+    ("delta_ms", "delta_ms"),
     ("source_address", "source"),
     ("source_name", "source_name"),
     ("target_address", "target"),
@@ -92,6 +97,8 @@ CSV_DELIMITERS = {"comma": ",", "semicolon": ";"}
 
 # Columns holding a number that a spreadsheet should read as one.
 _CSV_NUMBER_COLUMNS = {"value_formatted", "value_numeric"}
+# Columns holding a KNX address, which Excel would read as a date.
+_CSV_ADDRESS_COLUMNS = {"source_address", "target_address"}
 # A leading decimal, alone or followed by a unit: "22.2", "22.2 °C".
 _DECIMAL = re.compile(r"^(-?\d+)\.(\d+)(?=\s|$)")
 
@@ -112,35 +119,90 @@ def _decimal_comma(value: object) -> object:
     return value
 
 
-def _csv_cell(row: dict, key: str) -> object:
-    if key == "dpt":
-        main, sub = row.get("dpt_main"), row.get("dpt_sub")
-        if main is None:
+def _excel_text(value: object) -> object:
+    """An address as an Excel text formula (``="1/1/5"``), for ';'-separated CSV (#537).
+
+    Excel reads "1/1/5" and "1.1.5" as dates; a formula yielding the string
+    keeps them as text."""
+    return f'="{value}"' if isinstance(value, str) and value else value
+
+
+def csv_timezone(name: str | None) -> tzinfo:
+    """The zone for the date and time columns; raises ValueError for an unknown name."""
+    if not name or name == "UTC":
+        return UTC
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError) as err:
+        raise ValueError(f"unknown time zone: {name}") from err
+
+
+def _as_utc(value: datetime) -> datetime:
+    return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+class CsvWriter:
+    """Writes the CSV export page by page.
+
+    ``date`` and ``time`` are the timestamp in ``tz`` (the browser's zone,
+    so a spreadsheet shows wall-clock time); ``delta_ms`` is the time since
+    the previous row of the file in whole milliseconds, carried across pages.
+    With ';' decimals use a comma and addresses are written as Excel text
+    (#537)."""
+
+    def __init__(self, delimiter: str = ",", tz: tzinfo = UTC) -> None:
+        self.delimiter = delimiter
+        self.tz = tz
+        self._excel = delimiter == ";"
+        self._previous: datetime | None = None
+
+    def header(self) -> str:
+        """The header line, prefixed with a UTF-8 BOM so Excel detects the encoding."""
+        buf = io.StringIO()
+        csv.writer(buf, delimiter=self.delimiter).writerow(label for _, label in CSV_COLUMNS)
+        return "\ufeff" + buf.getvalue()
+
+    def rows(self, rows: list[dict]) -> str:
+        """CSV lines for API telegram dicts, without a header."""
+        buf = io.StringIO()
+        writer = csv.writer(buf, delimiter=self.delimiter)
+        for row in rows:
+            writer.writerow(self._cell(row, key) for key, _ in CSV_COLUMNS)
+            self._advance(row)
+        return buf.getvalue()
+
+    def _advance(self, row: dict) -> None:
+        value = row.get("timestamp")
+        if isinstance(value, datetime):
+            self._previous = _as_utc(value)
+
+    def _cell(self, row: dict, key: str) -> object:
+        timestamp = row.get("timestamp")
+        stamp = _as_utc(timestamp) if isinstance(timestamp, datetime) else None
+        if key == "timestamp":
+            return stamp.isoformat() if stamp else ("" if timestamp is None else timestamp)
+        if key in ("date", "time"):
+            if stamp is None:
+                return ""
+            local = stamp.astimezone(self.tz)
+            if key == "date":
+                return local.date().isoformat()
+            time = f"{local:%H:%M:%S}.{local.microsecond // 1000:03d}"
+            return time.replace(".", ",") if self._excel else time
+        if key == "delta_ms":
+            if stamp is None or self._previous is None:
+                return ""
+            return abs(round((stamp - self._previous).total_seconds() * 1000))
+        if key == "dpt":
+            main, sub = row.get("dpt_main"), row.get("dpt_sub")
+            if main is None:
+                return ""
+            return f"{main}.{sub:03d}" if sub is not None else str(main)
+        value = row.get(key)
+        if value is None:
             return ""
-        return f"{main}.{sub:03d}" if sub is not None else str(main)
-    value = row.get(key)
-    if key == "timestamp" and hasattr(value, "isoformat"):
-        return value.astimezone(UTC).isoformat() if value.tzinfo else value.isoformat()
-    return "" if value is None else value
-
-
-def csv_header(delimiter: str = ",") -> str:
-    """The CSV header line, prefixed with a UTF-8 BOM so Excel detects the encoding."""
-    buf = io.StringIO()
-    csv.writer(buf, delimiter=delimiter).writerow(label for _, label in CSV_COLUMNS)
-    return "\ufeff" + buf.getvalue()
-
-
-def csv_rows(rows: list[dict], delimiter: str = ",") -> str:
-    """CSV lines for API telegram dicts, without a header.
-
-    With ';' decimals are written with a comma (#537)."""
-    buf = io.StringIO()
-    writer = csv.writer(buf, delimiter=delimiter)
-    comma = delimiter == ";"
-    for row in rows:
-        writer.writerow(
-            _decimal_comma(cell) if comma and key in _CSV_NUMBER_COLUMNS else cell
-            for key, cell in ((key, _csv_cell(row, key)) for key, _ in CSV_COLUMNS)
-        )
-    return buf.getvalue()
+        if self._excel and key in _CSV_NUMBER_COLUMNS:
+            return _decimal_comma(value)
+        if self._excel and key in _CSV_ADDRESS_COLUMNS:
+            return _excel_text(value)
+        return value

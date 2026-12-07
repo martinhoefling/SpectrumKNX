@@ -168,14 +168,14 @@ def test_export_csv(mock_query):
     assert ".csv" in response.headers["content-disposition"]
     lines = response.content.decode("utf-8-sig").splitlines()
     assert lines[0] == (
-        "timestamp;source;source_name;target;target_name;type;direction;dpt;dpt_name;value;value_numeric;unit;raw"
+        "timestamp;date;time;delta_ms;source;source_name;target;target_name;type;direction;dpt;dpt_name;"
+        "value;value_numeric;unit;raw"
     )
-    row = lines[1].split(";")
-    assert row[0] == "2026-03-05T00:00:00+00:00"
-    assert row[1] == "1.0.18"
+    row = next(csv.reader([lines[1]], delimiter=";"))
+    assert row[:5] == ["2026-03-05T00:00:00+00:00", "2026-03-05", "00:00:00,000", "", '="1.0.18"']
     # a delimiter inside a name is quoted
     assert '"Aktor; Küche"' in lines[1]
-    assert "2/4/61" in lines[1] and "5.001" in lines[1] and "0x00c8" in lines[1]
+    assert '="2/4/61"' in row and "5.001" in row and "0x00c8" in row
     assert len(lines) == 2
 
 
@@ -216,9 +216,92 @@ def test_export_csv_decimal_comma_with_semicolon(mock_query, delimiter, value_ce
     cells = dict(zip(header, row, strict=True))
     assert cells["value"] == value_cell
     assert cells["value_numeric"] == numeric_cell
-    # addresses and the timestamp keep their dots
-    assert cells["source"] == "1.1.5" and cells["target"] == "1/1/5"
+    # the ISO timestamp keeps its dots
     assert cells["timestamp"] == "2026-03-05T00:00:00+00:00"
+
+
+def _stored(timestamp: datetime, source: str = "1.1.5", destination: str = "1/1/5") -> StoredTelegram:
+    return StoredTelegram(
+        timestamp=timestamp,
+        source=source,
+        destination=destination,
+        telegramtype="GroupValueWrite",
+        direction="Incoming",
+        dpt_main=1,
+        dpt_sub=1,
+        payload=True,
+        value=1.0,
+        raw_data="01",
+    )
+
+
+def _csv_cells(body: bytes, delimiter: str) -> list[dict[str, str]]:
+    rows = list(csv.reader(io.StringIO(body.decode("utf-8-sig")), delimiter=delimiter))
+    return [dict(zip(rows[0], row, strict=True)) for row in rows[1:]]
+
+
+@pytest.mark.parametrize(
+    "delimiter,sep,source,target",
+    [("semicolon", ";", '="1.1.5"', '="1/1/5"'), ("comma", ",", "1.1.5", "1/1/5")],
+)
+@patch("database.store.query", new_callable=AsyncMock)
+def test_export_csv_addresses_as_excel_text(mock_query, delimiter, sep, source, target):
+    """Excel reads "1.1.5" and "1/1/5" as dates; ';'-separated CSV writes them as text formulas (#537)."""
+    mock_query.return_value = TelegramQueryResult(
+        telegrams=[_stored(datetime(2026, 3, 5, tzinfo=UTC))], total_count=1, limit_reached=False
+    )
+    response = client.get(f"/api/export?format=csv&delimiter={delimiter}")
+    [cells] = _csv_cells(response.content, sep)
+    assert cells["source"] == source and cells["target"] == target
+    # the raw line quotes the formula RFC-4180 style, which Excel unquotes to ="1.1.5"
+    if delimiter == "semicolon":
+        assert '"=""1.1.5"""' in response.text
+
+
+@patch("database.store.query", new_callable=AsyncMock)
+def test_export_csv_date_time_delta_columns(mock_query):
+    """date/time are wall-clock time in the requested zone; delta_ms spans pages (#537)."""
+    pages = [
+        TelegramQueryResult(
+            telegrams=[
+                _stored(datetime(2026, 3, 28, 22, 59, 59, 500_000, tzinfo=UTC)),
+                _stored(datetime(2026, 3, 28, 23, 0, 0, 750_400, tzinfo=UTC)),
+            ],
+            total_count=3,
+            limit_reached=True,
+        ),
+        # after the switch to summer time (CEST, UTC+2)
+        TelegramQueryResult(
+            telegrams=[_stored(datetime(2026, 3, 29, 1, 0, 2, 750_000, tzinfo=UTC))],
+            total_count=3,
+            limit_reached=False,
+        ),
+    ]
+    mock_query.side_effect = pages
+    body = client.get("/api/export?format=csv&delimiter=comma&tz=Europe/Berlin").content
+    rows = _csv_cells(body, ",")
+    assert [(r["date"], r["time"], r["delta_ms"]) for r in rows] == [
+        ("2026-03-28", "23:59:59.500", ""),
+        ("2026-03-29", "00:00:00.750", "1250"),
+        ("2026-03-29", "03:00:02.750", "7202000"),
+    ]
+    assert rows[0]["timestamp"] == "2026-03-28T22:59:59.500000+00:00"
+
+
+@patch("database.store.query", new_callable=AsyncMock)
+def test_export_csv_time_uses_decimal_comma_with_semicolon(mock_query):
+    mock_query.return_value = TelegramQueryResult(
+        telegrams=[_stored(datetime(2026, 3, 5, 12, 0, 0, 5_000, tzinfo=UTC))], total_count=1, limit_reached=False
+    )
+    [cells] = _csv_cells(client.get("/api/export?format=csv&delimiter=semicolon").content, ";")
+    # without tz the columns are UTC
+    assert cells["date"] == "2026-03-05" and cells["time"] == "12:00:00,005"
+
+
+@patch("database.store.query", new_callable=AsyncMock)
+def test_export_rejects_unknown_time_zone(mock_query):
+    assert client.get("/api/export?format=csv&tz=Mars/Olympus").status_code == 400
+    assert client.get("/api/export?format=csv&tz=../etc/passwd").status_code == 400
 
 
 def test_decimal_comma_leaves_text_alone():

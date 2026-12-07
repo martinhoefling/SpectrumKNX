@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useRef, useLayoutEffect, useState, useMe
 import UplotReact from 'uplot-react';
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
+import { useAfterChartCreate } from '../hooks/useAfterChartCreate';
 import type { ChartBucket } from '../hooks/useChartData';
 import { useThemeTick } from '../hooks/useTheme';
 import { useRightSideHover } from '../hooks/useRightSideHover';
@@ -1592,16 +1593,21 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
 
   // Apply the caller's x-range after uPlot has the latest data. A live brush
   // gesture owns the scale until it commits — props can lag a frame behind.
-  useLayoutEffect(() => {
+  // Prefer applyVisibleXScale (y-facet + setScale guards); wrap for #585.
+  const applyXRange = (_u: uPlot | null) => {
     applyVisibleXScale();
+  };
+  useLayoutEffect(() => {
+    applyXRange(plotRef.current);
   }, [minTime, maxTime, data]);
-
   // uplot-react setData runs in useEffect (after layout). Re-pin so a
   // view-clipped resample cannot leave x on the sample extent while the
   // TimeBrush still shows the selected window.
   useEffect(() => {
-    applyVisibleXScale();
+    applyXRange(plotRef.current);
   }, [minTime, maxTime, data]);
+  // A rebuilt chart needs the range again once uplot-react is done (#585).
+  const markCreated = useAfterChartCreate(applyXRange);
 
   useLayoutEffect(() => subscribeChartScale((minMs, maxMs) => {
     yScaleRef.current.minTime = minMs;
@@ -1775,7 +1781,7 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
              key=series list: uplot-react recreates on options change using a
              stale data ref when series count grows in the same commit — leaving
              a blank plot until the next setData. Remount with matching refs. */}
-         <UplotReact key={seriesAddresses.join('|')} options={options} data={data} resetScales={autoFollow} onCreate={handleCreate} onDelete={handleDelete} />
+         <UplotReact key={seriesAddresses.join('|')} options={options} data={data} resetScales={autoFollow} onCreate={u => { handleCreate(u); markCreated(u); }} onDelete={handleDelete} />
 
          {!isBinary && (
            <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 6 }}>

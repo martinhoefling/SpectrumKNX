@@ -1,5 +1,35 @@
 # Changelog
 
+## 2.0.0-beta.18
+
+### Added
+
+- **New workspace: filter sets, Focus panel and telegram table** (by @devTabSel). The monitor
+  is laid out as Filter | content | Focus, each panel collapsible on its own:
+  - Several filter sets combine with OR between sets and AND within a set, so e.g. lighting
+    *or* HVAC can be watched side by side.
+  - The rebuilt telegram table has quick-info and quick-filter bars and a buffer overview.
+  - The new Focus panel lists targets and sources.
+  - (#579)
+- **Workspace tabs and independent charts** (by @devTabSel):
+  - Monitor, Send, Settings and Building Structure are workspace tabs.
+  - Visualization charts are independent of each other and can be grouped.
+  - Lists, trees and filters share one click model: Plain replaces, Ctrl/Cmd adds, Shift selects
+    a range, Alt runs the action.
+  - (#583)
+- **CSV export for Excel**: with `;`, addresses are written as text, so Excel no longer turns
+  them into dates. New `date`, `time` and `delta_ms` columns give the wall-clock time and the gap
+  to the previous row (#537).
+
+### Fixed
+
+- **Visualization: curves and time axis vanished** after a data or series update, until
+  Linear/Dots was toggled. A rebuilt chart now gets its time range again (#585).
+- **Quick filter**: patterns with characters like `( ) .` were rewritten as a regex on every
+  reload (#582).
+- **Shared links** no longer overwrite your own chart selection. The legend filter icon works
+  while the master filter is off, and Back/Forward restores Last Seen (#584).
+
 ## 2.0.0-beta.17
 
 ### Fixed
