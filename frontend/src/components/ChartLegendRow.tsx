@@ -80,6 +80,13 @@ interface ChartLegendRowProps {
   onRowHover?: (seriesIdx: number, hovering: boolean) => void;
   /** Stable selection targets key for memo (avoids fresh `actionTargets` arrays). */
   actionTargetsKey?: string;
+  /**
+   * Selected icons sit with their right edge this far in from the row's right
+   * edge, then stick out to the left over the GA name. 0 on a metric chart,
+   * whose legend already ends at the y-scale. On binary, scenes, and events
+   * this is the placeholder between the names and the plot.
+   */
+  actionSeamPx?: number;
 }
 
 /** Last pointer position, so a list change can hit-test a cursor that did not move. */
@@ -172,8 +179,16 @@ export function legendBarHeight(showValue: boolean): number {
   return legendStackHeight(showValue) + BAR_SLACK;
 }
 
-/** Unselected hover icons sit this far in from the legend edge. Selected icons stay flush. */
+/** Unselected hover icons sit this far in from the legend edge. Selected icons stay on the seam. */
 const HOVER_ICON_INSET = 8;
+
+/**
+ * Opaque stand-in for the chart card under a selected icon strip: the row
+ * wash, the card, the sheet, and the glass panel, over the solid page color.
+ */
+function legendIconCover(wash: string): string {
+  return `linear-gradient(${wash}, ${wash}), linear-gradient(var(--bg-inset), var(--bg-inset)), linear-gradient(var(--bg-tag), var(--bg-tag)), linear-gradient(var(--bg-panel), var(--bg-panel)), var(--bg-dark)`;
+}
 
 /** Same accent wash for every GA — hover is stronger, selection a dimmer echo. */
 export const LEGEND_HOVER_BG = 'color-mix(in srgb, var(--accent-primary) 28%, transparent)';
@@ -194,10 +209,10 @@ type LegendRail = {
 const LegendRailContext = React.createContext<LegendRail | null>(null);
 
 /**
- * One icon column for every GA in a chart legend. Icons sit on the legend's
- * right edge (the y-scale, or the divider when there is no scale) while the
- * names fit. When the divider is too tight, selected and hovered GAs share
- * one wider strip drawn over the plot.
+ * One icon column for every GA in a chart legend. Selected icons are
+ * right-aligned on the seam — the y-scale, or the placeholder between the
+ * names and the plot — and drawn leftward over the GA name. When the divider
+ * is too tight, an unselected hover shares one wider strip drawn over the plot.
  */
 export function LegendActionRail({ children }: { children: ReactNode }) {
   const reports = useRef(new Map<string, RailReport>());
@@ -240,6 +255,7 @@ const ChartLegendRowInner: React.FC<ChartLegendRowProps> = ({
   dptMain, dptSub, focusColored = false, highlighted = false, selected = false,
   onHoverChange, onSelect, actions, actionTargets, listKey, alignEnd = false, hug = false, showValue = true, style,
   busValue, busDpt, busFacetMode, onBusFacetModeChange, seriesIdx, onRowHover,
+  actionSeamPx = 0,
 }) => {
   const targetName = useMonitorTargetName();
   const [hovered, setHovered] = useState(false);
@@ -306,6 +322,7 @@ const ChartLegendRowInner: React.FC<ChartLegendRowProps> = ({
   const [neededPx, setNeededPx] = useState(0);
   const [rowWidth, setRowWidth] = useState(0);
   const dockable = !!actions && !hug && !alignEnd;
+  const seamPx = dockable ? Math.max(0, actionSeamPx) : 0;
   const iconsPinned = selected || sendOpen;
   const active = hovered || iconsPinned;
   const tight = dockable && rowWidth > 0 && neededPx > rowWidth + 1;
@@ -331,7 +348,9 @@ const ChartLegendRowInner: React.FC<ChartLegendRowProps> = ({
       }
       const box = text.getBoundingClientRect();
       const nameLeft = box.left - row.getBoundingClientRect().left;
-      const room = row.clientWidth - nameLeft;
+      // Icons live in the plot column past the seam, so the name may use the
+      // full legend width once that placeholder is reserved.
+      const room = row.clientWidth - nameLeft - seamPx;
       // An inline span reports scrollWidth 0; its box is the real text width.
       const textWidth = Math.max(text.scrollWidth, Math.ceil(box.width));
       const next: 'open' | 'icons-hidden' | 'truncated' = textWidth <= room - LEGEND_BUTTON_STRIP + 1
@@ -349,7 +368,7 @@ const ChartLegendRowInner: React.FC<ChartLegendRowProps> = ({
     const ro = new ResizeObserver(measure);
     ro.observe(row);
     return () => ro.disconnect();
-  }, [dockable, name]);
+  }, [dockable, name, seamPx]);
 
   useLayoutEffect(() => {
     if (!reportRail || !dockable) return;
@@ -634,9 +653,11 @@ const ChartLegendRowInner: React.FC<ChartLegendRowProps> = ({
               height: NAME_LINE,
               lineHeight: `${NAME_LINE}px`,
               boxSizing: 'border-box',
-              paddingRight: (!selected && hot && dockable) || showDock
-                ? LEGEND_BUTTON_STRIP + hoverIconInset
-                : undefined,
+              paddingRight: iconsPinned
+                ? (seamPx > 0 ? seamPx : undefined)
+                : ((!selected && hot && dockable) || showDock)
+                  ? LEGEND_BUTTON_STRIP + hoverIconInset
+                  : undefined,
             }}
           >
             <span data-legend-name-text="">{name}</span>
@@ -646,9 +667,10 @@ const ChartLegendRowInner: React.FC<ChartLegendRowProps> = ({
               className="legend-ga-actions"
               data-legend-actions="1"
               data-legend-actions-dock=""
+              data-legend-actions-cover={iconsPinned ? '' : undefined}
               style={{
                 position: 'absolute',
-                right: hoverIconInset,
+                right: iconsPinned ? seamPx : hoverIconInset,
                 top: 0,
                 zIndex: 2,
                 display: 'flex',
@@ -658,6 +680,9 @@ const ChartLegendRowInner: React.FC<ChartLegendRowProps> = ({
                 height: NAME_LINE,
                 width: LEGEND_BUTTON_STRIP,
                 pointerEvents: 'auto',
+                // Same washes as the chart card, on an opaque base, so the
+                // strip hides the GA name it overlaps.
+                background: iconsPinned ? legendIconCover(wash) : undefined,
               }}
             >
               <LegendActionButtons
@@ -866,6 +891,7 @@ function legendRowPropsEqual(a: ChartLegendRowProps, b: ChartLegendRowProps): bo
     && a.onRowHover === b.onRowHover
     && a.actions === b.actions
     && (a.actionTargetsKey ?? '') === (b.actionTargetsKey ?? '')
+    && (a.actionSeamPx ?? 0) === (b.actionSeamPx ?? 0)
   );
 }
 

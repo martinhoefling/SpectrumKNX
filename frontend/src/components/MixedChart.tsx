@@ -1718,6 +1718,7 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
       <OverflowScrollport
         ref={legendSelection.rootRef}
         active={plotFillsCard}
+        alignVerticalThumbTo="[data-legend-list]"
         tabIndex={embedded ? undefined : -1}
         data-legend-list=""
         onMouseDownCapture={embedded ? undefined : legendSelection.onMouseDownCapture}

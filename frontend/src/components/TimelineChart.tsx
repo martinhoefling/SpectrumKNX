@@ -98,6 +98,11 @@ interface TimelineChartProps {
   /** Left gutter shared with the other charts on screen, so all time axes
    * start at the same column. Defaults to this chart's own label gutter. */
   leftGutter?: number;
+  /**
+   * Empty slot between the GA names and the plot, matching the metrics
+   * y-scale. The legend scrollbar hangs into this slot.
+   */
+  scalePlaceholderPx?: number;
   /** Send / filter / focus / visualize / last-seen for each legend row. */
   legendActions?: LegendListActions;
   /** Show each row's current state in the band right of the plot. On while
@@ -208,7 +213,7 @@ export const TimelineChart: React.FC<TimelineChartProps> = (props) => {
 
 const TimelineChartPlot: React.FC<TimelineChartProps> = ({
   bucket, minTime, maxTime, showDots, showVlines = true, autoFollow = false, onZoomRangeChange, onResumeLive, onTimeClick, onMarkedDotClick,
-  leftGutter, showCurrentValueBand = false, legendActions,
+  leftGutter, scalePlaceholderPx = 0, showCurrentValueBand = false, legendActions,
   markedKeys, markedDots, markColorIndices, collapseKey, heightKey, locked, onToggleLock, headerExtra, onFoldPeers, foldSync,
   groupBy = 'none', onGroupByChange, embedded = false, sectionSep = false,
   showLegend = true, legendPlace = 'left', strokeColors, plainLegendDots = false, showLegendSwatch = true, showTimeAxis = true, bandMode,
@@ -1011,6 +1016,8 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
         ref={lanesScrollRef}
         active={pinTimeAxis}
         data-chart-scroll={pinTimeAxis ? '' : undefined}
+        alignVerticalThumbTo="[data-legend-list]"
+        thumbSeamTo="[data-legend-seam]"
         frameStyle={pinTimeAxis ? { flex: '1 1 auto', minHeight: 0, minWidth: 0 } : undefined}
         style={pinTimeAxis ? {
           display: 'flex',
@@ -1068,6 +1075,20 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
           zIndex: legendOver ? 13 : 10,
           outline: 'none',
         }}>
+          {scalePlaceholderPx > 0 && legendPlace === 'left' && !flowBand && (
+            <div
+              data-legend-seam=""
+              aria-hidden
+              style={{
+                position: 'absolute',
+                top: 0,
+                bottom: 0,
+                left: `calc(100% - ${scalePlaceholderPx}px)`,
+                width: 0,
+                pointerEvents: 'none',
+              }}
+            />
+          )}
           <LegendActionRail>
           {series.map((s, sIdx) => {
             // Idle: value at the right TB handle / live edge (`maxTime`).
@@ -1109,6 +1130,7 @@ const TimelineChartPlot: React.FC<TimelineChartProps> = ({
                 actions={legendActions}
                 actionTargets={legendSelection.targetsFor(s.address)}
                 actionTargetsKey={legendSelection.targetsFor(s.address).join('\0')}
+                actionSeamPx={scalePlaceholderPx > 0 && legendPlace === 'left' && !flowBand ? scalePlaceholderPx : 0}
                 listKey={seriesAddresses.join('\0')}
                 busValue={view}
                 busDpt={s.dpt}

@@ -2,6 +2,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, test, vi } from 'vitest';
 import { ChartLegendRow, LegendActionRail } from './ChartLegendRow';
+import { LEGEND_BUTTON_STRIP } from '../utils/chartGutter';
 import { useLegendListSelection } from '../hooks/useLegendListSelection';
 import type { LegendListActions } from './legendListActions';
 import type { ToggleGesture } from '../utils/toggleClick';
@@ -237,7 +238,54 @@ describe('ChartLegendRow actions', () => {
       expect(dock).toBeTruthy();
       expect(dock.style.right).toBe('0px');
       expect(dock.style.justifyContent).toBe('flex-end');
+      expect(dock.style.background).toContain('var(--bg-dark)');
+      const name = row.querySelector('[data-legend-name]') as HTMLElement;
+      expect(name.style.paddingRight).toBe('');
       expect(flyoutIn()).toBeNull();
+    } finally {
+      rect.mockRestore();
+      client.mockRestore();
+      scroll.mockRestore();
+    }
+  });
+
+  test('selected icons sit on the placeholder seam and cover the GA name to the left', () => {
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const left = this.hasAttribute('data-legend-name-text') ? 28 : 0;
+      return { left, top: 4, right: left, bottom: 4, width: 0, height: 15, x: left, y: 4, toJSON() { return {}; } } as DOMRect;
+    });
+    const client = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(400);
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute('data-legend-name-text') ? 40 : 0;
+    });
+    const actions: LegendListActions = {
+      filterTargets: [],
+      visualizedGas: ['1/1/1'],
+      onFilter: vi.fn(),
+      onVisualize: vi.fn(),
+    };
+    try {
+      render(
+        <ChartLegendRow
+          address="1/1/1"
+          name="1/1/1"
+          color="#fff"
+          value="1"
+          selected
+          actions={actions}
+          actionSeamPx={72}
+        />,
+      );
+      const row = screen.getByText('1/1/1').closest('[data-legend-row]')!;
+      const dock = row.querySelector('[data-legend-actions-dock]') as HTMLElement;
+      const name = row.querySelector('[data-legend-name]') as HTMLElement;
+      expect(dock).toHaveAttribute('data-legend-actions-cover');
+      expect(dock.style.background).toContain('var(--bg-dark)');
+      expect(dock.style.right).toBe('72px');
+      expect(dock.style.justifyContent).toBe('flex-end');
+      expect(dock.style.width).toBe(`${LEGEND_BUTTON_STRIP}px`);
+      // The name runs up to the seam. The strip hangs left from there and covers it.
+      expect(name.style.paddingRight).toBe('72px');
     } finally {
       rect.mockRestore();
       client.mockRestore();
@@ -336,6 +384,7 @@ describe('ChartLegendRow actions', () => {
       const docks = [...document.querySelectorAll('[data-legend-actions-dock]')] as HTMLElement[];
       expect(docks).toHaveLength(2);
       expect(docks.every(dock => dock.style.right === '0px')).toBe(true);
+      expect(docks.every(dock => dock.style.background.includes('var(--bg-dark)'))).toBe(true);
       expect(document.querySelector('[data-legend-cover]')).toBeNull();
       const name = screen.getByText('much-longer-name').closest('[data-legend-name]')!;
       fireEvent.mouseEnter(name);

@@ -1,8 +1,9 @@
 /**
- * Legend-first wheel chaining for the visualization chart stack:
- * scroll the GA list under the pointer until it hits an edge, then the page;
- * as the page moves, the next chart's list takes over without repositioning
- * the mouse.
+ * Wheel chaining for the visualization chart stack.
+ * Over the GA names (left of the scale / placeholder seam), scroll that list
+ * until it hits an edge, then the page. Over the plot, scale, or placeholder,
+ * scroll the page only. As the page moves, the next chart's GA column takes
+ * over without repositioning the mouse.
  *
  * Wheel application goes through {@link applyWheelScrollY} so high-res devices
  * (Surface Dial, precision trackpads) accumulate sub-pixel deltas instead of
@@ -54,6 +55,21 @@ export function findChartGaScrollport(chart: HTMLElement): HTMLElement | null {
   return null;
 }
 
+/**
+ * True when `clientX` lies over the GA names, not the y-scale / placeholder
+ * seam or the plot. Binary, scenes, and events mark that seam with
+ * `[data-legend-seam]`; metrics legends already end at the scale.
+ */
+export function pointerInLegendColumn(chart: HTMLElement, clientX: number): boolean {
+  const legend = chart.querySelector<HTMLElement>('[data-legend-list]');
+  if (!legend) return false;
+  const { left, right } = legend.getBoundingClientRect();
+  if (!(right > left) || clientX < left || clientX > right) return false;
+  const seam = legend.querySelector<HTMLElement>('[data-legend-seam]');
+  if (!seam) return true;
+  return clientX <= seam.getBoundingClientRect().left;
+}
+
 export function chartUnderPoint(root: HTMLElement, clientX: number, clientY: number): HTMLElement | null {
   if (typeof document === 'undefined' || typeof document.elementFromPoint !== 'function') return null;
   const hit = document.elementFromPoint(clientX, clientY);
@@ -75,7 +91,7 @@ export function applyVizWheelChain(
   if (e.deltaY === 0) return 'none';
 
   const chart = chartUnderPoint(root, e.clientX, e.clientY);
-  if (chart) {
+  if (chart && pointerInLegendColumn(chart, e.clientX)) {
     const gaPort = findChartGaScrollport(chart);
     if (gaPort) {
       const dy = wheelDeltaYPx(e, gaPort.clientHeight);

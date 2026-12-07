@@ -6,6 +6,7 @@ import {
   chartUnderPoint,
   findChartGaScrollport,
   isVerticallyScrollable,
+  pointerInLegendColumn,
   wheelDeltaYPx,
 } from './vizWheelChain';
 
@@ -81,6 +82,7 @@ describe('applyVizWheelChain', () => {
     const chart = document.createElement('div');
     chart.setAttribute('data-viz-chart', '');
     const legend = scrollPort({ 'data-legend-list': '' }, { client: 100, scroll: 250, top: 0 });
+    legend.getBoundingClientRect = () => new DOMRect(0, 0, 80, 100);
     chart.appendChild(legend);
     root.appendChild(chart);
     document.body.appendChild(root);
@@ -95,6 +97,59 @@ describe('applyVizWheelChain', () => {
 
     legend.scrollTop = 150; // at end
     expect(applyVizWheelChain(root, { clientX: 10, clientY: 10, deltaY: 40, deltaMode: 0 })).toBe('page');
+    expect(root.scrollTop).toBe(40);
+  });
+
+  test('wheel over the plot scrolls the window, not the GA list', () => {
+    const root = scrollPort({ 'data-testid': 'visualization-chart-area' }, { client: 200, scroll: 800 });
+    const chart = document.createElement('div');
+    chart.setAttribute('data-viz-chart', '');
+    const legend = scrollPort({ 'data-legend-list': '' }, { client: 100, scroll: 250, top: 0 });
+    legend.getBoundingClientRect = () => new DOMRect(0, 0, 40, 100);
+    chart.appendChild(legend);
+    root.appendChild(chart);
+    document.body.appendChild(root);
+    stubElementFromPoint(chart);
+
+    expect(applyVizWheelChain(root, { clientX: 80, clientY: 10, deltaY: 40, deltaMode: 0 })).toBe('page');
+    expect(legend.scrollTop).toBe(0);
+    expect(root.scrollTop).toBe(40);
+  });
+
+  test('pointerInLegendColumn stops at the scale / placeholder seam', () => {
+    const chart = document.createElement('div');
+    const legend = document.createElement('div');
+    legend.setAttribute('data-legend-list', '');
+    legend.getBoundingClientRect = () => new DOMRect(0, 0, 120, 80);
+    const seam = document.createElement('div');
+    seam.setAttribute('data-legend-seam', '');
+    seam.getBoundingClientRect = () => new DOMRect(80, 0, 0, 80);
+    legend.appendChild(seam);
+    chart.appendChild(legend);
+
+    expect(pointerInLegendColumn(chart, 40)).toBe(true);
+    expect(pointerInLegendColumn(chart, 80)).toBe(true);
+    expect(pointerInLegendColumn(chart, 100)).toBe(false);
+    expect(pointerInLegendColumn(chart, 130)).toBe(false);
+  });
+
+  test('wheel over the placeholder right of the seam scrolls the window', () => {
+    const root = scrollPort({ 'data-testid': 'visualization-chart-area' }, { client: 200, scroll: 800 });
+    const chart = document.createElement('div');
+    chart.setAttribute('data-viz-chart', '');
+    const legend = scrollPort({ 'data-legend-list': '' }, { client: 100, scroll: 250, top: 0 });
+    legend.getBoundingClientRect = () => new DOMRect(0, 0, 120, 100);
+    const seam = document.createElement('div');
+    seam.setAttribute('data-legend-seam', '');
+    seam.getBoundingClientRect = () => new DOMRect(80, 0, 0, 100);
+    legend.appendChild(seam);
+    chart.appendChild(legend);
+    root.appendChild(chart);
+    document.body.appendChild(root);
+    stubElementFromPoint(chart);
+
+    expect(applyVizWheelChain(root, { clientX: 100, clientY: 10, deltaY: 40, deltaMode: 0 })).toBe('page');
+    expect(legend.scrollTop).toBe(0);
     expect(root.scrollTop).toBe(40);
   });
 

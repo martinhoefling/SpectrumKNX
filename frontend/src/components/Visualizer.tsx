@@ -63,6 +63,7 @@ import {
   maxOpenPlotGutter,
   scaleAndLegendFloor,
   gaNameGutter,
+  metricAxisWidth,
 } from '../utils/chartGutter';
 import { hiddenAddressesInChart, seriesHiddenRevision, subscribeSeriesHidden } from '../utils/legendVisibility';
 import { CLICK_SLOP, RIGHT_VALUE_BAND } from '../utils/chartPointer';
@@ -1246,6 +1247,16 @@ export const Visualizer: React.FC<VisualizerProps> = ({
     const needed = gaNameGutter(gutterBuckets);
     return embed || gutterBuckets.length === 0 ? needed : needed + LEFT_EDGE_ICON_SLOT;
   }, [gutterBuckets, embed]);
+  // Legend boxes sit 4px in from the card. The y-scale (and the matching
+  // empty slot on binary / scenes / events) is the rest of the way to the plot.
+  const scalePlaceholderPx = useMemo(() => {
+    let axis = 0;
+    for (const bucket of gutterBuckets) {
+      if (bucket.isBinary || bucket.isEvents || bucket.isScenes) continue;
+      axis = Math.max(axis, metricAxisWidth(bucket.series, bucket.unit));
+    }
+    return Math.max(0, axis - 4);
+  }, [gutterBuckets]);
 
   const legendSearchNarrows = useMemo(() => {
     if (!legendSearch.trim()) return false;
@@ -1668,6 +1679,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
         onZoomRangeChange={onZoom} onResumeLive={resumeLive} onTimeClick={handleTimeClick}
         onMarkedDotClick={bare ? undefined : handleMarkedDotClick}
         leftGutter={bare ? undefined : leftGutter}
+        scalePlaceholderPx={bare ? undefined : scalePlaceholderPx}
         legendActions={bare ? undefined : legendActions}
         showCurrentValueBand={bare ? frame?.band !== 'chart' : true}
         markedKeys={bare ? undefined : markedKeys}
@@ -1693,6 +1705,7 @@ export const Visualizer: React.FC<VisualizerProps> = ({
         onTimeClick={handleTimeClick}
         onMarkedDotClick={bare ? undefined : handleMarkedDotClick}
         leftGutter={bare ? undefined : leftGutter}
+        scalePlaceholderPx={bare ? undefined : scalePlaceholderPx}
         legendActions={bare ? undefined : legendActions}
         showCurrentValueBand={bare ? frame?.band !== 'chart' : true}
         markedKeys={bare ? undefined : markedKeys}
