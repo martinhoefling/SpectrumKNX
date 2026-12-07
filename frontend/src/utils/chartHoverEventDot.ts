@@ -31,7 +31,7 @@ export function precedingRealColumnIdx(
 export function markedDotTimeSecAtColumn(
   address: string,
   colIdx: number,
-  xs: readonly number[],
+  xs: ArrayLike<number>,
   timestampsMs: readonly number[],
   key: string | null | undefined,
   markedDots: readonly MarkedDotSpec[],

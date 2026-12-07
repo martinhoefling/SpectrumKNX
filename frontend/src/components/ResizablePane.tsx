@@ -58,7 +58,8 @@ export function filterStatusSeamFill(color: string): string {
 }
 
 /** Hard status edge thickness — always 1px so orange on/off cannot shift layout. */
-export function filterStatusSeamThickness(_color: string): number {
+export function filterStatusSeamThickness(_color?: string): number {
+  void _color;
   return 1;
 }
 

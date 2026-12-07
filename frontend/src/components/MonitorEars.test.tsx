@@ -555,7 +555,7 @@ describe('MonitorEars', () => {
     const onSelect = vi.fn((id: string) => {
       catalog = { ...catalog, activeViewId: id };
     });
-    const onReorder = vi.fn((dragId: string, _overId: string, _side: string) => {
+    const onReorder = vi.fn((dragId: string) => {
       // App parks the target first after Visualization — keep catalog in sync.
       const rest = catalog.views.filter(v => !v.fixed && v.id !== dragId);
       const moved = catalog.views.find(v => v.id === dragId)!;

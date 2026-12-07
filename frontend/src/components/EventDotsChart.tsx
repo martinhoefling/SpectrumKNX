@@ -32,6 +32,7 @@ import { fitShareInsets, labelGutterWidth, legendContentWidth } from '../utils/c
 import { useLiveGutterPlot, type LiveGutterLayout } from '../hooks/useLiveGutterPlot';
 import { cssLiveGutter, cssLiveGutterMinus } from '../utils/liveGutterCss';
 import { observeContentBox } from '../utils/observeContentBox';
+import { scheduleOnNextFrame } from '../utils/scheduleOnNextFrame';
 import { TEXT_TONE, type TextTone } from '../utils/chartChrome';
 import type { ChartBandMode, LegendPlace } from '../utils/viewUrl';
 import {
@@ -252,8 +253,33 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
   const { hoverIdx, hoverTime, commitHover, clearHoverTime } = usePacedChartHover();
   const [hotSeriesIdx, setHotSeriesIdx] = useState(-1);
   const hotSeriesIdxRef = useRef(-1);
+  const pendingHotSeriesIdxRef = useRef<number | null>(null);
   const legendHoverIdxRef = useRef(-1);
   const pointerOverRef = useRef(false);
+  // Stable identity so scheduleOnNextFrame coalesces bursts into one job.
+  const flushHotSeriesIdxJob = useRef(() => {
+    const next = pendingHotSeriesIdxRef.current;
+    if (next == null) return;
+    pendingHotSeriesIdxRef.current = null;
+    setHotSeriesIdx(prev => (prev === next ? prev : next));
+  }).current;
+  const hoverRedrawJob = useRef(() => {
+    plotRef.current?.redraw(false);
+  }).current;
+  const paceHotSeriesIdx = (hot: number) => {
+    hotSeriesIdxRef.current = hot;
+    if (import.meta.env.MODE === 'test') {
+      setHotSeriesIdx(prev => (prev === hot ? prev : hot));
+      return;
+    }
+    pendingHotSeriesIdxRef.current = hot;
+    scheduleOnNextFrame(flushHotSeriesIdxJob);
+  };
+  const clearHotSeriesIdxNow = () => {
+    pendingHotSeriesIdxRef.current = null;
+    hotSeriesIdxRef.current = -1;
+    setHotSeriesIdx(prev => (prev === -1 ? prev : -1));
+  };
   const targetColors = useTargetColors();
   const series = bucket.series;
   const seriesAddresses = useMemo(() => series.map(s => s.address), [series]);
@@ -357,11 +383,9 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
 
   const clearGaHighlight = () => {
     legendHoverIdxRef.current = -1;
-    const hadLane = hotSeriesIdxRef.current !== -1;
-    if (hadLane) {
-      hotSeriesIdxRef.current = -1;
-      setHotSeriesIdx(-1);
-      plotRef.current?.redraw();
+    // Legend wash only — canvas rings do not depend on the hot lane.
+    if (hotSeriesIdxRef.current !== -1 || pendingHotSeriesIdxRef.current != null) {
+      clearHotSeriesIdxNow();
     }
   };
 
@@ -383,9 +407,8 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
     legendHoverIdxRef.current = hovering ? sIdx : -1;
     // Dots do not change size on legend hover, and the row paints its own wash.
     // Skip the chart redraw and the list re-render while the pointer crosses rows.
-    if (hovering && hotSeriesIdxRef.current !== -1) {
-      hotSeriesIdxRef.current = -1;
-      setHotSeriesIdx(-1);
+    if (hovering && (hotSeriesIdxRef.current !== -1 || pendingHotSeriesIdxRef.current != null)) {
+      clearHotSeriesIdxNow();
     }
   };
   setLegendRowHoverRef.current = setLegendRowHover;
@@ -546,12 +569,15 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
       : '';
     const hotChanged = hotSeriesIdxRef.current !== hot;
     const eventChanged = hoverEventKeyRef.current !== eventKey;
-    if (hotChanged) {
-      hotSeriesIdxRef.current = hot;
-      setHotSeriesIdx(hot);
+    // Legend wash is React-only; pace lane jumps to one paint per frame.
+    if (hotChanged) paceHotSeriesIdx(hot);
+    // Rings snap to preceding telegrams — redraw only when that set changes,
+    // and coalesce setCursor storms into one paint per frame.
+    if (eventChanged) {
+      hoverEventKeyRef.current = eventKey;
+      if (import.meta.env.MODE === 'test') plotRef.current?.redraw(false);
+      else scheduleOnNextFrame(hoverRedrawJob);
     }
-    if (eventChanged) hoverEventKeyRef.current = eventKey;
-    if (hotChanged || eventChanged) plotRef.current?.redraw(false);
   };
 
   // A click on an event dot. Rows share the plot's height evenly, as drawn below.
@@ -736,7 +762,7 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
           );
 
           // Hover: ring centered on the last real/marked event at or before the cursor.
-          if ((u.cursor.left ?? -1) >= 0) {
+          if ((u.cursor?.left ?? -1) >= 0) {
             paintPrecedingEventHover(u, ctx, {
               seriesCount,
               realAt: i => realRef.current[i],
@@ -855,8 +881,10 @@ const EventDotsChartPlot: React.FC<EventDotsChartProps> = ({
   const applyXScaleRef = useRef<(minMs: number, maxMs: number) => void>(() => {});
   applyXScaleRef.current = (minMs, maxMs) => {
     const scale = { min: minMs / 1000, max: maxMs / 1000 };
-    plotRef.current?.setScale('x', scale);
-    axisPlotRef.current?.setScale('x', scale);
+    const plot = plotRef.current;
+    if (plot && typeof plot.setScale === 'function') plot.setScale('x', scale);
+    const axis = axisPlotRef.current;
+    if (axis && typeof axis.setScale === 'function') axis.setScale('x', scale);
   };
 
   const applyVisibleXScaleRef = useRef<() => void>(() => {});

@@ -7,13 +7,13 @@
  * yet at the hovered time. This always resolves to the preceding telegram
  * instead (#391).
  */
-export function floorDataIdx(xs: readonly number[], val: number): number {
-  if (xs.length === 0 || xs[0] > val) return -1;
+export function floorDataIdx(xs: ArrayLike<number>, val: number): number {
+  if (xs.length === 0 || xs[0]! > val) return -1;
   let lo = 0;
   let hi = xs.length - 1;
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1;
-    if (xs[mid] <= val) lo = mid;
+    if (xs[mid]! <= val) lo = mid;
     else hi = mid - 1;
   }
   return lo;
@@ -24,12 +24,12 @@ export function floorDataIdx(xs: readonly number[], val: number): number {
  * to the earlier point. Used to find the telegram dot under a click, where
  * the nearest point is wanted, unlike the hover legend above.
  */
-export function nearestDataIdx(xs: readonly number[], val: number): number {
+export function nearestDataIdx(xs: ArrayLike<number>, val: number): number {
   if (xs.length === 0) return -1;
   const before = floorDataIdx(xs, val);
   if (before < 0) return 0;
   if (before === xs.length - 1) return before;
-  return val - xs[before] <= xs[before + 1] - val ? before : before + 1;
+  return val - xs[before]! <= xs[before + 1]! - val ? before : before + 1;
 }
 
 /**

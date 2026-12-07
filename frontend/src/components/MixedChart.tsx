@@ -58,8 +58,13 @@ import {
 } from '../utils/chartHeight';
 import { observeContentBox } from '../utils/observeContentBox';
 import { cursorFloorDataIdx, floorDataIdx } from '../utils/chartCursor';
-import { markedDotTimeSecAtColumn, paintPrecedingEventHover } from '../utils/chartHoverEventDot';
+import {
+  markedDotTimeSecAtColumn,
+  paintPrecedingEventHover,
+  precedingEventHoverKey,
+} from '../utils/chartHoverEventDot';
 import { getChartLive, isChartScaleLive, subscribeChartScale } from '../utils/chartLiveScale';
+import { scheduleOnNextFrame } from '../utils/scheduleOnNextFrame';
 import {
   columnHidesNormalDot,
   drawMarkedDotsFromSpecs,
@@ -614,13 +619,13 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
   /** True only while the pointer is over this card — synced uPlot cursors must not highlight other cards. */
   const pointerOverRef = useRef(false);
   /** Series redrawn last (above others) after uPlot's normal series pass. */
-  const topDrawIdxsRef = useRef<number[]>([]);
+  const topDrawIdxsRef = useRef<ReadonlyArray<number>>([]);
   const emphasisCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const emphasisPaintRef = useRef<(u: uPlot) => void>(() => {});
   /** Lines within this many px of the nearest hit count as stacked under the cursor. */
   const OVERLAP_PX = 10;
 
-  const sameHotIdxs = (a: number[], b: number[]) =>
+  const sameHotIdxs = (a: ReadonlyArray<number>, b: ReadonlyArray<number>) =>
     a.length === b.length && a.every((v, i) => v === b[i]);
 
   /** Line width / z-order: a set colour, or the legend row under the pointer. */
@@ -712,7 +717,7 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
     }
     // Ring on the last real/marked event at or before the cursor (visible only).
     // centerAt must match drawMarkedDots / uPlot points so the ring stays concentric.
-    if (pointerOverRef.current && (u.cursor.left ?? -1) >= 0) {
+    if (pointerOverRef.current && (u.cursor?.left ?? -1) >= 0) {
       const xs = u.data[0] as number[];
       paintPrecedingEventHover(u, ctx, {
         seriesCount: series.length,
@@ -765,6 +770,19 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
     }
     const hoverIdxs = onLegendRow ? [legendHoverIdxRef.current] : [];
     paintSeriesEmphasis(mergeEmphasisIdxs(), hoverIdxs);
+  };
+  const syncLegendEmphasisRef = useRef(syncLegendEmphasis);
+  syncLegendEmphasisRef.current = syncLegendEmphasis;
+  // Stable identity so scheduleOnNextFrame coalesces setCursor storms.
+  const flushLegendEmphasisJob = useRef(() => {
+    syncLegendEmphasisRef.current();
+  }).current;
+  const schedulePlotLegendEmphasis = () => {
+    if (import.meta.env.MODE === 'test') {
+      syncLegendEmphasisRef.current();
+      return;
+    }
+    scheduleOnNextFrame(flushLegendEmphasisJob);
   };
 
   // mouseleave of one row and mouseenter of the next run in one turn. One
@@ -878,6 +896,7 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
    
   syncHoverCursorDotsRef.current = syncHoverCursorDots;
 
+  const hoverEventKeyRef = useRef('');
   const writeLegend = (u: uPlot) => {
     syncHoverCursorDotsRef.current(u);
     const hovering = !isRightSideHoverActive() && (u.cursor.left ?? -1) >= 0;
@@ -891,12 +910,14 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
     if (!overThisCard) {
       plotHoverIdxsRef.current = [];
       if (legendHoverIdxRef.current >= 0) legendHoverIdxRef.current = -1;
+      if (hoverEventKeyRef.current !== '') hoverEventKeyRef.current = '';
       syncLegendEmphasis();
       return;
     }
     // Legend-row hover owns the wash; plot cursor fills it otherwise.
     if (legendHoverIdxRef.current >= 0) {
       plotHoverIdxsRef.current = [];
+      if (hoverEventKeyRef.current !== '') hoverEventKeyRef.current = '';
       syncLegendEmphasis();
       return;
     }
@@ -922,10 +943,21 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
         hot.sort((a, b) => a - b);
       }
     }
-    if (!sameHotIdxs(plotHoverIdxsRef.current, hot)) {
-      plotHoverIdxsRef.current = hot;
-    }
-    syncLegendEmphasis();
+    const eventKey = hovering
+      ? precedingEventHoverKey(
+        u,
+        series.length,
+        i => series[i]?.real,
+        i => isSeriesHidden(series[i]?.address ?? '', hideScope),
+      )
+      : '';
+    const hotChanged = !sameHotIdxs(plotHoverIdxsRef.current, hot);
+    const eventChanged = hoverEventKeyRef.current !== eventKey;
+    if (hotChanged) plotHoverIdxsRef.current = hot;
+    if (eventChanged) hoverEventKeyRef.current = eventKey;
+    // Rings + legend wash only move when the hit set / preceding event changes.
+    // Coalesce setCursor storms into one paint per frame.
+    if (hotChanged || eventChanged) schedulePlotLegendEmphasis();
   };
 
   // A click on a telegram dot. Without dots there is nothing to hit.
@@ -1503,8 +1535,11 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
     if (minMs == null || maxMs == null) return;
     yScaleRef.current.minTime = minMs;
     yScaleRef.current.maxTime = maxMs;
-    plotRef.current?.setScale('x', { min: minMs / 1000, max: maxMs / 1000 });
-    if (plotRef.current && !live) syncYFacetOverlayRef.current(plotRef.current);
+    const plot = plotRef.current;
+    if (plot && typeof plot.setScale === 'function') {
+      plot.setScale('x', { min: minMs / 1000, max: maxMs / 1000 });
+    }
+    if (plot && !live) syncYFacetOverlayRef.current(plot);
   };
 
   const handleCreate = (u: uPlot) => {

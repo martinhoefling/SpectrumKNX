@@ -257,24 +257,28 @@ export type UseChartDataOptions = {
 };
 
 /** Survives Visualizer unmount so returning to the charts skips the matrix walk. */
-let chartDataCache: {
-  telegrams: Telegram[];
-  selectedTargets: string[];
-  dptOverrides: Record<string, string>;
-  maxColumns: number;
-  view0: number | null;
-  view1: number | null;
-  result: ChartDataResult;
-} | null = null;
+const chartDataCache: {
+  current: {
+    telegrams: Telegram[];
+    selectedTargets: string[];
+    dptOverrides: Record<string, string>;
+    maxColumns: number;
+    view0: number | null;
+    view1: number | null;
+    result: ChartDataResult;
+  } | null;
+} = { current: null };
 
 /**
  * Last metric/binary column times per bucket unit. Reused so live telegrams do
  * not reshuffle history inside the same view (false live-edge diagonals).
  */
-let envelopeSticky: {
-  key: string;
-  columns: Map<string, number[]>;
-} | null = null;
+const envelopeSticky: {
+  current: {
+    key: string;
+    columns: Map<string, number[]>;
+  } | null;
+} = { current: null };
 
 function envelopeStickyKey(
   selectedTargets: string[],
@@ -287,7 +291,7 @@ function envelopeStickyKey(
 
 /** Test helper: drop sticky columns between cases that share the same view key. */
 export function resetChartDataEnvelopeSticky(): void {
-  envelopeSticky = null;
+  envelopeSticky.current = null;
 }
 
 export function useChartData(
@@ -303,7 +307,7 @@ export function useChartData(
   const view0 = view?.[0] ?? null;
   const view1 = view?.[1] ?? null;
   return useMemo(() => {
-    const cached = chartDataCache;
+    const cached = chartDataCache.current;
     if (
       cached
       && cached.telegrams === telegrams
@@ -316,19 +320,19 @@ export function useChartData(
       return cached.result;
     }
     const store = (result: ChartDataResult): ChartDataResult => {
-      chartDataCache = { telegrams, selectedTargets, dptOverrides, maxColumns, view0, view1, result };
+      chartDataCache.current = { telegrams, selectedTargets, dptOverrides, maxColumns, view0, view1, result };
       return result;
     };
     if (selectedTargets.length === 0 || telegrams.length === 0) {
-      envelopeSticky = null;
+      envelopeSticky.current = null;
       return store({ buckets: [], minTime: null, maxTime: null, addressToUnit: {} });
     }
 
     const stickyKey = envelopeStickyKey(selectedTargets, maxColumns, view0, view1);
-    if (!envelopeSticky || envelopeSticky.key !== stickyKey) {
-      envelopeSticky = { key: stickyKey, columns: new Map() };
+    if (!envelopeSticky.current || envelopeSticky.current.key !== stickyKey) {
+      envelopeSticky.current = { key: stickyKey, columns: new Map() };
     }
-    const stickyColumns = envelopeSticky.columns;
+    const stickyColumns = envelopeSticky.current.columns;
 
     // Decode an untyped GA's raw payload with its chosen datatype, if any.
     const overrideValue = (t: Telegram): number | null => {

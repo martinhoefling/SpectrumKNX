@@ -239,7 +239,7 @@ const ChartLegendRowInner: React.FC<ChartLegendRowProps> = ({
   address, name, color, showSwatch = true, clip = true, value, valueTitle, rowRef, onToggle, hidden = false, toggleTitle,
   dptMain, dptSub, focusColored = false, highlighted = false, selected = false,
   onHoverChange, onSelect, actions, actionTargets, listKey, alignEnd = false, hug = false, showValue = true, style,
-  busValue, busDpt, busFacetMode, onBusFacetModeChange, seriesIdx, onRowHover, actionTargetsKey,
+  busValue, busDpt, busFacetMode, onBusFacetModeChange, seriesIdx, onRowHover,
 }) => {
   const targetName = useMonitorTargetName();
   const [hovered, setHovered] = useState(false);

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useId, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { applyFitKeepTotalWidth } from './fitTelegramColumnWidth';
 import { MIN_CHART_HEIGHT } from './chartHeight';
 import { CLICK_SLOP } from './chartPointer';
@@ -105,7 +105,16 @@ export function useChartHeightFit(opts: {
   current: () => number;
   content: () => number;
   apply: (height: number) => void;
-}): { key: string; onDoubleClick: (e: ReactMouseEvent) => void } {
+}): {
+  key: string;
+  onDoubleClick: (e: {
+    altKey: boolean;
+    ctrlKey: boolean;
+    metaKey: boolean;
+    preventDefault(): void;
+    stopPropagation(): void;
+  }) => void;
+} {
   const anon = useId();
   const key = opts.heightKey ?? anon;
   const slotRef = useRef(opts);
