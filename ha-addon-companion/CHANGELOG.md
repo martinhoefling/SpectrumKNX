@@ -1,5 +1,293 @@
 # Changelog
 
+## 2.0.0-beta.18
+
+### Fixed
+
+- **Home Assistant 2026.11 and later**: the stable Companion app could not read `telegrams.db` ("fromisoformat: argument must be str"), because Home Assistant now stores the timestamps as integers. The stable Companion app now ships the same version as the beta channel, which reads both formats (#593).
+
+### Changes from the beta channel since 2.0.0-beta.6
+
+#### 2.0.0-beta.18
+
+##### Added
+
+- **New workspace: filter sets, Focus panel and telegram table** (by @devTabSel). The monitor
+  is laid out as Filter | content | Focus, each panel collapsible on its own:
+  - Several filter sets combine with OR between sets and AND within a set, so e.g. lighting
+    *or* HVAC can be watched side by side.
+  - The rebuilt telegram table has quick-info and quick-filter bars and a buffer overview.
+  - The new Focus panel lists targets and sources.
+  - (#579)
+- **Workspace tabs and independent charts** (by @devTabSel):
+  - Monitor, Send, Settings and Building Structure are workspace tabs.
+  - Visualization charts are independent of each other and can be grouped.
+  - Lists, trees and filters share one click model: Plain replaces, Ctrl/Cmd adds, Shift selects
+    a range, Alt runs the action.
+  - (#583)
+- **CSV export for Excel**: with `;`, addresses are written as text, so Excel no longer turns
+  them into dates. New `date`, `time` and `delta_ms` columns give the wall-clock time and the gap
+  to the previous row (#537).
+
+##### Fixed
+
+- **Visualization: curves and time axis vanished** after a data or series update, until
+  Linear/Dots was toggled. A rebuilt chart now gets its time range again (#585).
+- **Quick filter**: patterns with characters like `( ) .` were rewritten as a regex on every
+  reload (#582).
+- **Shared links** no longer overwrite your own chart selection. The legend filter icon works
+  while the master filter is off, and Back/Forward restores Last Seen (#584).
+
+#### 2.0.0-beta.17
+
+##### Fixed
+
+- **Binary States Timeline: lowest bar cut off**: the chart was 30 px shorter than its rows, so
+  the bottom bar was clipped. On HiDPI screens the bars are now also drawn at full height and
+  line up with the names next to them (#536).
+
+#### 2.0.0-beta.16
+
+##### Added
+
+- **Building structure: folders as in ETS**: communication objects now sit in the channels *and*
+  folders ETS shows, e.g. *Groups → G1, Kitchen → Behaviour* on a DALI gateway, instead of one
+  flat list per channel. A folder has its own target filter button; the search opens the folders
+  down to the match (#296).
+- **Building structure: trades (Gewerke)**: when the ETS project uses trades, a *Locations |
+  Trades* switch shows the trades tree with its devices, plus the devices in no trade. A trade
+  filters its devices as sources, or their group addresses as targets (#420).
+- **History Search: load around a time point**: enter one time, to the second, and an offset
+  before and after it (remembered, default −1 h / +30 min). *Load Around Time Point* loads that
+  window and centers the list on the time (#566).
+
+##### Changed
+
+- **Δt context is remembered**: the before/after values of the Time-Delta-Context are kept for
+  new browser windows (#530).
+- **CSV with `;` uses decimal commas**: numbers in the value columns are written as `22,5`, so
+  German Excel no longer reads them as dates (#537).
+
+##### Fixed
+
+- **Gap in the telegram list after the computer slept**: closing a laptop's lid could mark the
+  whole sleep as already loaded, so neither reconnecting nor loading history filled the gap. The
+  time is now fetched from the database; windows wrongly marked by earlier versions are refetched
+  once.
+- **Filter pane scrollbar**: the resize handle no longer covers the scrollbar, so the scrollbar
+  can be grabbed again (#533).
+
+#### 2.0.0-beta.15
+
+##### Changed
+
+- **DPT values by name**: 1-, 2- and 4-bit values show the names of their DPT subtype (up/down,
+  true/false, direction and step code) instead of a generic on/off (#545).
+- **Composite DPT values** (e.g. 3.007 dimming, 18.001 scene control, 232.600 RGB) are shown as
+  `red 1, green 2, blue 3` instead of an internal representation (#548).
+- **One look for values and event types** in the table and the overlays (#551).
+- **Smoother live list**: pausing, resuming and scrolling while telegrams arrive feed new rows in
+  a few at a time instead of jumping to the live edge, and the live list keeps up with busy buses
+  (#554, #563).
+- **Storage library `knx-telegram-store` 0.16.0** (#561).
+
+##### Fixed
+
+- **Live pill count**: the jump-to-live pill counts only telegrams newer than the newest one on
+  screen and stays hidden while the list follows live (#546).
+
+#### 2.0.0-beta.14
+
+##### Fixed
+
+- **DPT 2.x values**: 1-bit controlled values (DPT 2.x, e.g. 2.001 switch control) are shown as
+  e.g. *on (control)* (#534).
+
+#### 2.0.0-beta.13
+
+##### Added
+
+- **CSV export**: the info bar of the telegram list (ⓘ in the column header) has a *CSV* button
+  that downloads exactly the rows of the current view, with all filters, the Quick Filter and the
+  Δt context applied. *Import / Export* can also export the database as CSV next to ETS6 XML,
+  with `;` or `,` as separator (#522).
+- **Binary timeline: click a GA name** in the legend of the binary timeline or events chart to
+  add it to the target filter and jump to its newest telegrams in the list (#521).
+
+##### Changed
+
+- **Binary timeline: full GA names**: the label column grows with the longest GA name (up to
+  280 px) instead of cutting names after about 17 characters; hovering a name shows it in full
+  with its address. *On*/*Off* is written in the visible part of a bar (#521).
+- **Storage library `knx-telegram-store` 0.15.2**.
+
+##### Fixed
+
+- **Δt context with the Quick Filter**: the Quick Filter removed the context rows around its
+  matches again. Quick Filter matches now anchor the Time-Delta-Context like main-filter matches,
+  in the Group Monitor and in History Search (#520).
+
+#### 2.0.0-beta.12
+
+##### Added
+
+- **Colour per target filter**: every group address in the *Active filters* list has a colour
+  swatch. Telegrams to a coloured address get a bar in that colour on the left of the row, in the
+  Group Monitor and in History Search. Colours are remembered in the browser (#509).
+- **Building Structure: tick devices and hide the rest**: tick devices, then *Only ticked* shows
+  just those devices with their rooms opened, so a sender and a receiver sit directly under each
+  other. *Untick all* brings the whole building back (#505).
+- **Warning when KNX Data Secure keys are missing**: with a secure tunnel but no loaded keyring
+  (file or password missing), Data Secure group telegrams are dropped silently by the bus library.
+  The log now says so when connecting; a stale keyring password is removed when a keyring is uploaded
+  without one (#513).
+
+##### Changed
+
+- **Bus outages are reported once**: while the gateway is unreachable, the log no longer gets two
+  lines per reconnect attempt (about 57,000 a day). An outage is logged when it starts, as a
+  reminder every 10 minutes, and when the connection is restored, with its duration (#504).
+- **Storage library `knx-telegram-store` 0.15.1**: reads Home Assistant's telegram database both
+  before and after Home Assistant converts it to the new, smaller format (shipped with a coming
+  Home Assistant release). Until Home Assistant has converted it, the add-on logs at start that
+  the database needs a migration only its owner may run; reading works regardless.
+
+##### Fixed
+
+- **Licence in the package metadata**: declared as GPL-3.0, like the repository; it said MIT.
+
+#### 2.0.0-beta.11
+
+##### Added
+
+- **Resizable charts**: drag the bottom edge of a metric chart in the visualization to change its
+  height; double-click resets it. The height is remembered per chart (#185).
+
+##### Changed
+
+- **Play / pause sits with the buffer actions** in the header, next to clear and load history, so
+  it can be reached from every panel (#374).
+- **Last Seen Values is live or frozen**: live shows each matching telegram as it arrives, without
+  the former 10-second refresh; frozen keeps the list and shows how many newer telegrams are
+  waiting (#374).
+
+##### Fixed
+
+- **Password-protected ETS project could not be uploaded** in the Windows and Debian packages
+  ("Incorrect password or invalid file"): the stored password is now read when `KNX_PROJECT_PATH`
+  is set (#502).
+- **Debian package**: the service failed to start because `greenlet` was missing; 2.0.0-beta.10
+  shipped without a `.deb` for that reason (#498).
+- **Home Assistant**: the "more information" link under the add-on description now works (#499).
+
+#### 2.0.0-beta.10
+
+##### Added
+
+- **HTTP API for automations**: `POST /api/v1/knx/write` and `/api/v1/knx/read` let scripts,
+  Node-RED or any other system write to and read from the bus. Versioned and kept stable, with its
+  own token (Settings → *API token*, or `AUTH_API_TOKEN`) that opens these two endpoints and
+  nothing else. See section 12 of `DEPLOYMENT.md` (#156).
+- **Browser Back / Forward** steps through filters, panels and tabs.
+- **Switch single active filters off and on** without removing them: each entry in the *Active
+  filters* list has a checkbox, and the badge shows how many are applied (#437).
+- **Reorder the telegram list's columns** by dragging their headers; the order is remembered.
+- **Last value in the Write-to-Bus panel**: every row shows what was last seen on its group
+  address, updated live (#439).
+- **Jump to the previous / next marked row** from the marks pill (#442).
+- **Max. message rate** in the info bar: the busiest second of the current view (#441).
+- **Telegram counts in History Search's filter tree**, as in the Group Monitor (#446).
+- **Resizable side panes**: drag the edge of the filter and targets panes (#447).
+
+##### Changed
+
+- **Time-Delta-Context can be limited to single messages**: the Δt toggle now has an explicit
+  "all" state (the default, as before). Switched to "none", only the rows you flag pull in their
+  neighbours (#319).
+- **All visualization charts share one left gutter**, so their time axes line up.
+- **The filter on/off switch in History Search** works like the one in the Group Monitor (#436).
+- **The selected row stays in place** while the list reloads or the Time-Delta-Context is toggled
+  (#435).
+- **Light theme**: readable contrast for the header bar, status texts, telegram types and
+  direction labels, warnings and errors, and the date picker (#438).
+- **Docs**: Unraid container template in the deployment guide (#466).
+
+##### Fixed
+
+- **The health check and other small queries got slower as the database grew**; the store now picks
+  the requested rows before resolving their names (knx-telegram-store 0.14.1, #480).
+- **Companion add-on**: warns when Home Assistant's telegram database still uses the pre-UTC
+  timestamp format, instead of showing shifted times (#462).
+- **Visualization**: the Targets pane no longer shows a close button that did nothing.
+
+#### 2.0.0-beta.8
+
+##### Added
+
+- **Automatic PostgreSQL 18 migration.** The add-on now runs PostgreSQL 18 and migrates an existing
+  PostgreSQL 15 database automatically on first start. The migration copies rather than moves: the
+  original cluster is untouched until the new one is in place, and is then kept as
+  `/data/postgres.old-15` for you to delete once satisfied — it is never removed automatically. If
+  there is not enough free space for a second copy, or anything else goes wrong, the add-on changes
+  nothing and refuses to start with an explanation rather than coming up with an empty database
+  (#432).
+- **Migration tooling for Docker Compose**: a one-shot `docker-compose.migrate.yml` service and a
+  standalone image, plus a documented logical dump/restore route for Alpine-based PostgreSQL images
+  (#432).
+
+##### Changed
+
+- **TimescaleDB 2.29.2** on PostgreSQL 18, up from 2.28.x on PostgreSQL 15.
+- **The add-on image is noticeably larger in this release**, because it carries both PostgreSQL
+  majors so it can migrate. PostgreSQL 15 will be dropped again once the transition is done.
+
+##### Notes
+
+> **Take a Home Assistant backup before updating.** The migration is built to fail safe and is
+> tested against compressed hypertables, but a backup is the only real protection.
+
+- On a large telegram store the migration takes several minutes. The add-on log shows progress —
+  **do not stop the add-on while it runs**.
+- After it completes, `/data/postgres.old-15` still holds the old copy. Delete it to reclaim the
+  space once you are happy everything works.
+- Docker Compose users are **not** migrated automatically: the `db` container is yours. See
+  "PostgreSQL Major Versions & Upgrades" in `DEPLOYMENT.md` before changing the image tag.
+- Kubernetes remains a manual exercise; no tooling is provided.
+
+#### 2.0.0-beta.7
+
+##### Added
+
+- **Beta channel for the Home Assistant add-on**: pre-releases are now published as separate
+  "Spectrum KNX (Beta)" and "Spectrum KNX (HA Companion, Beta)" add-ons, so the stable add-ons
+  no longer push pre-release builds. Install whichever channel you want — not both (#427).
+
+##### Fixed
+
+- **MCP endpoint required a trailing slash**: connecting a client to `http://<host>:8765/mcp`
+  failed with "Method Not Allowed" (and a browser got the web UI instead), because the bare path
+  fell through to the single-page-app route. `/mcp` now redirects to `/mcp/`, so both forms work
+  (#426).
+- **Pre-releases were offered as updates to stable installs**: every 2.0.0 beta was published as
+  an ordinary release, so the update check advertised betas to everyone. Releases are now flagged
+  correctly, and the check only offers versions from the channel you are on — a stable install is
+  never sent to a beta, and a beta install still gets newer betas and, later, the final 2.0.0. The
+  update dialog labels a pre-release as **BETA** (#427).
+- **"Update did nothing" with Docker**: the shipped `docker-compose.yml` now sets
+  `pull_policy: always` on the app service, so a moved tag is actually re-pulled instead of the
+  cached local image being reused (#427).
+
+##### Changed
+
+- **Update notification inside Home Assistant** points at the add-on page instead of suggesting an
+  image pull, detected from the Supervisor environment rather than only from the ingress URL (#427).
+- **MCP `query_telegrams`** now documents that a time range is bounded with `start_time`/`end_time`
+  and that results can be truncated: the tool description spells out `limit_reached` and paging via
+  `next_offset`, so an agent no longer reasons over a silently shortened slice of a busy bus (#428).
+- **Docs**: new "Release Channels (Stable vs Beta)" section in `DEPLOYMENT.md` covering the Docker
+  tag scheme and the add-on channels, plus the correct MCP URL for add-on users (ingress serves the
+  UI only) (#426, #427).
+
 ## 2.0.0-beta.6
 
 ### Added
