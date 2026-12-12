@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { RefreshCw, BarChart2, ChevronDown, ChevronRight } from 'lucide-react';
 import { apiUrl } from '../utils/basePath';
 import { ClearableFieldFrame, FIELD_CLEAR_PAD_RIGHT } from './FieldClearButton';
+import { makeAnyTextMatcher } from '../utils/quickFilter';
 import type { FilterOptions } from '../types/filters';
 
 interface StatEntry {
@@ -47,14 +48,15 @@ interface StatTableProps {
 }
 
 const StatTable: React.FC<StatTableProps> = ({ entries, total, sortKey, sortDir, onSort, searchQuery, entryKind }) => {
-  const q = searchQuery.toLowerCase();
+  const searchActive = searchQuery.trim().length > 0;
+  const match = useMemo(() => makeAnyTextMatcher(searchQuery), [searchQuery]);
   const matches = useCallback(
-    (e: StatEntry) => e.address.toLowerCase().includes(q) || e.name.toLowerCase().includes(q),
-    [q],
+    (e: StatEntry) => match(e.address, e.name),
+    [match],
   );
   const visible = useMemo(
-    () => !q ? entries : entries.filter(e => matches(e) || (e.children?.some(matches) ?? false)),
-    [entries, q, matches],
+    () => !searchActive ? entries : entries.filter(e => matches(e) || (e.children?.some(matches) ?? false)),
+    [entries, searchActive, matches],
   );
   const maxCount = useMemo(() => Math.max(1, ...entries.map(e => e.count)), [entries]);
 
@@ -239,11 +241,10 @@ interface HierarchyRowProps {
 const HierarchyRow: React.FC<HierarchyRowProps> = ({ node, maxCount, total, depth, searchQuery }) => {
   const [open, setOpen] = useState(depth < 1);
   const hasChildren = node.children.length > 0;
-  const q = searchQuery.toLowerCase();
-  const matchesSelf = !q || node.key.toLowerCase().includes(q) || node.label.toLowerCase().includes(q);
-  const matchesAny = matchesSelf || node.children.some(c =>
-    c.key.toLowerCase().includes(q) || c.label.toLowerCase().includes(q)
-  );
+  const searchActive = searchQuery.trim().length > 0;
+  const match = useMemo(() => makeAnyTextMatcher(searchQuery), [searchQuery]);
+  const matchesSelf = !searchActive || match(node.key, node.label);
+  const matchesAny = matchesSelf || node.children.some(c => match(c.key, c.label));
   if (!matchesAny) return null;
 
   const pct = total > 0 ? (node.count / total) * 100 : 0;
@@ -378,7 +379,7 @@ export const StatisticsOverlay: React.FC<StatisticsOverlayProps> = ({
       <div style={{
         display: 'flex', alignItems: 'center', gap: '0.75rem',
         boxSizing: 'border-box', height: 39,
-        padding: '0.45rem 0.85rem 0.35rem',
+        padding: '0.45rem 0 0.35rem',
         flexShrink: 0, minWidth: 0,
         background: 'linear-gradient(var(--bg-panel), var(--bg-panel)), var(--bg-dark)',
       }}>

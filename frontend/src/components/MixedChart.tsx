@@ -1,5 +1,5 @@
 /* eslint-disable react-hooks/refs -- uPlot hooks read the latest series during render */
-import React, { useEffect, useRef, useLayoutEffect, useState, useMemo } from 'react';
+import React, { useCallback, useEffect, useRef, useLayoutEffect, useState, useMemo } from 'react';
 import UplotReact from 'uplot-react';
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
@@ -11,16 +11,16 @@ import { ChartCollapseHeader } from './ChartCollapseHeader';
 import { ChartLockButton } from './ChartLockButton';
 import { ChartGroupSelect } from './ChartGroupSelect';
 import { ChartGroupedShell } from './ChartGroupedShell';
-import { ChartLegendRow } from './ChartLegendRow';
-import { ChartBusValue } from './ChartBusValue';
+import { ChartLegendRow, LegendActionRail, legendBarHeight } from './ChartLegendRow';
+import { OverflowScrollport } from './FloatingScrollArea';
 import { useChartSections } from '../hooks/useChartSections';
 import type { ChartGroupBy, ChartGroupIndex } from '../utils/chartGrouping';
 import type { GroupFoldOpts } from './ChartSectionLabel';
 import { applyShellFold } from '../utils/branchFold';
 import { MetricYFacetLabel } from './MetricYFacetLabel';
 import {
-  ChartHoverPill,
   ChartHoverTimeStrip,
+  chartHoverPillStyle,
   hoverTimeFromCursor,
 } from './ChartHoverTimePill';
 import { allocateChartSeriesColors } from '../utils/seriesColors';
@@ -40,14 +40,33 @@ import {
 } from '../utils/chartColorGroups';
 import { spansMultipleDays, formatAxisTime, formatFullTime } from '../utils/timeFormat';
 import { fitShareInsets, legendContentWidth, metricAxisWidth, metricLegendWidth } from '../utils/chartGutter';
+import { isGutterLive } from '../utils/chartGutterLive';
+import { useLiveGutterPlot, type LiveGutterLayout } from '../hooks/useLiveGutterPlot';
+import { cssLiveGutterMinus } from '../utils/liveGutterCss';
+import { useClearHoverOnBlur } from '../utils/clearHoverOnBlur';
 import {
   readChartCollapsed,
   writeChartCollapsed,
 } from '../utils/chartCollapsed';
-import { clampChartHeight, readChartHeight, writeChartHeight } from '../utils/chartHeight';
+import { CHART_HEIGHT_HANDLE_TITLE, useChartHeightFit, useChartResizeGesture } from '../utils/chartHeightFit';
+import {
+  DEFAULT_CHART_HEIGHT,
+  MAX_CHART_HEIGHT,
+  clampChartSpan,
+  readChartHeight,
+  resolveChartViewport,
+  writeChartHeight,
+} from '../utils/chartHeight';
 import { observeContentBox } from '../utils/observeContentBox';
-import { floorDataIdx } from '../utils/chartCursor';
+import { cursorFloorDataIdx, floorDataIdx } from '../utils/chartCursor';
+import {
+  markedDotTimeSecAtColumn,
+  paintPrecedingEventHover,
+  precedingEventHoverKey,
+} from '../utils/chartHoverEventDot';
 import { getChartLive, isChartScaleLive, subscribeChartScale } from '../utils/chartLiveScale';
+import { scheduleOnNextFrame } from '../utils/scheduleOnNextFrame';
+import { chartPerfTime } from '../devChartPerf';
 import {
   columnHidesNormalDot,
   drawMarkedDotsFromSpecs,
@@ -60,9 +79,9 @@ import {
 } from '../utils/chartMarkedDots';
 import type { MarkColorIndexMap } from '../utils/markColors';
 import { isRightSideHoverActive } from '../utils/rightSideHoverSync';
-import { RIGHT_VALUE_BAND, attachChartPointer, chartCursorSyncKey, pickDotTime, selectedTimeRange } from '../utils/chartPointer';
+import { CURSOR_BIND_NO_DBLCLICK_RESET, RIGHT_VALUE_BAND, attachChartPointer, chartCursorSyncKey, pickDotTime } from '../utils/chartPointer';
 import { thinPlotVlineXs, VLINE_MIN_GAP_CSS } from '../utils/chartVlines';
-import { paintHoldToPlotRightEdge } from '../utils/chartHoldToEdge';
+import { paintHoldToPlotRightEdge, scaleHoldStart, seriesValueAtCursorX } from '../utils/chartHoldToEdge';
 import { groupValueBandMarks, VALUE_BAND_COLOR_DASH_CSS, valueBandColorRuns } from '../utils/chartValueBand';
 import {
   CHART_SERIES_WIDTH_CSS,
@@ -73,6 +92,7 @@ import {
   metricYRangeForVisibleWindow,
   padMetricYRange,
   resolveMetricYView,
+  formatMetricYLabel,
 } from '../utils/metricYScale';
 import {
   buildValueDisplayModes,
@@ -102,6 +122,8 @@ interface MixedChartProps {
   /** Locked against further GAs of this metric (#349). */
   locked?: boolean;
   onToggleLock?: () => void;
+  /** Header control to the right of the lock (chart share). */
+  headerExtra?: React.ReactNode;
   /** Ctrl+fold: apply the new folded state to peer charts in the same outer group. */
   onFoldPeers?: (collapsed: boolean, deep?: boolean) => void;
   /** Bumped when a peer Ctrl-folds; re-read fold prefs. */
@@ -213,6 +235,7 @@ export const MixedChart: React.FC<MixedChartProps> = (props) => {
         onGroupByChange={onGroupByChange}
         locked={locked}
         onToggleLock={onToggleLock}
+        headerExtra={props.headerExtra}
         onFoldPeers={onFoldPeers}
         foldSync={foldSync}
         sections={sections}
@@ -248,7 +271,7 @@ export const MixedChart: React.FC<MixedChartProps> = (props) => {
 
 const MixedChartPlot: React.FC<MixedChartProps> = ({
   bucket, minTime, maxTime, stepped, showDots, showVlines = true, autoFollow = false, onZoomRangeChange, onResumeLive,
-  groupLabel, locked, onToggleLock, onFoldPeers, foldSync, groupBy = 'none', onGroupByChange,
+  groupLabel, locked, onToggleLock, headerExtra, onFoldPeers, foldSync, groupBy = 'none', onGroupByChange,
   onTimeClick, onMarkedDotClick, leftGutter: sharedGutter, heightKey,
   collapseKey,
   embedded = false,
@@ -294,6 +317,7 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
   };
   const containerRef = useRef<HTMLDivElement>(null);
   const plotRef = useRef<uPlot | null>(null);
+  const cursorWorkRef = useRef(0);
   const detachPointerRef = useRef<(() => void) | null>(null);
   const [width, setWidth] = useState(800);
   /** Measured card height. A shared chart fills the iframe with this. */
@@ -338,40 +362,68 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
     [seriesAddresses, colorOf, strokeOf],
   );
 
-  // Chart height (#185): draggable at the bottom edge, remembered per chart.
-  const defaultHeight = isBinary ? Math.max(150, series.length * 50) : 300;
+  // Chart height (#185). Binary lanes fit the legend stack (capped at the
+  // standard height when fresh). Metrics stretch the y-scale to the card, so
+  // the bottom handle may grow freely up to {@link MAX_CHART_HEIGHT}.
+  const defaultHeight = DEFAULT_CHART_HEIGHT;
   const [userHeight, setUserHeight] = useState<number | null>(() => (heightKey ? readChartHeight(heightKey) : null));
-  // A shared card grows with the legend. The window scrolls only when that
-  // card is taller than the viewport — the legend itself has no scrollbar.
-  const legendFit = PLOT_TOP + series.length * 44 + PLOT_BOTTOM
-    + (showTimeAxis && bandMode !== 'right' ? X_AXIS_SIZE : 0) + 8;
-  // A shared chart fills its iframe, so the y-scale grows and shrinks with it.
+  // One legend row plus the binary lane gap. Without the value line the
+  // stack is shorter, so a card that grew to fit the legend can shrink.
+  const legendPitch = legendBarHeight(legendValue) + 4;
+  const axisChrome = (showTimeAxis && bandMode !== 'right' ? X_AXIS_SIZE : 0) + 8;
+  const oneGaHeight = PLOT_TOP + legendPitch + PLOT_BOTTOM + axisChrome;
+  const legendFit = PLOT_TOP + series.length * legendPitch + PLOT_BOTTOM + axisChrome;
+  const legendStack = Math.max(oneGaHeight, legendFit);
+  // Binary: at least the standard plot / legend stack. Metrics: global max so
+  // the handle is not stuck at DEFAULT_CHART_HEIGHT.
+  const stackMax = Math.max(legendStack, defaultHeight);
+  const resizeMax = isBinary ? stackMax : MAX_CHART_HEIGHT;
+  const heightBounds = { min: oneGaHeight, max: resizeMax };
+  const cardHeight = resolveChartViewport(
+    userHeight,
+    oneGaHeight,
+    resizeMax,
+    isBinary ? legendStack : undefined,
+  );
+  const embeddedHeight = frameHeight > 0 ? frameHeight : Math.max(defaultHeight, legendFit);
+  const plotFillsCard = !embedded && !isBinary;
+  // Binary plot tracks the card when few GAs shrink it; otherwise stays at
+  // the standard plot size while a longer legend scrolls inside the card.
   const height = embedded
-    ? (frameHeight > 0 ? frameHeight : Math.max(defaultHeight, legendFit))
-    : (userHeight ?? defaultHeight);
-  const dragRef = useRef<{ startY: number; startHeight: number } | null>(null);
-  const [resizing, setResizing] = useState(false);
-  const handleResizeStart = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-    dragRef.current = { startY: e.clientY, startHeight: height };
-    setResizing(true);
-  };
-  const handleResizeMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    if (!drag) return;
-    setUserHeight(clampChartHeight(drag.startHeight + e.clientY - drag.startY));
-  };
-  const handleResizeEnd = () => {
-    if (!dragRef.current) return;
-    dragRef.current = null;
-    setResizing(false);
-    if (heightKey && userHeight !== null) writeChartHeight(heightKey, userHeight);
-  };
-  const handleResizeReset = () => {
-    setUserHeight(null);
-    if (heightKey) writeChartHeight(heightKey, null);
-  };
+    ? embeddedHeight
+    : plotFillsCard
+      ? cardHeight
+      : Math.min(defaultHeight, cardHeight);
+  const contentHeight = embedded
+    ? embeddedHeight
+    : plotFillsCard
+      ? cardHeight
+      : Math.max(height, legendFit);
+  const viewportHeight = embedded ? contentHeight : cardHeight;
+  const fitContentRef = useRef(legendFit);
+  fitContentRef.current = plotFillsCard ? legendFit : contentHeight;
+  const viewportHeightRef = useRef(viewportHeight);
+  viewportHeightRef.current = viewportHeight;
+  const onFitHeight = useChartHeightFit({
+    enabled: !embedded && !collapsed,
+    heightKey,
+    current: () => viewportHeightRef.current,
+    content: () => fitContentRef.current,
+    apply: (next) => {
+      const height = clampChartSpan(next, oneGaHeight, resizeMax);
+      setUserHeight(height);
+      if (heightKey) writeChartHeight(heightKey, height, heightBounds);
+    },
+  });
+  const resize = useChartResizeGesture({
+    height: () => viewportHeightRef.current,
+    clamp: (next) => clampChartSpan(next, oneGaHeight, resizeMax),
+    onHeight: setUserHeight,
+    onCommit: (height) => {
+      if (heightKey) writeChartHeight(heightKey, height, heightBounds);
+    },
+    onFit: onFitHeight.onDoubleClick,
+  });
   // The tick labels take the right part of the gutter, the legend what is left of it.
   const axisWidth = useMemo(
     () => (showYScale ? metricAxisWidth(series, unit) : 0),
@@ -407,12 +459,28 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
   const rightPad = bandPad + fit.rightLegend;
   const drawValueBand = showCurrentValueBand && bandMode !== 'chart';
   const plotBoxWidth = width;
+  const usesSharedGutter = sharedGutter != null && legendOutsideLeft && showYScale && bandMode == null;
   const legendWidth = legendPlace === 'left'
     ? Math.max(0, plotGutter - axisWidth)
     : fit.rightLegend;
+  const legendListWidthCss = usesSharedGutter && legendPlace === 'left'
+    ? cssLiveGutterMinus(plotGutter, axisWidth)
+    : undefined;
+  const liveGutterLayoutRef = useRef<LiveGutterLayout>({
+    width: 0, legendRight: 0, wantedBand: 0, leftAxisIdx: 1, usesSharedGutter: false,
+  });
+  liveGutterLayoutRef.current = {
+    width,
+    legendRight,
+    wantedBand,
+    leftAxisIdx: 1,
+    usesSharedGutter,
+  };
 
   // Show a date alongside times once the visible range crosses midnight (#281).
-  const multiDay = minTime != null && maxTime != null && spansMultipleDays(minTime, maxTime);
+  // Kept in a ref so a zoom that drops below one day does not remount options.
+  const multiDayRef = useRef(false);
+  multiDayRef.current = minTime != null && maxTime != null && spansMultipleDays(minTime, maxTime);
   // With both ends given, the x-range is the caller's; otherwise uPlot fits it to the data.
   const fixedRange = minTime != null && maxTime != null;
 
@@ -433,8 +501,10 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
   // Width and height are applied on top of these options, the same way the
   // clock edge uses setScale: a resize then resizes the plot instead of
   // rebuilding it.
+  // multiDay stays out of the options identity (read via multiDayRef) so a
+  // zoom that drops below one day does not remount while resetScales is off.
   const structureKey = [
-    isBinary, unit, stepped, showDots, showVlines, themeTick, plotGutter, multiDay, fixedRange,
+    isBinary, unit, stepped, showDots, showVlines, themeTick, plotGutter, fixedRange,
     embedded ? 1 : 0,
     hGrid, vGrid, textTone,
     xAxisSize, rightPad, showYScale,
@@ -535,33 +605,42 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
   const hotSeriesIdxsRef = useRef<number[]>([]);
   /** Shared BusValue facet for legend GAs, y-guide label and y-axis ticks. */
   const [legendFacet, setLegendFacet] = useState<ValueDisplayMode>('decoded');
-  /** HTML overlays sharing {@link MetricYFacetLabel} with the legend facet. */
+  /** HTML y-tick overlays. The cursor guide is a DOM node, not this state. */
   const [yFacetOverlay, setYFacetOverlay] = useState<{
     ticks: { value: number; topCss: number }[];
-    guide: { value: number; topCss: number; place: 'above' | 'below' } | null;
     overLeft: number;
     overTop: number;
     overWidth: number;
     overHeight: number;
   } | null>(null);
+  const yGuideRef = useRef<HTMLDivElement>(null);
   /** Legend row under the pointer (temporary; cleared on leave). */
   const legendHoverIdxRef = useRef(-1);
-  /** Plot-cursor series under the pointer (legend wash only — not line width). */
+  /** Plot-cursor series under the pointer (legend wash + hover stroke overlay). */
   const plotHoverIdxsRef = useRef<number[]>([]);
   /** True only while the pointer is over this card — synced uPlot cursors must not highlight other cards. */
   const pointerOverRef = useRef(false);
+  /** Card root. A filter rebuild must not drop a line hover while the pointer is still here. */
+  const cardRef = useRef<HTMLDivElement>(null);
+  /** Last pointer position over the card. A still mouse emits no setCursor after setData. */
+  const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
+  const pointerStillOverCardRef = useRef<() => boolean>(() => false);
+  const restoreStillPointerRef = useRef<(u: uPlot) => void>(() => {});
   /** Series redrawn last (above others) after uPlot's normal series pass. */
-  const topDrawIdxsRef = useRef<number[]>([]);
+  const topDrawIdxsRef = useRef<ReadonlyArray<number>>([]);
+  const emphasisCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const emphasisPaintRef = useRef<(u: uPlot) => void>(() => {});
   /** Lines within this many px of the nearest hit count as stacked under the cursor. */
   const OVERLAP_PX = 10;
+  /** A click this close to a line selects that GA, as a legend-row click would. */
+  const LINE_SELECT_PX = 10;
 
-  const sameHotIdxs = (a: number[], b: number[]) =>
+  const sameHotIdxs = (a: ReadonlyArray<number>, b: ReadonlyArray<number>) =>
     a.length === b.length && a.every((v, i) => v === b[i]);
 
-  /** Line width / z-order: a set colour, or the legend row under the pointer. */
+  /** Stable line width (set colour). Hover thickness uses the overlay path. */
   const mergeEmphasisIdxs = () => {
     const set = new Set<number>();
-    if (legendHoverIdxRef.current >= 0) set.add(legendHoverIdxRef.current);
     series.forEach((s, i) => {
       if (targetColors[s.address]) set.add(i);
     });
@@ -577,36 +656,30 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
 
   const paintedWidthRef = useRef<number[]>([]);
   const paintedColorRef = useRef<string[]>([]);
-  const paintSeriesEmphasis = (focus: ReadonlyArray<number>, hover: ReadonlyArray<number>) => {
+  const selectedAddressesRef = useRef<ReadonlySet<string>>(new Set());
+  selectedAddressesRef.current = new Set(legendSelection.selected);
+
+  const paintSeriesEmphasis = (_focus: ReadonlyArray<number>, hover: ReadonlyArray<number>) => {
     const u = plotRef.current;
     if (!u || bandOnly) return;
-    const hotSet = new Set(focus);
-    const hoverSet = new Set(hover);
-    // Coloured lines first, the hovered line last so it sits above them.
-    topDrawIdxsRef.current = [
-      ...focus.filter((idx) => !hoverSet.has(idx)),
-      ...hover,
-    ];
-    // uPlot caches the stroked path. Only the series whose width or colour
-    // changed need that cache dropped — a legend scrub then rebuilds two lines,
-    // not the whole plot.
+    const draw = new Set(hover);
+    series.forEach((s, i) => {
+      if (selectedAddressesRef.current.has(s.address)) draw.add(i);
+    });
+    topDrawIdxsRef.current = [...draw].sort((a, b) => a - b);
     let changed = false;
     for (let sIdx = 0; sIdx < series.length; sIdx++) {
       const address = series[sIdx]?.address;
       if (!address || isSeriesHidden(address, hideScope)) continue;
       const s = u.series[sIdx + 1] as (uPlot.Series & { _paths?: unknown; _stroke?: unknown }) | undefined;
       if (!s) continue;
-      // Keep the drawn line colour. colourOf is the allocated series colour and
-      // differs when a share tint or per-series colour overrides the stroke.
       const base = strokeOf(address);
-      const width = hoverSet.has(sIdx)
-        ? CHART_SERIES_WIDTH_HOVER_CSS
-        : hotSet.has(sIdx)
-          ? CHART_SERIES_WIDTH_EMPHASIS_CSS
-          : CHART_SERIES_WIDTH_CSS;
-      if (paintedWidthRef.current[sIdx] === width && paintedColorRef.current[sIdx] === base) continue;
+      const width = targetColors[address] ? CHART_SERIES_WIDTH_EMPHASIS_CSS : CHART_SERIES_WIDTH_CSS;
+      const colorChanged = paintedColorRef.current[sIdx] != null && paintedColorRef.current[sIdx] !== base;
+      const widthChanged = s.width !== width;
       paintedWidthRef.current[sIdx] = width;
       paintedColorRef.current[sIdx] = base;
+      if (!colorChanged && !widthChanged) continue;
       s.width = width;
       s.stroke = () => base;
       s._paths = null;
@@ -614,10 +687,116 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
       changed = true;
     }
     if (changed) u.redraw?.(false);
+    else emphasisPaintRef.current(u);
   };
   const paintSeriesEmphasisRef = useRef(paintSeriesEmphasis);
    
   paintSeriesEmphasisRef.current = paintSeriesEmphasis;
+
+  const paintEmphasisOverlay = (u: uPlot) => chartPerfTime('MixedChart.paintEmphasisOverlay', () => {
+    const canvas = emphasisCanvasRef.current;
+    if (!canvas) return;
+    const src = u.ctx.canvas;
+    if (canvas.width !== src.width || canvas.height !== src.height) {
+      canvas.width = src.width;
+      canvas.height = src.height;
+    }
+    canvas.style.width = src.style.width;
+    canvas.style.height = src.style.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (bandOnly) return;
+    const tops = topDrawIdxsRef.current;
+    const px = uPlot.pxRatio || 1;
+    const { left, top, width: plotWidth, height: plotHeight } = u.bbox;
+    if (tops.length > 0) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(left, top, plotWidth, plotHeight);
+      ctx.clip();
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.lineWidth = CHART_SERIES_WIDTH_HOVER_CSS * px;
+      for (const sIdx of tops) {
+        const s = u.series[sIdx + 1] as (uPlot.Series & {
+          _paths?: { stroke?: Path2D | null };
+          _stroke?: CanvasRenderingContext2D['strokeStyle'];
+        }) | undefined;
+        if (!s?.show || !s._paths?.stroke) continue;
+        const addr = series[sIdx]?.address;
+        ctx.strokeStyle = s._stroke ?? (addr ? strokeOf(addr) : '#fff');
+        ctx.stroke(s._paths.stroke);
+      }
+      ctx.restore();
+      // The series path stops at the last sample. The hold (and the value band
+      // it continues into) is a separate stroke — hover has to cover that too.
+      const pxRatio = uPlot.pxRatio || 1;
+      const plotRight = left + plotWidth;
+      const legendRight = (latestRef.current.legendRightPx ?? 0) * pxRatio;
+      const bandGap = embedded ? 0 : 14 * pxRatio;
+      const bandInset = embedded ? 0 : 8 * pxRatio;
+      const bandX2 = u.ctx.canvas.width - bandInset - legendRight;
+      const showBand = latestRef.current.showCurrentValueBand && bandX2 > plotRight + bandGap;
+      const xEnd = showBand ? bandX2 : plotRight;
+      ctx.save();
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.lineWidth = CHART_SERIES_WIDTH_HOVER_CSS * pxRatio;
+      for (const sIdx of tops) {
+        const ys = u.data[sIdx + 1] as (number | null)[] | undefined;
+        if (!ys) continue;
+        const hold = scaleHoldStart(u, ys);
+        if (!hold || xEnd - hold.x < 0.5 * pxRatio) continue;
+        const s = u.series[sIdx + 1] as { _stroke?: CanvasRenderingContext2D['strokeStyle'] } | undefined;
+        const addr = series[sIdx]?.address;
+        ctx.strokeStyle = s?._stroke ?? (addr ? strokeOf(addr) : '#fff');
+        ctx.beginPath();
+        ctx.moveTo(hold.x, hold.y);
+        ctx.lineTo(xEnd, hold.y);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    // Ring on the last real/marked event at or before the cursor (visible only).
+    // centerAt must match drawMarkedDots / uPlot points so the ring stays concentric.
+    if (pointerOverRef.current && (u.cursor?.left ?? -1) >= 0) {
+      const xs = u.data[0] as number[];
+      paintPrecedingEventHover(u, ctx, {
+        seriesCount: series.length,
+        realAt: i => seriesRef.current[i]?.real,
+        skipSeries: i => isSeriesHidden(seriesRef.current[i]?.address ?? '', hideScope),
+        showNormalDots: showDots,
+        isMarked: (i, col) => {
+          const s = seriesRef.current[i];
+          if (!s) return false;
+          return columnHidesNormalDot(
+            s.address, col, xs, timestampsMsRef.current, s.keys[col],
+            markedKeySetRef.current, markTimesByAddrRef.current, markedDotsRef.current,
+          );
+        },
+        centerAt: (i, col, marked) => {
+          const s = seriesRef.current[i];
+          const ys = u.data[i + 1] as (number | null)[] | undefined;
+          if (!s || !ys) return null;
+          let tSec = xs[col]!;
+          if (marked) {
+            const markSec = markedDotTimeSecAtColumn(
+              s.address, col, xs, timestampsMsRef.current, s.keys[col], markedDotsRef.current,
+            );
+            if (markSec != null) tSec = markSec;
+          }
+          const yCol = marked ? Math.max(0, floorDataIdx(xs, tSec)) : col;
+          const yv = ys[yCol];
+          if (yv == null) return null;
+          return { x: u.valToPos(tSec, 'x', true), y: u.valToPos(yv, 'y', true) };
+        },
+        strokeOf: i => strokeOf(seriesRef.current[i]?.address ?? ''),
+      });
+    }
+  });
+  emphasisPaintRef.current = paintEmphasisOverlay;
 
   const syncLegendEmphasis = () => {
     const legendHot = mergeLegendHoverIdxs();
@@ -633,8 +812,25 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
       hotSeriesIdxsRef.current = legendHot;
       setHotSeriesIdxs(legendHot);
     }
-    const hoverIdxs = onLegendRow ? [legendHoverIdxRef.current] : [];
+    // Legend row owns the thick stroke while over a GA; otherwise the same
+    // overlay thickens every series the plot cursor hit (nearest + overlaps).
+    const hoverIdxs = onLegendRow
+      ? [legendHoverIdxRef.current]
+      : plotHoverIdxsRef.current;
     paintSeriesEmphasis(mergeEmphasisIdxs(), hoverIdxs);
+  };
+  const syncLegendEmphasisRef = useRef(syncLegendEmphasis);
+  syncLegendEmphasisRef.current = syncLegendEmphasis;
+  // Stable identity so scheduleOnNextFrame coalesces setCursor storms.
+  const flushLegendEmphasisJob = useRef(() => {
+    syncLegendEmphasisRef.current();
+  }).current;
+  const schedulePlotLegendEmphasis = () => {
+    if (import.meta.env.MODE === 'test') {
+      syncLegendEmphasisRef.current();
+      return;
+    }
+    scheduleOnNextFrame(flushLegendEmphasisJob);
   };
 
   // mouseleave of one row and mouseenter of the next run in one turn. One
@@ -649,6 +845,11 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
     });
   };
 
+  const setLegendRowHoverRef = useRef<(sIdx: number, hovering: boolean) => void>(() => {});
+  const onLegendRowHover = useCallback((sIdx: number, hovering: boolean) => {
+    setLegendRowHoverRef.current(sIdx, hovering);
+  }, []);
+
   const setLegendRowHover = (sIdx: number, hovering: boolean) => {
     // A row that slid under the pointer reports hover without a fresh mouseenter.
     if (hovering) pointerOverRef.current = true;
@@ -660,6 +861,22 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
     if (hovering) plotHoverIdxsRef.current = [];
     queueLegendEmphasis();
   };
+  setLegendRowHoverRef.current = setLegendRowHover;
+
+  const clearCursorHoverRef = useRef<() => void>(() => {});
+  pointerStillOverCardRef.current = () => {
+    const card = cardRef.current;
+    const p = lastPointerRef.current;
+    if (!card || !p || typeof document.elementFromPoint !== 'function') return false;
+    const hit = document.elementFromPoint(p.x, p.y);
+    return !!hit && card.contains(hit);
+  };
+  // A chart rebuild under a still pointer fires pointerout with relatedTarget null.
+  // Blur and tab-away still clear. A real leave does too: the hit is outside the card.
+  useClearHoverOnBlur((reason) => {
+    if (reason === 'pointerout' && pointerStillOverCardRef.current()) return;
+    clearCursorHoverRef.current();
+  });
 
   useEffect(() => {
     syncLegendEmphasis();
@@ -739,35 +956,50 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
    
   syncHoverCursorDotsRef.current = syncHoverCursorDots;
 
-  const writeLegend = (u: uPlot) => {
+  const hoverEventKeyRef = useRef('');
+  const writeLegend = (u: uPlot) => chartPerfTime('MixedChart.writeLegend', () => {
     syncHoverCursorDotsRef.current(u);
-    const hovering = !isRightSideHoverActive() && (u.cursor.left ?? -1) >= 0;
-    const overThisCard = pointerOverRef.current;
+    const rightBand = isRightSideHoverActive();
+    const cursorOn = (u.cursor.left ?? -1) >= 0;
+    // Right-band mode keeps every legend on the edge value (commitHover below).
+    // Line picking still runs on this card: the hold and the band are the line.
+    const hovering = !rightBand && cursorOn;
+    const overThisCard = pointerOverRef.current || import.meta.env.MODE === 'test';
+    const active = overThisCard && hovering;
+    const pickLine = overThisCard && cursorOn;
     // Time pill only on the card under the mouse (not synced peers).
-    const nextPill = overThisCard && hovering ? hoverTimeFromCursor(u) : null;
-    const idx = hovering ? floorDataIdx(u.data[0] as number[], u.posToVal(u.cursor.left!, 'x')) : null;
+    const nextPill = active && u.over ? hoverTimeFromCursor(u) : null;
+    const idx = active ? floorDataIdx(u.data[0] as number[], u.posToVal(u.cursor.left!, 'x')) : null;
     commitHover(idx, nextPill);
     // No GA highlight unless the pointer is on this card.
     if (!overThisCard) {
       plotHoverIdxsRef.current = [];
       if (legendHoverIdxRef.current >= 0) legendHoverIdxRef.current = -1;
+      if (hoverEventKeyRef.current !== '') hoverEventKeyRef.current = '';
       syncLegendEmphasis();
       return;
     }
     // Legend-row hover owns the wash; plot cursor fills it otherwise.
     if (legendHoverIdxRef.current >= 0) {
       plotHoverIdxsRef.current = [];
+      if (hoverEventKeyRef.current !== '') hoverEventKeyRef.current = '';
       syncLegendEmphasis();
       return;
     }
     const hot: number[] = [];
-    if (hovering && idx !== null) {
+    if (pickLine) {
       let nearestDist = Infinity;
       const cursorY = u.cursor.top ?? -Infinity;
+      const xs = u.data[0] as number[];
+      const xScale = u.scales?.x;
+      const xMin = xScale?.min ?? xs[0] ?? 0;
+      const xMax = xScale?.max ?? xs[xs.length - 1] ?? 0;
+      // In the value band the cursor is parked on the plot's right edge.
+      const cursorX = rightBand ? xMax : u.posToVal(u.cursor.left!, 'x');
       const dists: { sIdx: number; dist: number }[] = [];
       for (let sIdx = 0; sIdx < u.data.length - 1; sIdx++) {
         const ys = u.data[sIdx + 1] as (number | null)[];
-        const val = idx >= 0 ? ys[idx] : null;
+        const val = seriesValueAtCursorX(xs, ys, cursorX, xMin, xMax, stepped || isBinary);
         if (val == null || isSeriesHidden(series[sIdx]?.address ?? '', hideScope)) continue;
         const dist = Math.abs(u.valToPos(val, 'y') - cursorY);
         dists.push({ sIdx, dist });
@@ -782,11 +1014,22 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
         hot.sort((a, b) => a - b);
       }
     }
-    if (!sameHotIdxs(plotHoverIdxsRef.current, hot)) {
-      plotHoverIdxsRef.current = hot;
-    }
-    syncLegendEmphasis();
-  };
+    const eventKey = hovering
+      ? precedingEventHoverKey(
+        u,
+        series.length,
+        i => series[i]?.real,
+        i => isSeriesHidden(series[i]?.address ?? '', hideScope),
+      )
+      : '';
+    const hotChanged = !sameHotIdxs(plotHoverIdxsRef.current, hot);
+    const eventChanged = hoverEventKeyRef.current !== eventKey;
+    if (hotChanged) plotHoverIdxsRef.current = hot;
+    if (eventChanged) hoverEventKeyRef.current = eventKey;
+    // Rings + legend wash only move when the hit set / preceding event changes.
+    // Coalesce setCursor storms into one paint per frame.
+    if (hotChanged || eventChanged) schedulePlotLegendEmphasis();
+  });
 
   // A click on a telegram dot. Without dots there is nothing to hit.
   const timestampsMsRef = useRef(timestamps);
@@ -811,20 +1054,62 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
     });
   };
 
+  // Nearest visible line under a plot click, or null when the pointer is not
+  // on a line. Same value rule as the hover pick (floor / interpolate / hold).
+  const lineSeriesAt = (u: uPlot, plotX: number, plotY: number): number | null => {
+    const xs = u.data[0] as number[] | undefined;
+    if (!xs || xs.length === 0) return null;
+    const xScale = u.scales?.x;
+    const xMin = xScale?.min ?? xs[0] ?? 0;
+    const xMax = xScale?.max ?? xs[xs.length - 1] ?? 0;
+    const cursorX = u.posToVal(plotX, 'x');
+    let nearest = -1;
+    let nearestDist = Infinity;
+    for (let sIdx = 0; sIdx < u.data.length - 1; sIdx++) {
+      const address = seriesRef.current[sIdx]?.address ?? '';
+      if (!address || isSeriesHidden(address, hideScope)) continue;
+      const ys = u.data[sIdx + 1] as (number | null)[];
+      const val = seriesValueAtCursorX(xs, ys, cursorX, xMin, xMax, stepped || isBinary);
+      if (val == null) continue;
+      const dist = Math.abs(u.valToPos(val, 'y') - plotY);
+      if (dist < nearestDist) {
+        nearestDist = dist;
+        nearest = sIdx;
+      }
+    }
+    return nearest >= 0 && nearestDist <= LINE_SELECT_PX ? nearest : null;
+  };
+
+  const onSeriesClick = (plotX: number, plotY: number, e: MouseEvent) => {
+    const u = plotRef.current;
+    if (!u || embedded) return false;
+    const sIdx = lineSeriesAt(u, plotX, plotY);
+    const address = sIdx == null ? undefined : seriesRef.current[sIdx]?.address;
+    if (!address) return false;
+    legendSelection.rootRef.current?.focus({ preventScroll: true });
+    legendSelection.selectRow(address, e);
+    return true;
+  };
+
   // Read inside the stable uPlot hooks and DOM listeners, so a new prop or a
   // new render neither rebuilds the chart nor goes stale there.
   // Right-edge sample: value at the right TimeBrush handle / live edge (`maxTime`),
   // not the absolute latest telegram in the buffer when the window sits earlier.
   const edgeIdx = maxTime != null ? floorDataIdx(timestamps, maxTime) : timestamps.length - 1;
 
-  const latestRef = useRef({ onTimeClick, onMarkedDotClick, onZoomRangeChange, onResumeLive, showCurrentValueBand: drawValueBand, writeLegend, pickDot, maxTime, legendRightPx: legendOutsideRight ? legendListWidth : 0 });
+  const latestRef = useRef({ onTimeClick, onMarkedDotClick, onZoomRangeChange, onResumeLive, showCurrentValueBand: drawValueBand, writeLegend, pickDot, onSeriesClick, maxTime, legendRightPx: legendOutsideRight ? legendListWidth : 0 });
    
-  latestRef.current = { onTimeClick, onMarkedDotClick, onZoomRangeChange, onResumeLive, showCurrentValueBand: drawValueBand, writeLegend, pickDot, maxTime, legendRightPx: legendOutsideRight ? legendListWidth : 0 };
+  latestRef.current = { onTimeClick, onMarkedDotClick, onZoomRangeChange, onResumeLive, showCurrentValueBand: drawValueBand, writeLegend, pickDot, onSeriesClick, maxTime, legendRightPx: legendOutsideRight ? legendListWidth : 0 };
 
   // Y-scale range / tick labels read live brush + facet without rebuilding options.
   const yScaleRef = useRef({ minTime, maxTime, timestamps, series, unit, legendFacet });
    
   yScaleRef.current = { minTime, maxTime, timestamps, series, unit, legendFacet };
+
+  // Brush / live window for scales.x.range — must win over sample extent after
+  // view-clipped setData (crosshair zoom), or the axis collapses to first/last hit.
+  const xWindowRef = useRef({ min: minTime, max: maxTime });
+  xWindowRef.current = { min: minTime, max: maxTime };
 
   // While the pointer is in any chart's current-value band, the legend shows
   // the current values; redraw it when that changes.
@@ -832,10 +1117,98 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
     if (plotRef.current) latestRef.current.writeLegend(plotRef.current);
   });
 
-  const syncYFacetOverlay = (u: uPlot) => {
+  const guideOptsRef = useRef({
+    facet: legendFacet,
+    unit,
+    dpt: undefined as string | undefined,
+    formattedValues: [] as (string | null | undefined)[],
+    series,
+  });
+  guideOptsRef.current = {
+    facet: legendFacet,
+    unit,
+    dpt: series.find(s => !isSeriesHidden(s.address, hideScope))?.dpt ?? series[0]?.dpt,
+    formattedValues: series.flatMap(s => s.views.map(v => v?.value_formatted)),
+    series,
+  };
+
+  const placeYGuide = (u: uPlot) => chartPerfTime('MixedChart.placeYGuide', () => {
+    const el = yGuideRef.current;
+    if (!el) return;
+    const topCss = u.cursor?.top ?? -1;
+    if (isBinary || topCss < 0 || !u.over) {
+      el.style.display = 'none';
+      return;
+    }
+    const value = u.posToVal(topCss, 'y');
+    if (!Number.isFinite(value)) {
+      el.style.display = 'none';
+      return;
+    }
+    const opts = guideOptsRef.current;
+    const text = formatMetricYLabel(value, opts);
+    const above = topCss < u.over.offsetHeight * 0.5;
+    el.style.display = 'inline-flex';
+    el.style.left = `${u.over.offsetLeft + u.over.offsetWidth + 6}px`;
+    el.style.top = `${u.over.offsetTop + topCss}px`;
+    el.style.transform = above ? 'translateY(calc(-100% - 6px))' : 'translateY(6px)';
+    if (el.textContent !== text) el.textContent = text;
+  });
+
+  // Line emphasis and the y-pill follow the latest cursor once per frame.
+  // Doing that inside every setCursor redraws the °C plot behind the pointer,
+  // so the highlight lands late and then sticks. Leaving the plot clears now.
+  const cursorEpochRef = useRef(0);
+  const clearCursorHover = () => {
+    cursorEpochRef.current += 1;
+    if (cursorWorkRef.current) cancelAnimationFrame(cursorWorkRef.current);
+    cursorWorkRef.current = 0;
+    pointerOverRef.current = false;
+    legendHoverIdxRef.current = -1;
+    plotHoverIdxsRef.current = [];
+    topDrawIdxsRef.current = [];
+    const u = plotRef.current;
+    if (u) {
+      emphasisPaintRef.current(u);
+      if ((u.cursor?.left ?? -1) >= 0) u.setCursor({ left: -10, top: -10 });
+      placeYGuide(u);
+    }
+    syncLegendEmphasis();
+    clearHoverTime();
+  };
+  clearCursorHoverRef.current = clearCursorHover;
+  const flushCursorWorkRef = useRef<(u: uPlot) => void>(() => {});
+  flushCursorWorkRef.current = (u) => chartPerfTime('MixedChart.flushCursor', () => {
+    writeLegend(u);
+    placeYGuide(u);
+  });
+  const onPlotCursorRef = useRef<(u: uPlot) => void>(() => {});
+  onPlotCursorRef.current = (u) => {
+    placeSideCrosshairRef.current(u);
+    const left = u.cursor?.left ?? -1;
+    if (import.meta.env.MODE === 'test' || left < 0 || !pointerOverRef.current) {
+      cursorEpochRef.current += 1;
+      if (cursorWorkRef.current) cancelAnimationFrame(cursorWorkRef.current);
+      cursorWorkRef.current = 0;
+      flushCursorWorkRef.current(u);
+      return;
+    }
+    const epoch = cursorEpochRef.current;
+    if (cursorWorkRef.current) return;
+    cursorWorkRef.current = requestAnimationFrame(() => {
+      cursorWorkRef.current = 0;
+      if (epoch !== cursorEpochRef.current || !pointerOverRef.current) return;
+      const plot = plotRef.current;
+      if (plot) flushCursorWorkRef.current(plot);
+    });
+  };
+
+  const syncYFacetOverlay = (u: uPlot, force = false) => {
+    placeYGuide(u);
     // Brush-drag setScale already redraws the canvas. Rebuilding the HTML
-    // tick overlay each frame re-renders the whole card.
-    if (isChartScaleLive()) return;
+    // tick overlay each frame re-renders the whole card. A card-height change
+    // still has to move the ticks with the stretched scale.
+    if (!force && (isChartScaleLive() || isGutterLive())) return;
     if (isBinary || !u.axes?.[1] || !u.over) {
       setYFacetOverlay(null);
       return;
@@ -845,20 +1218,8 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
     const ticks = splits
       .map(value => ({ value, topCss: u.valToPos(value, 'y') }))
       .filter(t => Number.isFinite(t.topCss));
-    const topCss = u.cursor?.top ?? -1;
-    let guide: { value: number; topCss: number; place: 'above' | 'below' } | null = null;
-    if (topCss >= 0) {
-      const value = u.posToVal(topCss, 'y');
-      if (Number.isFinite(value)) {
-        // Keep the pill off the h-crosshair: below in the upper half, above
-        // in the lower half so it also stays inside the plot at the edges.
-        const place = topCss < u.over.offsetHeight * 0.5 ? 'below' : 'above';
-        guide = { value, topCss, place };
-      }
-    }
     const next = {
       ticks,
-      guide,
       overLeft: u.over.offsetLeft,
       overTop: u.over.offsetTop,
       overWidth: u.over.offsetWidth,
@@ -874,11 +1235,6 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
         && prev.overHeight === next.overHeight
         && prev.ticks.length === next.ticks.length
         && prev.ticks.every((t, i) => t.value === next.ticks[i]?.value && t.topCss === next.ticks[i]?.topCss)
-        && ((prev.guide == null && next.guide == null)
-          || (prev.guide != null && next.guide != null
-            && prev.guide.value === next.guide.value
-            && prev.guide.topCss === next.guide.topCss
-            && prev.guide.place === next.guide.place))
       ) {
         return prev;
       }
@@ -888,6 +1244,18 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
   const syncYFacetOverlayRef = useRef(syncYFacetOverlay);
    
   syncYFacetOverlayRef.current = syncYFacetOverlay;
+
+  // uplot-react applies the new canvas size in an effect, after paint.
+  // Size it here so the y-scale and the time axis meet the card before paint,
+  // including each frame of a resize-handle drag.
+  useLayoutEffect(() => {
+    const u = plotRef.current;
+    if (!u || !plotFillsCard) return;
+    if (u.width !== plotBoxWidth || u.height !== height) {
+      u.setSize({ width: plotBoxWidth, height });
+    }
+    syncYFacetOverlayRef.current(u, true);
+  }, [height, plotBoxWidth, plotFillsCard]);
 
   // Side segments of the horizontal crosshair. The plot segment is a DOM line
   // uPlot moves with the pointer. Painting the extensions on the canvas waits
@@ -991,7 +1359,7 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
     // does not gain a synthetic tick every second).
     const holdToRightEdge: uPlot.Plugin = {
       hooks: {
-        draw: [(u) => {
+        draw: [(u) => chartPerfTime('MixedChart.drawHoldToEdge', () => {
           if (isBinary || bandOnly) return;
           paintHoldToPlotRightEdge(
             u,
@@ -1004,7 +1372,7 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
               };
             }),
           );
-        }],
+        })],
       },
     };
 
@@ -1013,7 +1381,7 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
     // segments are DOM lines moved from setCursor, not drawn here.
     const currentValueMarkers: uPlot.Plugin = {
       hooks: {
-        draw: [(u) => {
+        draw: [(u) => chartPerfTime('MixedChart.drawValueMarkers', () => {
           if (isBinary) return;
           const { ctx } = u;
           const { left, top, width: plotWidth, height: plotHeight } = u.bbox;
@@ -1069,13 +1437,13 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
             ctx.restore();
           }
 
-        }],
+        })],
       },
     };
 
     const eventVlines: uPlot.Plugin = {
       hooks: {
-        draw: [(u) => {
+        draw: [(u) => chartPerfTime('MixedChart.drawEventVlines', () => {
           if (bandOnly) {
             const { ctx } = u;
             const { left, top, width: plotWidth, height: plotHeight } = u.bbox;
@@ -1104,39 +1472,15 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
             ctx.stroke();
           }
           ctx.restore();
-        }],
+        })],
       },
     };
 
-    // Coloured lines, then the hovered line, re-stroked after the normal series
-    // pass so the hovered GA sits on top when several lines overlap.
+    // Hover thickness is stroked from the cached path onto an overlay canvas.
+    // A full series rebuild would grow with the time span.
     const emphasizeOnTop: uPlot.Plugin = {
       hooks: {
-        draw: [(u) => {
-          const tops = topDrawIdxsRef.current;
-          if (bandOnly || tops.length === 0) return;
-          const { ctx } = u;
-          const { left, top, width: plotWidth, height: plotHeight } = u.bbox;
-          const px = uPlot.pxRatio;
-          ctx.save();
-          ctx.beginPath();
-          ctx.rect(left, top, plotWidth, plotHeight);
-          ctx.clip();
-          ctx.lineJoin = 'round';
-          ctx.lineCap = 'round';
-          for (const sIdx of tops) {
-            const s = u.series[sIdx + 1] as (uPlot.Series & {
-              _paths?: { stroke?: Path2D | null };
-              _stroke?: CanvasRenderingContext2D['strokeStyle'];
-            }) | undefined;
-            if (!s?.show || !s._paths?.stroke) continue;
-            const addr = series[sIdx]?.address;
-            ctx.strokeStyle = s._stroke ?? (addr ? strokeOf(addr) : '#fff');
-            ctx.lineWidth = (s.width ?? CHART_SERIES_WIDTH_CSS) * px;
-            ctx.stroke(s._paths.stroke);
-          }
-          ctx.restore();
-        }],
+        draw: [(u) => { emphasisPaintRef.current(u); }],
       },
     };
 
@@ -1151,7 +1495,13 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
         // right value band via chartPointer).
         x: true,
         y: true,
-        drag: { x: true, y: false, setScale: false }
+        // Series lookup: preceding telegram, not nearest (#391). No uPlot hover
+        // points — only real telegram dots (series.points) when Dots is on.
+        dataIdx: cursorFloorDataIdx,
+        points: { show: false },
+        drag: { x: true, y: false, setScale: false },
+        // Keep brush window; do not autorange x to the sample extent.
+        bind: CURSOR_BIND_NO_DBLCLICK_RESET,
       },
       plugins: [holdToRightEdge, eventVlines, currentValueMarkers, emphasizeOnTop, {
         hooks: {
@@ -1180,7 +1530,7 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
               if (!Number.isFinite(v)) continue;
               const x = u.valToPos(v, 'x', true);
               if (x < left || x > left + width) continue;
-              ctx.fillText(formatAxisTime(v * 1000, multiDay), x, y);
+              ctx.fillText(formatAxisTime(v * 1000, multiDayRef.current), x, y);
             }
             ctx.restore();
           }],
@@ -1199,17 +1549,9 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
           setLegendVersion(v => v + 1);
         }],
         setCursor: [(u) => {
-          placeSideCrosshairRef.current(u);
-          latestRef.current.writeLegend(u);
-          syncYFacetOverlayRef.current(u);
+          onPlotCursorRef.current(u);
         }],
         setScale: [(u) => { syncYFacetOverlayRef.current(u); }],
-        setSelect: [
-          (u) => {
-            const range = selectedTimeRange(u);
-            if (range) latestRef.current.onZoomRangeChange?.(range);
-          }
-        ],
       },
       scales: {
         x: {
@@ -1218,6 +1560,15 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
           auto: !fixedRange,
           min: minTime ? minTime / 1000 : undefined,
           max: maxTime ? maxTime / 1000 : undefined,
+          // Lock to the TimeBrush window (live gesture or props). Without this,
+          // setData/autoScaleX can shrink x to the sample cluster after a zoom.
+          range: (_u, dataMin, dataMax) => {
+            const live = getChartLive();
+            const lo = live?.[0] ?? xWindowRef.current.min;
+            const hi = live?.[1] ?? xWindowRef.current.max;
+            if (lo != null && hi != null && hi > lo) return [lo / 1000, hi / 1000];
+            return [dataMin, dataMax];
+          },
         },
         y: scaleConfig
       },
@@ -1227,13 +1578,13 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
           // "MM-DD HH:mm" ticks don't overlap into an unreadable ruler (#314).
           // A shared chart draws those labels over the plot, so the lowest
           // value sits on the bottom edge of the iframe.
-          space: multiDay ? 95 : 55,
+          space: 95,
           size: embedded ? 0 : xAxisSize,
           grid: xGrid,
           stroke: axisStroke,
           values: embedded
             ? () => []
-            : (_u, splits) => splits.map(v => formatAxisTime(v * 1000, multiDay))
+            : (_u, splits) => splits.map(v => formatAxisTime(v * 1000, multiDayRef.current))
         },
         {
           space: 30,
@@ -1251,7 +1602,7 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
       ],
       series: [
         {
-          value: (_u, v) => v == null ? '-' : formatFullTime(v * 1000, multiDay)
+          value: (_u, v) => v == null ? '-' : formatFullTime(v * 1000, multiDayRef.current)
         },
         ...series.map(s => ({
           label: s.name,
@@ -1285,6 +1636,20 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
   // or the chart handle stays on setSize.
   const options: uPlot.Options = { ...baseOptions, width: plotBoxWidth, height };
 
+  const applyVisibleXScale = () => {
+    const live = getChartLive();
+    const minMs = live?.[0] ?? minTime;
+    const maxMs = live?.[1] ?? maxTime;
+    if (minMs == null || maxMs == null) return;
+    yScaleRef.current.minTime = minMs;
+    yScaleRef.current.maxTime = maxMs;
+    const plot = plotRef.current;
+    if (plot && typeof plot.setScale === 'function') {
+      plot.setScale('x', { min: minMs / 1000, max: maxMs / 1000 });
+    }
+    if (plot && !live) syncYFacetOverlayRef.current(plot);
+  };
+
   const handleCreate = (u: uPlot) => {
     plotRef.current = u;
     detachPointerRef.current = attachChartPointer(u, {
@@ -1294,18 +1659,39 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
         { skipSeries: sIdx => isSeriesHidden(series[sIdx]?.address ?? '', hideScope) },
       ),
       onMarkedDotClick: dot => latestRef.current.onMarkedDotClick?.(dot),
+      onSeriesClick: (x, y, e) => latestRef.current.onSeriesClick(x, y, e),
       onTimeClick: ms => latestRef.current.onTimeClick?.(ms),
       onResetZoom: () => {
         latestRef.current.onZoomRangeChange?.(null);
         latestRef.current.onResumeLive?.();
+        // Re-pin the brush window (full buffer when zoom is already null).
+        applyVisibleXScale();
       },
       onRightBandHover: setRightBandHovering,
+      onZoomRange: range => latestRef.current.onZoomRangeChange?.(range),
     });
+    // Zoomed remounts keep resetScales off — pin x before the first paint.
+    applyVisibleXScale();
     syncYFacetOverlayRef.current(u);
+    const host = u.over?.parentElement;
+    if (host && !emphasisCanvasRef.current) {
+      const canvas = document.createElement('canvas');
+      canvas.dataset.metricEmphasis = '';
+      canvas.style.position = 'absolute';
+      canvas.style.inset = '0';
+      canvas.style.pointerEvents = 'none';
+      canvas.style.zIndex = '2';
+      host.appendChild(canvas);
+      emphasisCanvasRef.current = canvas;
+    }
   };
   const handleDelete = () => {
+    if (cursorWorkRef.current) cancelAnimationFrame(cursorWorkRef.current);
+    cursorWorkRef.current = 0;
     detachPointerRef.current?.();
     detachPointerRef.current = null;
+    emphasisCanvasRef.current?.remove();
+    emphasisCanvasRef.current = null;
     sideHairRef.current?.left.remove();
     sideHairRef.current?.right.remove();
     sideHairRef.current = null;
@@ -1315,22 +1701,50 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
 
   // Apply the caller's x-range after uPlot has the latest data. A live brush
   // gesture owns the scale until it commits — props can lag a frame behind.
-  const applyXRange = (u: uPlot | null) => {
-    const live = getChartLive();
-    const minMs = live?.[0] ?? minTime;
-    const maxMs = live?.[1] ?? maxTime;
-    if (minMs == null || maxMs == null) return;
-    yScaleRef.current.minTime = minMs;
-    yScaleRef.current.maxTime = maxMs;
-    u?.setScale('x', { min: minMs / 1000, max: maxMs / 1000 });
-    if (u && !live) syncYFacetOverlayRef.current(u);
-  };
+  // Prefer applyVisibleXScale (y-facet + setScale guards); #585 re-runs after create.
   useLayoutEffect(() => {
-    applyXRange(plotRef.current);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    applyVisibleXScale();
+  }, [minTime, maxTime, data]);
+  // uplot-react setData runs in useEffect (after layout). Re-pin so a
+  // view-clipped resample cannot leave x on the sample extent while the
+  // TimeBrush still shows the selected window.
+  useEffect(() => {
+    applyVisibleXScale();
   }, [minTime, maxTime, data]);
   // A rebuilt chart needs the range again once uplot-react is done (#585).
-  const markCreated = useAfterChartCreate(applyXRange);
+  // uplot-react setData / remount (legend search changes the series key) happens in a
+  // child effect, after this component's layout effects. The pointer does not move,
+  // so uPlot never emits setCursor and the hover stroke stays gone. Replay the last
+  // position once the new chart exists.
+  const restoreStillPointer = (u: uPlot) => {
+    const p = lastPointerRef.current;
+    if (!p || !pointerStillOverCardRef.current() || !u.over || !u.root) return;
+    if (typeof u.setCursor !== 'function') return;
+    const over = u.over.getBoundingClientRect();
+    const root = u.root.getBoundingClientRect();
+    const inRows = p.y >= over.top && p.y <= over.bottom;
+    if (!inRows) return;
+    const inPlot = p.x >= over.left && p.x <= over.right;
+    const inRight = p.x > over.right && p.x <= root.right;
+    if (!inPlot && !inRight) return;
+    pointerOverRef.current = true;
+    setRightBandHovering(inRight);
+    u.setCursor({
+      left: inRight ? over.width : p.x - over.left,
+      top: Math.max(0, Math.min(over.height, p.y - over.top)),
+    });
+    // setCursor's hook coalesces writeLegend to the next frame and skips the
+    // paint when the hit set did not change. The rebuilt overlay canvas is empty
+    // either way — write and paint now.
+    latestRef.current.writeLegend(u);
+    syncLegendEmphasisRef.current();
+  };
+  restoreStillPointerRef.current = restoreStillPointer;
+
+  const markCreated = useAfterChartCreate((u) => {
+    applyVisibleXScale();
+    restoreStillPointerRef.current(u);
+  });
 
   useLayoutEffect(() => subscribeChartScale((minMs, maxMs) => {
     yScaleRef.current.minTime = minMs;
@@ -1338,13 +1752,24 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
     plotRef.current?.setScale('x', { min: minMs / 1000, max: maxMs / 1000 });
   }), []);
 
-  // setData restores default stroke widths — re-apply GA line emphasis then.
-  // mergeEmphasisIdxs is rebuilt every render; data and series are the paint triggers.
+  useLiveGutterPlot(plotRef, liveGutterLayoutRef, (u) => {
+    if (!isGutterLive()) syncYFacetOverlayRef.current(u, true);
+  });
+
+  // setData restores default stroke widths. Layout runs before uplot-react's
+  // setData, so this only refreshes the chart that is about to be replaced.
+  // The still-pointer replay below runs after that setData.
   useLayoutEffect(() => {
-    const hoverIdxs = legendHoverIdxRef.current >= 0 ? [legendHoverIdxRef.current] : [];
+    const hoverIdxs = legendHoverIdxRef.current >= 0
+      ? [legendHoverIdxRef.current]
+      : plotHoverIdxsRef.current.slice();
     paintSeriesEmphasisRef.current(mergeEmphasisIdxs(), hoverIdxs);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data, series]);
+  useEffect(() => {
+    const u = plotRef.current;
+    if (u) restoreStillPointerRef.current(u);
+  }, [data, seriesAddresses]);
 
   // Markers / facet paint — not on every brush-edge move (setScale already redraws).
   useEffect(() => {
@@ -1368,55 +1793,84 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
   const legendBackdrop = legendBg
     ? { background: 'color-mix(in srgb, var(--bg-inset) 88%, transparent)', borderRadius: 4 }
     : null;
-  const headerTrailing = (!embedded && (onGroupByChange || onToggleLock)) ? (
+  const headerTrailing = (!embedded && (onGroupByChange || onToggleLock || headerExtra)) ? (
     <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
       {onGroupByChange && <ChartGroupSelect value={groupBy} onChange={onGroupByChange} />}
       {onToggleLock && <ChartLockButton locked={!!locked} onToggle={onToggleLock} />}
+      {headerExtra}
     </div>
   ) : undefined;
 
   const body = (
         <>
       <ChartHoverTimeStrip hover={hoverTime} />
+      <div data-chart-viewport="" style={{
+        position: 'relative',
+        width: '100%',
+        minWidth: 0,
+        height: embedded ? undefined : viewportHeight,
+        flexShrink: embedded ? undefined : 0,
+        overflowY: (!embedded && !plotFillsCard && contentHeight > viewportHeight + 1) ? 'auto' : 'hidden',
+        ...(embedded ? { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' as const } : null),
+      }}>
       <div style={{
         position: 'relative', width: '100%', minWidth: 0,
+        height: embedded ? undefined : contentHeight,
+        minHeight: embedded ? undefined : contentHeight,
         ...(embedded ? { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' as const } : null),
       }}>
       {/* Fixed legend (#349) in the gutter, left of the y-axis tick labels:
           stays put while hovering, unlike uPlot's native legend, and shows
           each GA's value at the hovered x-position. The dot shows or hides
-          the series. Scrolls when the GAs outgrow the plot's height. */}
-      {showLegend && <div
+          the series. Metrics keep the plot full-height; a longer legend scrolls. */}
+      {showLegend && (() => {
+        const legendBox = {
+          position: 'absolute' as const,
+          top: embedded ? 0 : PLOT_TOP,
+          width: embedded
+            ? 'max-content'
+            : legendListWidthCss != null
+              ? legendListWidthCss
+              : Math.max(0, ((legendPlace === 'left' || legendPlace === 'right') ? legendWidth : legendListWidth) - 4),
+          maxWidth: embedded ? '100%' : undefined,
+          zIndex: legendOver ? 13 : 10,
+          outline: 'none' as const,
+          ...(legendPlace === 'right'
+            ? { right: embedded ? 0 : 4 }
+            : legendPlace === 'over-left'
+              ? { left: embedded ? 0 : 4, ...legendBackdrop }
+              : legendPlace === 'over-right'
+                ? { right: embedded ? 0 : 4, ...legendBackdrop }
+                : legendPlace === 'in-left'
+                  ? { left: plotGutter + (embedded ? 0 : 4), ...legendBackdrop }
+                  : legendPlace === 'in-right'
+                    ? { right: bandPad + (embedded ? 0 : 4), ...legendBackdrop }
+                    : { left: embedded ? 0 : 4 }),
+        };
+        const legendRows = {
+          display: 'flex' as const,
+          flexDirection: 'column' as const,
+          gap: '0.15rem',
+          outline: 'none' as const,
+          ...(plotFillsCard ? {
+            height: 'auto' as const,
+            maxHeight: Math.max(0, viewportHeight - PLOT_TOP - xAxisSize),
+            overflowY: (series.length * legendPitch > viewportHeight - PLOT_TOP - xAxisSize + 1
+              ? 'auto' as const : 'hidden' as const),
+          } : null),
+        };
+        return (
+      <OverflowScrollport
         ref={legendSelection.rootRef}
+        active={plotFillsCard}
+        alignVerticalThumbTo="[data-legend-list]"
         tabIndex={embedded ? undefined : -1}
         data-legend-list=""
         onMouseDownCapture={embedded ? undefined : legendSelection.onMouseDownCapture}
-        style={{
-        position: 'absolute',
-        top: embedded ? 0 : PLOT_TOP,
-        width: embedded
-          ? 'max-content'
-          : Math.max(0, ((legendPlace === 'left' || legendPlace === 'right') ? legendWidth : legendListWidth) - 4),
-        maxWidth: embedded ? '100%' : undefined,
-        maxHeight: embedded ? undefined : Math.max(0, height - PLOT_TOP - PLOT_BOTTOM - xAxisSize),
-        overflowY: embedded ? 'visible' : 'auto',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '0.15rem',
-        zIndex: legendOver ? 13 : 10,
-        outline: 'none',
-        ...(legendPlace === 'right'
-          ? { right: embedded ? 0 : 4 }
-          : legendPlace === 'over-left'
-            ? { left: embedded ? 0 : 4, ...legendBackdrop }
-            : legendPlace === 'over-right'
-              ? { right: embedded ? 0 : 4, ...legendBackdrop }
-              : legendPlace === 'in-left'
-                ? { left: plotGutter + (embedded ? 0 : 4), ...legendBackdrop }
-                : legendPlace === 'in-right'
-                  ? { right: bandPad + (embedded ? 0 : 4), ...legendBackdrop }
-                  : { left: embedded ? 0 : 4 }),
-      }}>
+        frameStyle={plotFillsCard ? legendBox : undefined}
+        style={plotFillsCard ? legendRows : { ...legendBox, ...legendRows }}
+      >
+        <LegendActionRail>
         {series.map((s, sIdx) => {
           // Idle / right-band: value at the right TB handle (or live edge).
           // Plot cursor: value at the hovered time.
@@ -1437,30 +1891,31 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
               selected={!embedded && legendSelection.selected.includes(s.address)}
               dptMain={parseDptKey(s.dpt)?.main}
               dptSub={parseDptKey(s.dpt)?.sub}
-              value={(
-                <ChartBusValue
-                  value={view}
-                  dpt={s.dpt}
-                  mode={!isBinary ? legendFacet : undefined}
-                  onModeChange={!isBinary ? setLegendFacet : undefined}
-                />
-              )}
+              busValue={view}
+              busDpt={s.dpt}
+              busFacetMode={!isBinary ? legendFacet : undefined}
+              onBusFacetModeChange={!isBinary ? setLegendFacet : undefined}
+              seriesIdx={sIdx}
+              onRowHover={onLegendRowHover}
               onToggle={embedded ? undefined : (e) => onSwatch(sIdx, e)}
-              onHoverChange={(hovering) => setLegendRowHover(sIdx, hovering)}
               onSelect={embedded ? undefined : (e) => legendSelection.selectRow(s.address, e)}
               alignEnd={alignRight}
               hug={embedded}
               showValue={legendValue}
               actions={legendActions}
               actionTargets={legendSelection.targetsFor(s.address)}
+              actionTargetsKey={legendSelection.targetsFor(s.address).join('\0')}
               listKey={seriesAddresses.join('\0')}
               hidden={isSeriesHidden(s.address, hideScope)}
               toggleTitle={legendSwatchTitle(!!targetColors[s.address], true, isSeriesHidden(s.address, hideScope))}
-              style={{ flexShrink: 0, padding: embedded ? 0 : '0.1rem 0.25rem', borderRadius: 4, transition: 'background 0.1s' }}
+              style={{ flexShrink: 0, padding: embedded ? 0 : '0.1rem 0', borderRadius: 4, transition: 'background 0.1s' }}
             />
           );
         })}
-      </div>}
+        </LegendActionRail>
+      </OverflowScrollport>
+        );
+      })()}
       <div ref={containerRef} data-chart-root style={{
         width: '100%', minWidth: 0, overflow: 'hidden', position: 'relative',
         ...(embedded ? { flex: 1, minHeight: 0, height: '100%' } : null),
@@ -1473,8 +1928,9 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
              a blank plot until the next setData. Remount with matching refs. */}
          <UplotReact key={seriesAddresses.join('|')} options={options} data={data} resetScales={autoFollow} onCreate={u => { handleCreate(u); markCreated(u); }} onDelete={handleDelete} />
 
-         {/* Y-scale ticks + right-band guide: same MetricYFacetLabel as each other. */}
-         {!isBinary && yFacetOverlay && (() => {
+         {!isBinary && (
+           <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 6 }}>
+           {yFacetOverlay && (() => {
            const guideDpt = series.find(s => !isSeriesHidden(s.address, hideScope))?.dpt ?? series[0]?.dpt;
            const formattedValues = series.flatMap(s => s.views.map(v => v?.value_formatted));
            // Real telegram view so tick clicks can cycle into hex/bin (synthetic ticks lack raw_hex).
@@ -1495,7 +1951,7 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
              series,
            };
            return (
-             <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 6 }}>
+             <>
                {showYScale && yFacetOverlay.ticks.map(tick => {
                  const view = resolveMetricYView(tick.value, viewOpts);
                  if (!view) return null;
@@ -1529,122 +1985,77 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
                    </div>
                  );
                })}
-               {yFacetOverlay.guide && (() => {
-                 const view = resolveMetricYView(yFacetOverlay.guide.value, viewOpts);
-                 if (!view) return null;
-                 // Offset off the h-crosshair; flip above/below at mid-plot so
-                 // the pill stays inside and does not cover the dashed line.
-                 const above = yFacetOverlay.guide.place === 'above';
-                 return (
-                   <ChartHoverPill
-                     style={{
-                       position: 'absolute',
-                       left: yFacetOverlay.overLeft + yFacetOverlay.overWidth + 6,
-                       top: yFacetOverlay.overTop + yFacetOverlay.guide.topCss,
-                       transform: above ? 'translateY(calc(-100% - 6px))' : 'translateY(6px)',
-                       zIndex: 7,
-                     }}
-                   >
-                     <MetricYFacetLabel
-                       value={view}
-                       dpt={guideDpt}
-                       mode={legendFacet}
-                       style={{ fontSize: '0.72rem' }}
-                     />
-                   </ChartHoverPill>
-                 );
-               })()}
-             </div>
+             </>
            );
-         })()}
+           })()}
+               <div
+                 ref={yGuideRef}
+                 data-metric-y-guide=""
+                 style={{
+                   ...chartHoverPillStyle,
+                   position: 'absolute',
+                   display: 'none',
+                   zIndex: 7,
+                   fontSize: '0.72rem',
+                 }}
+               />
+             </div>
+         )}
 
          {/* Right edge of the plot; the current-value band lies beyond it. */}
          {bandMode !== 'chart' && (
            <div style={{ position: 'absolute', top: 0, bottom: 0, right: bandPad + fit.rightLegend, width: 1, background: 'var(--border-subtle)', pointerEvents: 'none' }} />
          )}
 
-         {/* Drag the bottom edge to change the chart's height (#185). A shared chart fills the iframe. */}
+      </div>
+      </div>
+      </div>
+         {/* Viewport resize — outside the scrollport so the handle stays put. */}
          {!embedded && <div
-           className={`chart-resize-handle${resizing ? ' dragging' : ''}${sectionSep ? ' section-sep' : ''}`}
+           className={`chart-resize-handle${resize.resizing ? ' dragging' : ''}${resize.hot ? ' hot' : ''}${sectionSep ? ' section-sep' : ''}`}
            role="separator"
            aria-orientation="horizontal"
            aria-label="Chart height"
-           title="Drag to change the chart height · double-click to reset"
-           onPointerDown={handleResizeStart}
-           onPointerMove={handleResizeMove}
-           onPointerUp={handleResizeEnd}
-           onPointerCancel={handleResizeEnd}
-          onDoubleClick={handleResizeReset}
+           data-chart-height-key={onFitHeight.key}
+           title={CHART_HEIGHT_HANDLE_TITLE}
+           onPointerDown={resize.onPointerDown}
+           onPointerMove={resize.onPointerMove}
+           onPointerUp={resize.onPointerUp}
+           onPointerCancel={resize.onPointerCancel}
+           onPointerLeave={resize.onPointerLeave}
+          onDoubleClick={onFitHeight.onDoubleClick}
         />}
-      </div>
-      </div>
         </>
   );
-
-  const resizeHandleCss = `
-          .chart-resize-handle {
-            position: absolute;
-            left: 0;
-            bottom: 0;
-            width: 100%;
-            height: 7px;
-            cursor: row-resize;
-            z-index: 11;
-            user-select: none;
-            touch-action: none;
-          }
-          .chart-resize-handle::after {
-            content: '';
-            position: absolute;
-            left: 0;
-            bottom: 0;
-            width: 100%;
-            height: 2px;
-            background: var(--accent-primary);
-            opacity: 0;
-            transition: opacity 0.15s, background 0.15s;
-          }
-          .chart-resize-handle.section-sep::after {
-            background: var(--border-color);
-            opacity: 1;
-          }
-          .chart-resize-handle:hover::after,
-          .chart-resize-handle.dragging::after {
-            background: var(--accent-primary);
-            opacity: 0.7;
-          }
-        `;
 
   if (embedded) {
     return (
       <div
+        ref={cardRef}
+        data-chart-card=""
         style={{ flex: 1, minHeight: 0, height: '100%', display: 'flex', flexDirection: 'column' }}
         onMouseEnter={() => { pointerOverRef.current = true; }}
-        onMouseLeave={() => {
-          pointerOverRef.current = false;
-          legendHoverIdxRef.current = -1;
-          plotHoverIdxsRef.current = [];
-          syncLegendEmphasis();
-          clearHoverTime();
-        }}
+        onMouseLeave={() => { clearCursorHover(); }}
+        onPointerMove={(e) => { lastPointerRef.current = { x: e.clientX, y: e.clientY }; }}
       >
         {body}
-        <style>{resizeHandleCss}</style>
       </div>
     );
   }
 
   return (
     <div
-      style={{ marginBottom: collapsed ? '0.35rem' : '0.5rem', background: 'var(--bg-inset)', border: '1px solid var(--border-color)' }}
-      onMouseEnter={() => { pointerOverRef.current = true; }}
-      onMouseLeave={() => {
-        pointerOverRef.current = false;
-        legendHoverIdxRef.current = -1;
-        plotHoverIdxsRef.current = [];
-        syncLegendEmphasis();
-        clearHoverTime();
+      ref={cardRef}
+      data-chart-card=""
+      style={{
+        marginBottom: collapsed ? '0.35rem' : '0.5rem',
+        background: 'var(--bg-inset)',
+        border: '1px solid var(--border-color)',
+        position: 'relative',
       }}
+      onMouseEnter={() => { pointerOverRef.current = true; }}
+      onMouseLeave={() => { clearCursorHover(); }}
+      onPointerMove={(e) => { lastPointerRef.current = { x: e.clientX, y: e.clientY }; }}
     >
       <ChartCollapseHeader
         title={title}
@@ -1654,7 +2065,6 @@ const MixedChartPlot: React.FC<MixedChartProps> = ({
         trailing={headerTrailing}
       />
       {!collapsed && body}
-      <style>{resizeHandleCss}</style>
     </div>
   );
 };

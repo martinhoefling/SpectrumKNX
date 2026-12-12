@@ -25,24 +25,70 @@ export function chartCursorSyncKey(kind: ChartCursorKind, unit?: string): string
 
 /** Pointer travel in px below which a press and release count as a click. */
 export const CLICK_SLOP = 5;
+/**
+ * Min drag width (px) before a crosshair selection counts as a zoom. Matches
+ * {@link CLICK_SLOP} so the first stroke of a double-click cannot commit a
+ * ~1 s micro-zoom that the following reset then undoes.
+ */
+export const MIN_ZOOM_SELECT_PX = CLICK_SLOP;
+/**
+ * uPlot's default dblclick re-ranges x to the data extent even when
+ * `cursor.drag.setScale` is false — that yank is independent of the TimeBrush.
+ * Bind this so only our {@link attachChartPointer} reset runs.
+ */
+export const CURSOR_BIND_NO_DBLCLICK_RESET = {
+  dblclick: () => null,
+} as const;
 /** A click on the time ruler waits this long, so a double-click can cancel it. */
 const CLICK_DELAY_MS = 250;
 /** How close in px a click must be to a telegram dot to hit it. */
 const DOT_RADIUS = 8;
 
 /**
- * The drag selection as a time range in ms, clamped to the plot area. Null
- * when nothing is selected.
+ * Map a horizontal selection (CSS px in the plot) to a time range in ms using
+ * an explicit x-scale. Used so crosshair zoom is computed against the scale
+ * from drag-start — not a scale that already jumped to the new window.
  */
-export function selectedTimeRange(u: uPlot): [number, number] | null {
-  if (Math.abs(u.select.width) < 0.5) return null;
-  const plotWidth = u.over.clientWidth;
+export function timeRangeFromSelectPx(
+  selectLeft: number,
+  selectWidth: number,
+  plotWidth: number,
+  scaleMinSec: number,
+  scaleMaxSec: number,
+): [number, number] | null {
+  if (Math.abs(selectWidth) < MIN_ZOOM_SELECT_PX) return null;
   if (plotWidth <= 0) return null;
-  const a = u.select.left;
-  const b = u.select.left + u.select.width;
+  if (!(scaleMaxSec > scaleMinSec) || !Number.isFinite(scaleMinSec) || !Number.isFinite(scaleMaxSec)) {
+    return null;
+  }
+  const a = selectLeft;
+  const b = selectLeft + selectWidth;
   const left = Math.max(0, Math.min(plotWidth, Math.min(a, b)));
   const right = Math.max(left, Math.min(plotWidth, Math.max(a, b)));
-  return [u.posToVal(left, 'x') * 1000, u.posToVal(right, 'x') * 1000];
+  const span = scaleMaxSec - scaleMinSec;
+  return [
+    (scaleMinSec + (left / plotWidth) * span) * 1000,
+    (scaleMinSec + (right / plotWidth) * span) * 1000,
+  ];
+}
+
+/**
+ * The drag selection as a time range in ms, clamped to the plot area. Null
+ * when nothing is selected (or the drag is still within click slop).
+ * Prefer {@link timeRangeFromSelectPx} with a captured drag-start scale when
+ * committing a crosshair zoom.
+ */
+export function selectedTimeRange(u: uPlot): [number, number] | null {
+  const min = u.scales.x?.min;
+  const max = u.scales.x?.max;
+  if (min == null || max == null) return null;
+  return timeRangeFromSelectPx(
+    u.select.left,
+    u.select.width,
+    u.over.clientWidth,
+    min,
+    max,
+  );
 }
 
 /**
@@ -74,12 +120,22 @@ export interface ChartPointerHandlers {
   pickMarkedDot?: (x: number, y: number) => MarkedDotSpec | null;
   /** A click on a mark dot: jump to that telegram, not the time under the cursor. */
   onMarkedDotClick?: (dot: MarkedDotSpec) => void;
+  /**
+   * Click on a series line in the plot or the value band. Return true when
+   * that click selected the GA, so it does not also open a telegram.
+   */
+  onSeriesClick?: (x: number, y: number, e: MouseEvent) => boolean;
   /** A click on a telegram dot or on the time ruler below the plot. */
   onTimeClick: (ms: number) => void;
   /** A double-click on the plot or the time ruler. */
   onResetZoom: () => void;
   /** The pointer entered or left the current-value band right of the plot. */
   onRightBandHover: (active: boolean) => void;
+  /**
+   * Crosshair drag-zoom committed on pointer-up. Range is mapped with the
+   * x-scale from mousedown so a React scale update cannot shift the window.
+   */
+  onZoomRange?: (range: [number, number]) => void;
 }
 
 /**
@@ -92,9 +148,10 @@ export interface ChartPointerHandlers {
  */
 export function attachChartPointer(u: uPlot, handlers: ChartPointerHandlers): () => void {
   let clickTimer: ReturnType<typeof setTimeout> | null = null;
-  let clearFrame: number | null = null;
   let down: { x: number; y: number } | null = null;
   let inRightBand = false;
+  /** X-scale at mousedown — zoom maps selection pixels with this, not a post-commit scale. */
+  let dragScale: { min: number; max: number } | null = null;
 
   const cancelClick = () => {
     if (clickTimer === null) return;
@@ -126,20 +183,16 @@ export function attachChartPointer(u: uPlot, handlers: ChartPointerHandlers): ()
     };
   };
 
-  // The x-range is applied without rebuilding the chart, so the selection box
-  // of a drag-zoom would stay on screen. Deferred a frame so uPlot has read
-  // the selection for the zoom first.
-  const clearSelection = () => {
+  const clearSelectNow = () => {
     if (Math.abs(u.select.width) < 0.5 && Math.abs(u.select.height) < 0.5) return;
-    if (clearFrame !== null) return;
-    clearFrame = window.requestAnimationFrame(() => {
-      clearFrame = null;
-      u.setSelect({ left: 0, width: 0, top: 0, height: 0 }, false);
-    });
+    u.setSelect({ left: 0, width: 0, top: 0, height: 0 }, false);
   };
 
   const onMouseDown = (e: MouseEvent) => {
     down = { x: e.clientX, y: e.clientY };
+    const min = u.scales.x?.min;
+    const max = u.scales.x?.max;
+    dragScale = min != null && max != null && max > min ? { min, max } : null;
   };
 
   const onMouseUp = (e: MouseEvent) => {
@@ -148,16 +201,27 @@ export function attachChartPointer(u: uPlot, handlers: ChartPointerHandlers): ()
     if (!start || Math.hypot(e.clientX - start.x, e.clientY - start.y) >= CLICK_SLOP) return;
     const at = locate(e);
     const x = e.clientX - at.over.left;
-    if (at.inPlot) {
-      const plotX = x;
+    if (at.inPlot || at.inRightBand) {
+      const plotX = at.inRightBand ? at.over.width : x;
       const plotY = e.clientY - at.over.top;
-      const marked = handlers.pickMarkedDot?.(plotX, plotY);
+      const marked = at.inPlot ? handlers.pickMarkedDot?.(plotX, plotY) : null;
       if (marked) {
         handlers.onMarkedDotClick?.(marked);
         return;
       }
-      const ms = handlers.pickDot(plotX, plotY);
-      if (ms !== null) handlers.onTimeClick(ms);
+      // A line click selects that GA, the same as a click on its legend row.
+      if (handlers.onSeriesClick?.(plotX, plotY, e)) {
+        const swallow = (ev: Event) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+        };
+        u.root.addEventListener('click', swallow, { capture: true, once: true });
+        return;
+      }
+      if (at.inPlot) {
+        const ms = handlers.pickDot(plotX, plotY);
+        if (ms !== null) handlers.onTimeClick(ms);
+      }
     } else if (at.onRuler) {
       // Delayed past the double-click window, so the first click of a
       // double-click doesn't navigate before the zoom reset cancels it.
@@ -168,6 +232,25 @@ export function attachChartPointer(u: uPlot, handlers: ChartPointerHandlers): ()
         handlers.onTimeClick(ms);
       }, CLICK_DELAY_MS);
     }
+  };
+
+  // After uPlot's mouseup has painted the selection: commit zoom from the
+  // drag-start scale, then clear select before React applies the new x window
+  // (otherwise the same pixels remap to a slice that can sit after an event).
+  const onWindowMouseUp = () => {
+    const scale = dragScale;
+    dragScale = null;
+    const range = scale
+      ? timeRangeFromSelectPx(
+        u.select.left,
+        u.select.width,
+        u.over.clientWidth,
+        scale.min,
+        scale.max,
+      )
+      : null;
+    clearSelectNow();
+    if (range) handlers.onZoomRange?.(range);
   };
 
   const onDoubleClick = (e: MouseEvent) => {
@@ -206,17 +289,99 @@ export function attachChartPointer(u: uPlot, handlers: ChartPointerHandlers): ()
   u.root.addEventListener('dblclick', onDoubleClick);
   u.root.addEventListener('mousemove', onMouseMove);
   u.root.addEventListener('mouseleave', onMouseLeave);
-  window.addEventListener('mouseup', clearSelection);
+  window.addEventListener('mouseup', onWindowMouseUp);
 
   return () => {
     cancelClick();
-    if (clearFrame !== null) window.cancelAnimationFrame(clearFrame);
     setRightBand(false);
+    dragScale = null;
     u.root.removeEventListener('mousedown', onMouseDown);
     u.root.removeEventListener('mouseup', onMouseUp);
     u.root.removeEventListener('dblclick', onDoubleClick);
     u.root.removeEventListener('mousemove', onMouseMove);
     u.root.removeEventListener('mouseleave', onMouseLeave);
-    window.removeEventListener('mouseup', clearSelection);
+    window.removeEventListener('mouseup', onWindowMouseUp);
+  };
+}
+
+/**
+ * Pointer handling for a time axis drawn under a scrolling lane plot.
+ * Clicks and double-clicks match the in-chart ruler; the cursor line is
+ * drawn on the lane plot, pinned to its bottom edge.
+ */
+export function attachPinnedTimeAxis(
+  axis: uPlot,
+  plot: () => uPlot | null,
+  handlers: { onTimeClick: (ms: number) => void; onResetZoom: () => void },
+): () => void {
+  let clickTimer: ReturnType<typeof setTimeout> | null = null;
+  let down: { x: number; y: number } | null = null;
+
+  const cancelClick = () => {
+    if (clickTimer === null) return;
+    clearTimeout(clickTimer);
+    clickTimer = null;
+  };
+
+  const columnX = (e: MouseEvent): number | null => {
+    const over = axis.over.getBoundingClientRect();
+    if (e.clientX < over.left || e.clientX > over.right) return null;
+    return e.clientX - over.left;
+  };
+
+  const onMouseDown = (e: MouseEvent) => {
+    down = { x: e.clientX, y: e.clientY };
+  };
+
+  const onMouseUp = (e: MouseEvent) => {
+    const start = down;
+    down = null;
+    if (!start || Math.hypot(e.clientX - start.x, e.clientY - start.y) >= CLICK_SLOP) return;
+    const x = columnX(e);
+    if (x == null) return;
+    const ms = axis.posToVal(x, 'x') * 1000;
+    if (!Number.isFinite(ms)) return;
+    cancelClick();
+    clickTimer = setTimeout(() => {
+      clickTimer = null;
+      handlers.onTimeClick(ms);
+    }, CLICK_DELAY_MS);
+  };
+
+  const onDoubleClick = (e: MouseEvent) => {
+    if (columnX(e) == null) return;
+    cancelClick();
+    handlers.onResetZoom();
+  };
+
+  const onMouseMove = (e: MouseEvent) => {
+    const main = plot();
+    if (!main?.over) return;
+    const x = columnX(e);
+    if (x == null) {
+      main.setCursor({ left: -10, top: -10 });
+      return;
+    }
+    main.setCursor({ left: x, top: main.over.clientHeight });
+  };
+
+  const onMouseLeave = () => {
+    const main = plot();
+    if ((main?.cursor.left ?? -1) >= 0) main?.setCursor({ left: -10, top: -10 });
+  };
+
+  axis.root.addEventListener('mousedown', onMouseDown);
+  axis.root.addEventListener('mouseup', onMouseUp);
+  axis.root.addEventListener('dblclick', onDoubleClick);
+  axis.root.addEventListener('mousemove', onMouseMove);
+  axis.root.addEventListener('mouseleave', onMouseLeave);
+
+  return () => {
+    cancelClick();
+    axis.root.removeEventListener('mousedown', onMouseDown);
+    axis.root.removeEventListener('mouseup', onMouseUp);
+    axis.root.removeEventListener('dblclick', onDoubleClick);
+    axis.root.removeEventListener('mousemove', onMouseMove);
+    axis.root.removeEventListener('mouseleave', onMouseLeave);
   };
 }

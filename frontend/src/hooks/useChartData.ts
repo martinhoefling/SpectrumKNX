@@ -10,6 +10,7 @@ import { MAX_CHART_COLUMNS } from '../utils/chartPlotWindow';
 import { envelopeColumnTimes, lastHitColumnTimes, type ColumnSample } from '../utils/chartColumnSample';
 import { isBinaryLikeDpt, parseBinaryPlotValue } from '../utils/binaryPlot';
 import { isSceneDpt, parseSceneControl } from '../utils/sceneControl';
+import { chartPerfTime } from '../devChartPerf';
 
 /** Bus fields needed to render click-cycle legend values. */
 export type ChartValueView = BusValueView & { raw_data?: string | null };
@@ -126,6 +127,34 @@ function distinctTimes(rows: readonly ChartRow[]): number[] {
 }
 
 /**
+ * Scene and event columns for the visible span. A crosshair zoom must keep
+ * the occurrences inside that span; sampling the whole buffer would drop them.
+ */
+function discreteColumnTimes(
+  groups: ReadonlyMap<string, ChartRow[]>,
+  maxColumns: number,
+  endTime: number,
+  view: [number, number] | null,
+): number[] {
+  const lo = view?.[0] ?? -Infinity;
+  const hi = view?.[1] ?? Infinity;
+  const seriesTimes: number[][] = [];
+  for (const own of groups.values()) {
+    const times = distinctTimes(own);
+    if (view == null) {
+      if (times.length > 0) seriesTimes.push(times);
+      continue;
+    }
+    const clipped: number[] = [];
+    for (const t of times) if (t >= lo && t <= hi) clipped.push(t);
+    if (clipped.length > 0) seriesTimes.push(clipped);
+  }
+  if (seriesTimes.length === 0) return [];
+  const end = view ? Math.min(endTime, view[1]) : endTime;
+  return lastHitColumnTimes(seriesTimes, maxColumns, end);
+}
+
+/**
  * Value at each column is the newest telegram at or before that time.
  * `real` is set only on an exact receipt, so a held column is not a dot.
  * Equal timestamps keep the first row (newer one after the stable time sort).
@@ -220,7 +249,51 @@ function eventLabel(t: Telegram, override: string | undefined): string | null {
 export type UseChartDataOptions = {
   /** Cap shared x-columns per bucket (default {@link MAX_CHART_COLUMNS}). */
   maxColumns?: number;
+  /**
+   * Visible time span. Metric/binary envelopes and scene/event columns are
+   * sampled inside it, so a short zoom still keeps local hits. Null keeps the
+   * full buffer.
+   */
+  view?: [number, number] | null;
 };
+
+/** Survives Visualizer unmount so returning to the charts skips the matrix walk. */
+const chartDataCache: {
+  current: {
+    telegrams: Telegram[];
+    selectedTargets: string[];
+    dptOverrides: Record<string, string>;
+    maxColumns: number;
+    view0: number | null;
+    view1: number | null;
+    result: ChartDataResult;
+  } | null;
+} = { current: null };
+
+/**
+ * Last metric/binary column times per bucket unit. Reused so live telegrams do
+ * not reshuffle history inside the same view (false live-edge diagonals).
+ */
+const envelopeSticky: {
+  current: {
+    key: string;
+    columns: Map<string, number[]>;
+  } | null;
+} = { current: null };
+
+function envelopeStickyKey(
+  selectedTargets: string[],
+  maxColumns: number,
+  view0: number | null,
+  view1: number | null,
+): string {
+  return `${selectedTargets.join('\0')}|${maxColumns}|${view0 ?? ''}|${view1 ?? ''}`;
+}
+
+/** Test helper: drop sticky columns between cases that share the same view key. */
+export function resetChartDataEnvelopeSticky(): void {
+  envelopeSticky.current = null;
+}
 
 export function useChartData(
   telegrams: Telegram[],
@@ -231,10 +304,36 @@ export function useChartData(
   options: UseChartDataOptions = {},
 ): ChartDataResult {
   const maxColumns = options.maxColumns ?? MAX_CHART_COLUMNS;
-  return useMemo(() => {
-    if (selectedTargets.length === 0 || telegrams.length === 0) {
-      return { buckets: [], minTime: null, maxTime: null, addressToUnit: {} };
+  const view = options.view ?? null;
+  const view0 = view?.[0] ?? null;
+  const view1 = view?.[1] ?? null;
+  return useMemo(() => chartPerfTime('useChartData.build', () => {
+    const cached = chartDataCache.current;
+    if (
+      cached
+      && cached.telegrams === telegrams
+      && cached.selectedTargets === selectedTargets
+      && cached.dptOverrides === dptOverrides
+      && cached.maxColumns === maxColumns
+      && cached.view0 === view0
+      && cached.view1 === view1
+    ) {
+      return cached.result;
     }
+    const store = (result: ChartDataResult): ChartDataResult => {
+      chartDataCache.current = { telegrams, selectedTargets, dptOverrides, maxColumns, view0, view1, result };
+      return result;
+    };
+    if (selectedTargets.length === 0 || telegrams.length === 0) {
+      envelopeSticky.current = null;
+      return store({ buckets: [], minTime: null, maxTime: null, addressToUnit: {} });
+    }
+
+    const stickyKey = envelopeStickyKey(selectedTargets, maxColumns, view0, view1);
+    if (!envelopeSticky.current || envelopeSticky.current.key !== stickyKey) {
+      envelopeSticky.current = { key: stickyKey, columns: new Map() };
+    }
+    const stickyColumns = envelopeSticky.current.columns;
 
     // Decode an untyped GA's raw payload with its chosen datatype, if any.
     const overrideValue = (t: Telegram): number | null => {
@@ -384,7 +483,15 @@ export function useChartData(
         readByAddr.set(addr, read);
         samples.push(samplePoints(own, read));
       }
-      const timestamps = envelopeColumnTimes(samples, distinctTimes(rows), maxColumns, maxTime);
+      const viewSpan = view0 != null && view1 != null ? [view0, view1] as const : null;
+      const timestamps = envelopeColumnTimes(
+        samples,
+        distinctTimes(rows),
+        maxColumns,
+        maxTime,
+        { view: viewSpan, previous: stickyColumns.get(unit) ?? null },
+      );
+      stickyColumns.set(unit, timestamps);
 
       const series: ChartSeries[] = Array.from(targetsInBucket, ([addr, own]) => {
         // The friendly name
@@ -414,11 +521,7 @@ export function useChartData(
     if (sceneAddrs.size > 0) {
       const sceneRows = relevant.filter(r => sceneAddrs.has(r.t.target_address));
       const scenesByAddress = rowsByAddress(sceneRows);
-      const timestamps = lastHitColumnTimes(
-        [...scenesByAddress.values()].map(own => distinctTimes(own)),
-        maxColumns,
-        maxTime,
-      );
+      const timestamps = discreteColumnTimes(scenesByAddress, maxColumns, maxTime, view0 == null || view1 == null ? null : [view0, view1]);
 
       const series: ChartSeries[] = Array.from(sceneAddrs).map(addr => {
         const own = scenesByAddress.get(addr) ?? [];
@@ -468,11 +571,7 @@ export function useChartData(
     if (eventAddrs.size > 0) {
       const eventRows = relevant.filter(r => eventAddrs.has(r.t.target_address));
       const eventsByAddress = rowsByAddress(eventRows);
-      const timestamps = lastHitColumnTimes(
-        [...eventsByAddress.values()].map(own => distinctTimes(own)),
-        maxColumns,
-        maxTime,
-      );
+      const timestamps = discreteColumnTimes(eventsByAddress, maxColumns, maxTime, view0 == null || view1 == null ? null : [view0, view1]);
 
       const series: ChartSeries[] = Array.from(eventAddrs).map(addr => {
         const own = eventsByAddress.get(addr) ?? [];
@@ -510,8 +609,8 @@ export function useChartData(
     // made a different metric the earliest one plotted (#312).
     buckets.sort((a, b) => compareBucketsByDpt(a, b));
 
-    return { buckets, minTime, maxTime, addressToUnit };
-  }, [telegrams, selectedTargets, dptOverrides, maxColumns]);
+    return store({ buckets, minTime, maxTime, addressToUnit });
+  }), [telegrams, selectedTargets, dptOverrides, maxColumns, view0, view1]);
 }
 
 /** Sort key: DPT main, then sub; binary = 1; scenes ≈ 18; events last; unit as tie-break. */

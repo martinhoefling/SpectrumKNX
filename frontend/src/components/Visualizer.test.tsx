@@ -5,6 +5,8 @@ import { Visualizer } from './Visualizer';
 import { useChartData } from '../hooks/useChartData';
 import { makeTelegram } from '../test/telegramFactory';
 import { anchorKey } from '../utils/anchorKey';
+import { writeViewPref } from '../utils/visuViewScope';
+import { clearVizChartScroll, readVizChartScroll } from '../utils/vizChartScroll';
 
 const MIN = 1_700_000_000_000;
 const HOUR = 3_600_000;
@@ -55,8 +57,16 @@ interface ChartProps {
 // Stands in for a chart: exposes what the Visualizer passes down, and its
 // root carries the same marker a real chart's does.
 vi.mock('./MixedChart', () => ({
-  MixedChart: ({ maxTime, showCurrentValueBand, onTimeClick, onMarkedDotClick, onResumeLive }: ChartProps) => (
-    <div data-chart-root data-testid="chart" data-max={maxTime} data-band={String(!!showCurrentValueBand)}>
+  MixedChart: ({ bucket, maxTime, showCurrentValueBand, onTimeClick, onMarkedDotClick, onResumeLive }: ChartProps & {
+    bucket?: { series: { address: string }[] };
+  }) => (
+    <div
+      data-chart-root
+      data-testid="chart"
+      data-max={maxTime}
+      data-band={String(!!showCurrentValueBand)}
+      data-series={bucket?.series.map(s => s.address).join(',') ?? ''}
+    >
       <span data-testid="dot" onMouseUp={() => onTimeClick?.(MIN + 1000)} />
       <button type="button" onClick={() => onMarkedDotClick?.({ key: markHit.key, address: '1/1/1', timeMs: MIN })}>mark dot</button>
       <button type="button" onClick={() => onResumeLive?.()}>dblclick chart</button>
@@ -124,6 +134,8 @@ describe('Visualizer', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2024-01-02T03:04:05.000Z'));
+    writeViewPref('chartLegendSearch', undefined, '');
+    clearVizChartScroll();
     vi.mocked(useChartData).mockReturnValue({
       buckets: [bucket],
       minTime: MIN,
@@ -252,6 +264,14 @@ describe('Visualizer', () => {
       fireEvent.click(screen.getByText('legend'), { detail: 1 });
       settle();
       expect(onPauseFollow).not.toHaveBeenCalled();
+    });
+
+    it('legend search narrows visible series with quick-filter syntax', () => {
+      renderVisualizer();
+      const search = screen.getByLabelText('Search legend group addresses');
+      fireEvent.change(search, { target: { value: 'Setpoint' } });
+      expect(screen.getByTestId('chart')).toHaveAttribute('data-series', '1/1/2');
+      expect(document.querySelector('[data-search-rule="narrows"]')).toBeTruthy();
     });
 
     it('does not pause on the background between the charts', () => {
@@ -640,5 +660,38 @@ describe('Visualizer', () => {
       expect(Number(screen.getByTestId('ruler').getAttribute('data-value-min'))).toBe(domainMin);
       expect(Number(screen.getByTestId('ruler').getAttribute('data-value-max'))).toBe(rightBefore);
     });
+  });
+
+  it('keeps each view\'s chart-list scroll across a panel switch', () => {
+    const tops = new WeakMap<Element, number>();
+    const proto = HTMLElement.prototype;
+    const desc = Object.getOwnPropertyDescriptor(proto, 'scrollTop');
+    Object.defineProperty(proto, 'scrollTop', {
+      configurable: true,
+      get() { return tops.get(this) ?? 0; },
+      set(v: number) { tops.set(this, Number(v)); },
+    });
+    const area = () => screen.getByTestId('visualization-chart-area');
+    try {
+      const first = renderVisualizer({ viewId: 'view-a' });
+      const portA = area();
+      portA.scrollTop = 240;
+      fireEvent.scroll(portA);
+      expect(readVizChartScroll('view-a')).toBe(240);
+      first.unmount();
+
+      const second = renderVisualizer({ viewId: 'view-b' });
+      expect(area().scrollTop).toBe(0);
+      const portB = area();
+      portB.scrollTop = 80;
+      fireEvent.scroll(portB);
+      second.unmount();
+
+      renderVisualizer({ viewId: 'view-a' });
+      expect(area().scrollTop).toBe(240);
+      expect(readVizChartScroll('view-b')).toBe(80);
+    } finally {
+      if (desc) Object.defineProperty(proto, 'scrollTop', desc);
+    }
   });
 });

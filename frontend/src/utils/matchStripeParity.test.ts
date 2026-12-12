@@ -1,5 +1,9 @@
 import { expect, test } from 'vitest';
-import { assignMatchStripeParity } from './matchStripeParity';
+import {
+  assignMatchStripeParity,
+  patchMatchStripeParity,
+  patchStripeKeys,
+} from './matchStripeParity';
 
 test('assigns alternating parity on a fresh primary list', () => {
   const { parityAt, next } = assignMatchStripeParity(
@@ -96,4 +100,62 @@ test('only-context screen does not wipe stored primary parities', () => {
   const { next } = assignMatchStripeParity(['x', 'y'], k => ctx.has(k), prev);
   expect(next.get('a')).toBe(0);
   expect(next.get('b')).toBe(1);
+});
+
+test('patchMatchStripeParity matches a full assign on live prepend', () => {
+  const first = assignMatchStripeParity(['a', 'b', 'c'], () => false, new Map());
+  const keys = ['n', 'a', 'b', 'c'];
+  const edge = { prevFrom: 0, dest: 1, keep: 3 };
+  const patched = patchMatchStripeParity(
+    keys,
+    () => false,
+    first.next,
+    first.parityAt,
+    edge,
+    ['a', 'b', 'c'],
+  );
+  expect(patched).not.toBeNull();
+  const full = assignMatchStripeParity(keys, () => false, new Map(first.next));
+  expect([...patched!.parityAt]).toEqual([...full.parityAt]);
+  expect(patched!.next.get('n')).toBe(full.next.get('n'));
+  expect(patched!.next.get('a')).toBe(0);
+});
+
+test('patchMatchStripeParity keeps primary washes when context is prepended', () => {
+  const first = assignMatchStripeParity(['a', 'b'], () => false, new Map());
+  const ctx = new Set(['x']);
+  const keys = ['x', 'a', 'b'];
+  const patched = patchMatchStripeParity(
+    keys,
+    k => ctx.has(k),
+    first.next,
+    first.parityAt,
+    { prevFrom: 0, dest: 1, keep: 2 },
+    ['a', 'b'],
+  );
+  expect(patched).not.toBeNull();
+  expect([...patched!.parityAt]).toEqual([-1, 0, 1]);
+  expect(patched!.next.get('a')).toBe(0);
+  expect(patched!.next.get('b')).toBe(1);
+});
+
+test('patchMatchStripeParity returns null when a kept context bit flips', () => {
+  const first = assignMatchStripeParity(['a', 'b'], () => false, new Map());
+  const ctx = new Set(['a']);
+  const patched = patchMatchStripeParity(
+    ['a', 'b'],
+    k => ctx.has(k),
+    first.next,
+    first.parityAt,
+    { prevFrom: 0, dest: 0, keep: 2 },
+    ['a', 'b'],
+  );
+  expect(patched).toBeNull();
+});
+
+test('patchStripeKeys copies the kept run and rebuilds only the dirty ends', () => {
+  const prevKeys = ['a', 'b', 'c'];
+  const rows = [{ id: 'n' }, { id: 'a' }, { id: 'b' }, { id: 'c' }];
+  const keys = patchStripeKeys(rows, prevKeys, { prevFrom: 0, dest: 1, keep: 3 }, r => r.id);
+  expect(keys).toEqual(['n', 'a', 'b', 'c']);
 });

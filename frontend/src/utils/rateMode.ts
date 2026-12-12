@@ -61,7 +61,7 @@ export function formatDeltaFacet(ms: number): string {
   return `Δ ${mm}:${ss}.${frac}`;
 }
 
-/** Past this wait, the live rate drops milliseconds and counts whole seconds. */
+/** Past this wait, the live rate switches from the frozen gap to elapsed `mm:ss.mmm`. */
 export const LIVE_DELTA_EXACT_MS = 5_000;
 
 /** Elapsed time in whole seconds: `Δ 00:06`. */
@@ -74,19 +74,23 @@ export function formatDeltaSeconds(ms: number): string {
 
 /**
  * Live rate: the gap to the previous telegram while that wait is at most 5 s,
- * then the age of the last telegram in whole seconds.
+ * then the age of the last telegram (or history/WS error / first event) as
+ * `mm:ss.mmm`, floored to whole seconds and refreshed once a second.
+ * Without a prior gap there is nothing to freeze — count from `arrivedAt`.
  */
 export function liveDeltaText(gapMs: number | null, arrivedAt: number | null, now: number): string {
   if (arrivedAt == null) return '—';
   const elapsed = now - arrivedAt;
-  if (elapsed <= LIVE_DELTA_EXACT_MS) return gapMs == null ? '—' : formatDeltaFacet(gapMs);
-  return formatDeltaSeconds(elapsed);
+  if (gapMs != null && elapsed <= LIVE_DELTA_EXACT_MS) return formatDeltaFacet(gapMs);
+  return formatDeltaFacet(Math.floor(elapsed / 1000) * 1000);
 }
 
 /** How long until the live-rate text next changes. The precise gap does not tick. */
-export function liveDeltaWakeMs(arrivedAt: number, now: number): number {
+export function liveDeltaWakeMs(arrivedAt: number, now: number, gapMs: number | null = 0): number {
   const elapsed = now - arrivedAt;
-  if (elapsed <= LIVE_DELTA_EXACT_MS) return Math.max(1, LIVE_DELTA_EXACT_MS - elapsed + 1);
+  if (gapMs != null && elapsed <= LIVE_DELTA_EXACT_MS) {
+    return Math.max(1, LIVE_DELTA_EXACT_MS - elapsed + 1);
+  }
   const into = elapsed % 1000;
   return into === 0 ? 1000 : 1000 - into;
 }

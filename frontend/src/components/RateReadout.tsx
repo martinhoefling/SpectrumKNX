@@ -24,6 +24,14 @@ export function noteLastArrival(at: number, gap: number | null) {
   arrivalListeners.forEach(listener => listener());
 }
 
+/** Drop the snap so the pill shows "—" until the next real arrival (error cleared, empty bus). */
+// eslint-disable-next-line react-refresh/only-export-components -- shared arrival clock for every rate pill
+export function clearLastArrival() {
+  if (arrivalSnap == null) return;
+  arrivalSnap = null;
+  arrivalListeners.forEach(listener => listener());
+}
+
 function subscribeArrival(listener: () => void) {
   arrivalListeners.add(listener);
   return () => { arrivalListeners.delete(listener); };
@@ -44,7 +52,8 @@ export function useRateMode(): [RateMode, () => void] {
 /**
  * `Ø 142.0/h` style: click walks s → m → h → Δt.
  * The status pill shows the gap to the previous telegram. Once that wait
- * passes 5 s it counts whole seconds since the last one, once a second.
+ * passes 5 s — or when there is no prior gap (first event / history or WS error) —
+ * it shows elapsed `mm:ss.mmm` since that moment, once a second.
  */
 export function RateReadout({
   value,
@@ -58,7 +67,7 @@ export function RateReadout({
   value: number;
   mode: RateMode;
   onCycle: () => void;
-  /** Status pill: gap to the previous telegram, then whole seconds after 5 s. */
+  /** Status pill: gap to the previous telegram, then elapsed `mm:ss.mmm` once a second. */
   sinceLast?: boolean;
   /** Replaces the formatted number. The info bar passes the row's own Δt string. */
   label?: string;
@@ -71,6 +80,7 @@ export function RateReadout({
     readNoArrival,
   );
   const arrivalAt = snap?.at ?? null;
+  const gapMs = snap?.gap ?? null;
   const [clock, setClock] = useState(() => ({ at: arrivalAt, now: Date.now() }));
   if (clock.at !== arrivalAt) {
     setClock(() => ({ at: arrivalAt, now: Date.now() }));
@@ -79,11 +89,11 @@ export function RateReadout({
     if (!sinceLast || arrivalAt == null) return;
     const id = window.setTimeout(() => {
       setClock(prev => (prev.at === arrivalAt ? { at: arrivalAt, now: Date.now() } : prev));
-    }, liveDeltaWakeMs(arrivalAt, clock.now));
+    }, liveDeltaWakeMs(arrivalAt, clock.now, gapMs));
     return () => window.clearTimeout(id);
-  }, [sinceLast, arrivalAt, clock.now]);
+  }, [sinceLast, arrivalAt, gapMs, clock.now]);
   const text = label ?? (mode === 'dt'
-    ? (sinceLast ? liveDeltaText(snap?.gap ?? null, arrivalAt, clock.now) : (Number.isFinite(value) ? formatDeltaFacet(value) : '—'))
+    ? (sinceLast ? liveDeltaText(gapMs, arrivalAt, clock.now) : (Number.isFinite(value) ? formatDeltaFacet(value) : '—'))
     : formatRateText(value, mode));
   return (
     <span

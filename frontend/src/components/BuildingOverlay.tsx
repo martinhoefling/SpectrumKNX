@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
-  RefreshCw, Building2, ChevronDown, ChevronRight, Cpu, Layers, Filter, ListFilter, Clock, Activity, Sparkles,
+  RefreshCw, Building2, ChevronDown, ChevronRight, Cpu, Layers, Filter, ListFilter, Crosshair, Activity, Sparkles,
   LineChart,
   ListChecks, ListX, Folder, Briefcase,
 } from 'lucide-react';
@@ -19,6 +19,20 @@ import { formatDpt as formatDptKey } from '../utils/knxSend';
 import { SENDING_GA_FRAME } from '../utils/sendingGaHighlight';
 import { ttAddrClass } from '../utils/telegramCellStyles';
 import type { Telegram } from '../hooks/useWebSocket';
+import { makeAnyTextMatcher } from '../utils/quickFilter';
+
+type TextMatch = (...values: (string | number | null | undefined)[]) => boolean;
+let cachedSearchQuery = '';
+let cachedSearchMatch: TextMatch = () => true;
+function searchMatchFor(query: string): TextMatch {
+  if (query === cachedSearchQuery) return cachedSearchMatch;
+  cachedSearchQuery = query;
+  cachedSearchMatch = makeAnyTextMatcher(query);
+  return cachedSearchMatch;
+}
+function searchActive(query: string): boolean {
+  return query.trim().length > 0;
+}
 
 // GA name column width is clamped to keep a single very long name from blowing
 // up the shared table layout, while still giving short project names their
@@ -168,7 +182,7 @@ const treeKoIds = (nodes: KoTreeNode[], into = new Set<string>()): Set<string> =
 
 /** The node's own KOs, matching the search query when there is one. */
 const nodeKos = (node: KoTreeNode, byId: Map<string, Ko>, query: string): Ko[] =>
-  node.ko_ids.map(id => byId.get(id)).filter((k): k is Ko => !!k && (!query || koMatches(k, query)));
+  node.ko_ids.map(id => byId.get(id)).filter((k): k is Ko => !!k && (!searchActive(query) || koMatches(k, query)));
 
 /** KOs shown in the node and below it — 0 hides the node. */
 const nodeKoCount = (node: KoTreeNode, byId: Map<string, Ko>, query: string): number =>
@@ -257,29 +271,33 @@ function tradeDescendantKeys(trade: TradeNode, path: string, byAddress: Map<stri
 
 // ── Search matching helpers ─────────────────────────────────────────────────────
 
-const gaMatches = (ga: GaRef, q: string) =>
-  ga.address.toLowerCase().includes(q) || ga.name.toLowerCase().includes(q);
+const gaMatches = (ga: GaRef, query: string) => {
+  if (!searchActive(query)) return true;
+  const match = searchMatchFor(query);
+  return match(ga.address, ga.name);
+};
 
-const koMatches = (ko: Ko, q: string) =>
-  (ko.name ?? '').toLowerCase().includes(q) ||
-  (ko.text ?? '').toLowerCase().includes(q) ||
-  (ko.function_text ?? '').toLowerCase().includes(q) ||
-  (ko.number != null && String(ko.number).includes(q)) ||
-  ko.group_addresses.some(g => gaMatches(g, q));
+const koMatches = (ko: Ko, query: string) => {
+  if (!searchActive(query)) return true;
+  const match = searchMatchFor(query);
+  return match(ko.name, ko.text, ko.function_text, ko.number)
+    || ko.group_addresses.some(g => gaMatches(g, query));
+};
 
-const deviceMatches = (d: DeviceNode, q: string): boolean =>
-  d.address.toLowerCase().includes(q) ||
-  d.name.toLowerCase().includes(q) ||
-  d.manufacturer.toLowerCase().includes(q) ||
-  d.channels.some(c => c.name.toLowerCase().includes(q) || c.kos.some(k => koMatches(k, q))) ||
-  d.kos.some(k => koMatches(k, q));
+const deviceMatches = (d: DeviceNode, query: string): boolean => {
+  if (!searchActive(query)) return true;
+  const match = searchMatchFor(query);
+  return match(d.address, d.name, d.manufacturer)
+    || d.channels.some(c => match(c.name) || c.kos.some(k => koMatches(k, query)))
+    || d.kos.some(k => koMatches(k, query));
+};
 
-const functionMatches = (func: FunctionNode, q: string): boolean =>
-  (func.name ?? '').toLowerCase().includes(q) ||
-  (func.type ?? '').toLowerCase().includes(q) ||
-  func.group_addresses.some(g =>
-    g.address.toLowerCase().includes(q) || (g.name ?? '').toLowerCase().includes(q)
-  );
+const functionMatches = (func: FunctionNode, query: string): boolean => {
+  if (!searchActive(query)) return true;
+  const match = searchMatchFor(query);
+  return match(func.name, func.type)
+    || func.group_addresses.some(g => gaMatches(g, query));
+};
 
 // Widest GA name across the whole project, so every GaValuesTable instance in
 // the tree (comm objects and functions alike) aligns its DPT/TIME/VALUE
@@ -309,12 +327,14 @@ const collectMaxGaNameLength = (data: BuildingData): number => {
 const spaceHasSelected = (s: SpaceNode, selected: ReadonlySet<string>): boolean =>
   s.devices.some(d => selected.has(d.address)) || s.spaces.some(sub => spaceHasSelected(sub, selected));
 
-const spaceMatches = (s: SpaceNode, q: string): boolean =>
-  s.name.toLowerCase().includes(q) ||
-  s.type.toLowerCase().includes(q) ||
-  s.spaces.some(sub => spaceMatches(sub, q)) ||
-  s.devices.some(d => deviceMatches(d, q)) ||
-  (s.functions ? s.functions.some(f => functionMatches(f, q)) : false);
+const spaceMatches = (s: SpaceNode, query: string): boolean => {
+  if (!searchActive(query)) return true;
+  const match = searchMatchFor(query);
+  return match(s.name, s.type)
+    || s.spaces.some(sub => spaceMatches(sub, query))
+    || s.devices.some(d => deviceMatches(d, query))
+    || (s.functions ? s.functions.some(f => functionMatches(f, query)) : false);
+};
 
 const formatDpt = (
   dpts: { main: number; sub: number | null; name?: string | null }[]
@@ -542,12 +562,12 @@ const KoRow: React.FC<{
           </button>
           <button
             style={iconBtnStyle}
-            title={`Show last seen values${gaAddresses.length > 1 ? ` (${gaAddresses.length} GAs)` : ''}`}
+            title={`Toggle target${gaAddresses.length > 1 ? ` (${gaAddresses.length} GAs)` : ''}`}
             onClick={e => { e.stopPropagation(); onLastSeen(gaAddresses, 'ga'); }}
             onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
             onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
           >
-            <Clock size={12} />
+            <Crosshair size={12} />
           </button>
         </>
       )}
@@ -598,15 +618,15 @@ const DeviceRow: React.FC<{
   registerDescendants(`dev:${device.address}`, deviceDescendantKeys(device));
   const koCount = device.channels.reduce((s, c) => s + c.kos.length, 0) + device.kos.length;
   const hasChildren = koCount > 0;
-  const effectiveOpen = open || !!query;
+  const effectiveOpen = open || searchActive(query);
   const allGAs = useMemo(() => deviceGAs(device), [device]);
   const [ticked, toggleTicked] = useDeviceSelected(device.address);
   const hasTree = !!(device.tree && device.tree.length > 0);
   const channelRows = hasTree ? [] : device.channels
-    .map(ch => ({ ch, visibleKos: sortKos(query ? ch.kos.filter(k => koMatches(k, query)) : ch.kos) }))
+    .map(ch => ({ ch, visibleKos: sortKos(searchActive(query) ? ch.kos.filter(k => koMatches(k, query)) : ch.kos) }))
     .filter(row => row.visibleKos.length > 0);
   const channelSiblingKeys = channelRows.map(row => `ch:${device.address}:${row.ch.id}`);
-  const looseKos = hasTree ? [] : sortKos(query ? device.kos.filter(k => koMatches(k, query)) : device.kos);
+  const looseKos = hasTree ? [] : sortKos(searchActive(query) ? device.kos.filter(k => koMatches(k, query)) : device.kos);
   const looseKoKeys = looseKos.map((ko, i) => `ko:${device.address}:${ko.number}-${i}`);
 
   return (
@@ -672,12 +692,12 @@ const DeviceRow: React.FC<{
         )}
         <button
           style={iconBtnStyle}
-          title="Show last seen values"
+          title="Toggle target"
           onClick={e => { e.stopPropagation(); onLastSeen(device.address, 'pa'); }}
           onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
           onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
         >
-          <Clock size={12} />
+          <Crosshair size={12} />
         </button>
         {hasChildren && (
           <button
@@ -742,7 +762,7 @@ const DeviceKoTree: React.FC<{ device: DeviceNode; depth: number; query: string 
   }, [device]);
   const tree = device.tree ?? [];
   const treeKeys = tree.map((node, i) => `tree:${device.address}:${node.id}#${i}`);
-  const looseShown = sortKos(query ? loose.filter(k => koMatches(k, query)) : loose);
+  const looseShown = sortKos(searchActive(query) ? loose.filter(k => koMatches(k, query)) : loose);
   const looseKeys = looseShown.map((ko, i) => `ko:${device.address}:${ko.id ?? ko.number}-${i}`);
   return (
     <div>
@@ -772,7 +792,7 @@ const KoTreeRow: React.FC<{
   const count = useMemo(() => nodeKoCount(node, byId, query), [node, byId, query]);
   const allGAs = useMemo(() => nodeGAs(node, byId), [node, byId]);
   if (count === 0) return null;
-  const effectiveOpen = open || !!query;
+  const effectiveOpen = open || searchActive(query);
   const Icon = node.type === 'Channel' ? Layers : Folder;
   const kos = sortKos(nodeKos(node, byId, query));
   const childKeys = node.nodes.map((child, i) => `tree:${path}/${child.id}#${i}`);
@@ -848,7 +868,7 @@ const ChannelRow: React.FC<{
     `ch:${deviceAddress}:${channel.id}`,
     visibleKos.map((ko, i) => `ko:${deviceAddress}:${channel.id}:${ko.number}-${i}`),
   );
-  const effectiveOpen = open || !!query;
+  const effectiveOpen = open || searchActive(query);
   const allGAs = useMemo(() => channelGAs(channel), [channel]);
   const koKeys = visibleKos.map((ko, i) => `ko:${deviceAddress}:${channel.id}:${ko.number}-${i}`);
   return (
@@ -910,7 +930,7 @@ const FunctionRow: React.FC<{
   sendPanelAddresses, activeSendJobAddresses, latestTelegram, siblingKeys = [] }) => {
   const [open, toggle] = useExpanded(`func:${func.id}`, false);
   registerDescendants(`func:${func.id}`, []);
-  const effectiveOpen = open || !!query;
+  const effectiveOpen = open || searchActive(query);
   const allGAs = useMemo(() => func.group_addresses.map(g => g.address), [func]);
 
   return (
@@ -971,12 +991,12 @@ const FunctionRow: React.FC<{
             </button>
             <button
               style={iconBtnStyle}
-              title={`Show last seen values of all ${allGAs.length} group address${allGAs.length > 1 ? 'es' : ''} of this function`}
+              title={`Toggle target for all ${allGAs.length} group address${allGAs.length > 1 ? 'es' : ''} of this function`}
               onClick={e => { e.stopPropagation(); onLastSeen(allGAs, 'ga'); }}
               onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent-primary)')}
               onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
             >
-              <Clock size={12} />
+              <Crosshair size={12} />
             </button>
           </>
         )}
@@ -1026,18 +1046,18 @@ const SpaceRow: React.FC<{
   const [open, toggle] = useExpanded(`space:${path}`, depth < 2);
   registerDescendants(`space:${path}`, spaceDescendantKeys(space, path));
   const { selected, hideOthers } = useBuildingSelection();
-  if (query && !spaceMatches(space, query)) return null;
+  if (searchActive(query) && !spaceMatches(space, query)) return null;
   // Only ticked devices (#505): spaces without one disappear, the rest open
   // up so the devices end up directly under each other.
   if (hideOthers && !spaceHasSelected(space, selected)) return null;
-  const effectiveOpen = open || !!query || hideOthers;
+  const effectiveOpen = open || searchActive(query) || hideOthers;
   const hasChildren = space.spaces.length > 0 || space.devices.length > 0 || !!(space.functions && space.functions.length > 0);
   const visibleDevices = space.devices
-    .filter(d => !query || deviceMatches(d, query))
+    .filter(d => !searchActive(query) || deviceMatches(d, query))
     .filter(d => !hideOthers || selected.has(d.address));
   const visibleFunctions = !space.functions || hideOthers
     ? []
-    : (query ? space.functions.filter(f => functionMatches(f, query)) : space.functions);
+    : (searchActive(query) ? space.functions.filter(f => functionMatches(f, query)) : space.functions);
   const subSpaces = sortSpaces(space.spaces);
   const spaceKeys = subSpaces.map((sub, i) => `space:${path}/${sub.type}:${sub.name}#${i}`);
   const funcKeys = visibleFunctions.map(func => `func:${func.id}`);
@@ -1099,11 +1119,13 @@ const SpaceRow: React.FC<{
 /** Device addresses of the trade and its sub-trades. */
 const tradeDevices = (t: TradeNode): string[] => [...new Set([...t.devices, ...t.trades.flatMap(tradeDevices)])];
 
-const tradeMatches = (t: TradeNode, q: string, byAddress: Map<string, DeviceNode>): boolean =>
-  t.name.toLowerCase().includes(q) ||
-  t.number.toLowerCase().includes(q) ||
-  t.devices.some(a => { const d = byAddress.get(a); return d ? deviceMatches(d, q) : a.includes(q); }) ||
-  t.trades.some(sub => tradeMatches(sub, q, byAddress));
+const tradeMatches = (t: TradeNode, query: string, byAddress: Map<string, DeviceNode>): boolean => {
+  if (!searchActive(query)) return true;
+  const match = searchMatchFor(query);
+  return match(t.name, t.number)
+    || t.devices.some(a => { const d = byAddress.get(a); return d ? deviceMatches(d, query) : match(a); })
+    || t.trades.some(sub => tradeMatches(sub, query, byAddress));
+};
 
 const TradeRow: React.FC<{
   trade: TradeNode;
@@ -1130,14 +1152,14 @@ const TradeRow: React.FC<{
     () => [...new Set(addresses.flatMap(a => { const d = byAddress.get(a); return d ? deviceGAs(d) : []; }))],
     [addresses, byAddress],
   );
-  if (query && !tradeMatches(trade, query, byAddress)) return null;
+  if (searchActive(query) && !tradeMatches(trade, query, byAddress)) return null;
   if (hideOthers && !addresses.some(a => selected.has(a))) return null;
-  const effectiveOpen = open || !!query || hideOthers;
+  const effectiveOpen = open || searchActive(query) || hideOthers;
   const hasChildren = trade.trades.length > 0 || trade.devices.length > 0;
   const devices = trade.devices
     .map(a => byAddress.get(a))
     .filter((d): d is DeviceNode => !!d)
-    .filter(d => !query || deviceMatches(d, query))
+    .filter(d => !searchActive(query) || deviceMatches(d, query))
     .filter(d => !hideOthers || selected.has(d.address));
   const tradeKeys = trade.trades.map((sub, i) => `trade:${path}/${sub.id}#${i}`);
   const deviceKeys = devices.map(device => `dev:${device.address}`);
@@ -1250,13 +1272,13 @@ export const BuildingOverlay: React.FC<BuildingOverlayProps> = ({
     fetchBuilding();
   }, [fetchBuilding]);
 
-  const query = searchQuery.trim().toLowerCase();
+  const query = searchQuery;
 
   const { selected, hideOthers, onlySelected } = useBuildingSelection();
   const visibleUnassigned = useMemo(() => {
     if (!data) return [];
     return data.unassigned_devices
-      .filter(d => !query || deviceMatches(d, query))
+      .filter(d => !searchActive(query) || deviceMatches(d, query))
       .filter(d => !hideOthers || selected.has(d.address));
   }, [data, query, hideOthers, selected]);
 
@@ -1275,7 +1297,7 @@ export const BuildingOverlay: React.FC<BuildingOverlayProps> = ({
     const inTrade = new Set(trades.flatMap(tradeDevices));
     return [...byAddress.values()]
       .filter(d => !inTrade.has(d.address))
-      .filter(d => !query || deviceMatches(d, query))
+      .filter(d => !searchActive(query) || deviceMatches(d, query))
       .filter(d => !hideOthers || selected.has(d.address));
   }, [showTrades, trades, byAddress, query, hideOthers, selected]);
 
@@ -1292,7 +1314,7 @@ export const BuildingOverlay: React.FC<BuildingOverlayProps> = ({
       <div style={{
         display: 'flex', alignItems: 'center', gap: '0.75rem',
         boxSizing: 'border-box', height: 39,
-        padding: '0.45rem 0.85rem 0.35rem',
+        padding: '0.45rem 0 0.35rem',
         flexShrink: 0, minWidth: 0,
         background: 'linear-gradient(var(--bg-panel), var(--bg-panel)), var(--bg-dark)',
       }}>

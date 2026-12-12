@@ -6,6 +6,7 @@ import {
   useState,
   type RefObject,
 } from 'react';
+import { fitBoxInWindow } from '../utils/fitInWindow';
 
 /** Above the send popover (z-index 1000) so suggestion lists stay visible. */
 export const PORTAL_MENU_Z = 1100;
@@ -25,19 +26,22 @@ function placeMenu({ anchorRef, menuRef, minWidth = 120, setBox }: PlaceOpts) {
   const el = anchorRef.current;
   if (!el) return;
   const r = el.getBoundingClientRect();
-  const width = Math.max(r.width, minWidth);
-  let left = r.left;
-  if (left + width > window.innerWidth - 8) left = Math.max(8, window.innerWidth - width - 8);
-  const top = r.bottom + 4;
   const menu = menuRef.current;
+  const width = Math.max(r.width, minWidth);
+  const height = menu?.offsetHeight ?? 0;
+  const fitted = fitBoxInWindow({ top: r.bottom + 4, left: r.left, width, height });
+  const left = fitted.left;
+  const top = fitted.top;
+  const usedWidth = Math.min(width, fitted.maxWidth);
   // Prefer DOM updates after mount — React setState would clear select-on-focus.
   if (menu) {
     menu.style.top = `${top}px`;
     menu.style.left = `${left}px`;
-    menu.style.width = `${width}px`;
+    menu.style.width = `${usedWidth}px`;
+    if (height > fitted.maxHeight) menu.style.maxHeight = `${fitted.maxHeight}px`;
     return;
   }
-  setBox({ top, left, width });
+  setBox({ top, left, width: usedWidth });
 }
 
 /**

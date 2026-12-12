@@ -1,6 +1,6 @@
 import type { ToggleGesture } from '../utils/toggleClick';
 
-export type LegendActionKind = 'filter' | 'focus' | 'focusFilter' | 'visualize' | 'lastSeen';
+export type LegendActionKind = 'filter' | 'focus' | 'focusFilter' | 'visualize' | 'target';
 
 /** Handlers and membership for the legend action strip. Shared by every chart. */
 export interface LegendListActions {
@@ -10,14 +10,14 @@ export interface LegendListActions {
   focusGas?: readonly string[];
   focusFilterGas?: readonly string[];
   visualizedGas?: readonly string[];
-  /** Last-seen addresses. The icon lights only while `lastSeenGa` is set. */
-  lastSeenGas?: readonly string[];
-  lastSeenGa?: boolean;
+  /** GAs on the active target. The icon lights only while `targetGa` is set. */
+  targetGas?: readonly string[];
+  targetGa?: boolean;
   onFilter?: (addresses: readonly string[], gesture: ToggleGesture) => void;
   onFocus?: (addresses: readonly string[], gesture: ToggleGesture) => void;
   onFocusFilter?: (addresses: readonly string[], gesture: ToggleGesture) => void;
   onVisualize?: (addresses: readonly string[], gesture: ToggleGesture) => void;
-  onLastSeen?: (addresses: readonly string[], gesture: ToggleGesture) => void;
+  onTarget?: (addresses: readonly string[], gesture: ToggleGesture) => void;
 }
 
 export function legendRowFlags(actions: LegendListActions, address: string) {
@@ -27,7 +27,7 @@ export function legendRowFlags(actions: LegendListActions, address: string) {
     focusOn: has(actions.focusGas),
     focusFilterOn: has(actions.focusFilterGas),
     visualizeOn: has(actions.visualizedGas),
-    lastSeenOn: !!actions.lastSeenGa && has(actions.lastSeenGas),
+    targetOn: !!actions.targetGa && has(actions.targetGas),
     canSend: !!actions.canSend,
   };
 }
@@ -44,7 +44,7 @@ export function fireLegendAction(
     focus: actions.onFocus,
     focusFilter: actions.onFocusFilter,
     visualize: actions.onVisualize,
-    lastSeen: actions.onLastSeen,
+    target: actions.onTarget,
   }[kind];
   fn?.(targets, gesture);
 }
@@ -65,6 +65,6 @@ export function withoutNavigation(actions: LegendListActions): LegendListActions
     onFocus: wrap(actions.onFocus),
     onFocusFilter: wrap(actions.onFocusFilter),
     onVisualize: wrap(actions.onVisualize),
-    onLastSeen: wrap(actions.onLastSeen),
+    onTarget: wrap(actions.onTarget),
   };
 }

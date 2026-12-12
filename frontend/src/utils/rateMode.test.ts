@@ -12,15 +12,19 @@ test('rate unit walks seconds, minutes, hours, then the Δt facet', () => {
   expect(formatDeltaFacet(-3)).toBe('Δ 00:00.000');
 });
 
-test('live rate keeps the gap for 5 s, then counts whole seconds', () => {
+test('live rate keeps the gap for 5 s, then elapsed mm:ss.mmm once a second', () => {
   const at = 1_000_000;
   expect(liveDeltaText(336, at, at + 1_000)).toBe('Δ 00:00.336');
   expect(liveDeltaText(336, at, at + 5_000)).toBe('Δ 00:00.336');
-  expect(liveDeltaText(336, at, at + 5_001)).toBe('Δ 00:05');
-  expect(liveDeltaText(336, at, at + 6_500)).toBe('Δ 00:06');
+  expect(liveDeltaText(336, at, at + 5_001)).toBe('Δ 00:05.000');
+  expect(liveDeltaText(336, at, at + 6_500)).toBe('Δ 00:06.000');
   expect(liveDeltaText(null, null, at)).toBe('—');
-  expect(liveDeltaWakeMs(at, at + 1_000)).toBe(4_001);
-  expect(liveDeltaWakeMs(at, at + 6_200)).toBe(800);
+  // No prior gap (first event / history error): elapsed from that moment.
+  expect(liveDeltaText(null, at, at + 500)).toBe('Δ 00:00.000');
+  expect(liveDeltaText(null, at, at + 6_500)).toBe('Δ 00:06.000');
+  expect(liveDeltaWakeMs(at, at + 1_000, 336)).toBe(4_001);
+  expect(liveDeltaWakeMs(at, at + 6_200, 336)).toBe(800);
+  expect(liveDeltaWakeMs(at, at + 500, null)).toBe(500);
 });
 
 test('seconds are an average over 5 s; minute and hour are the window count', () => {

@@ -1,5 +1,5 @@
-import React, { useState, useMemo } from 'react';
-import { ChevronDown, ChevronRight, Clock } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronRight, Crosshair } from 'lucide-react';
 import { SendToGaPopover } from './SendToGaPopover';
 import { TriCheckbox } from './TriCheckbox';
 import { anyHasName, ChevronSpacer, CHEVRON_SIZE, FilterTreeLabel } from './filterTreeLabel';
@@ -13,6 +13,8 @@ import { foldOptsFromEvent, nextOpenMap } from '../utils/branchFold';
 import { LIST_LATEST_WASH, LIST_SELECTED_WASH, useSiblingSelection } from '../utils/siblingSelection';
 import { SiblingLeafList } from './SiblingLeafList';
 import { BadgeColumn, FilterCountBadge, sumLeafCounts } from './BadgeColumn';
+import { makeAnyTextMatcher } from '../utils/quickFilter';
+import { useClearHoverOnBlur } from '../utils/clearHoverOnBlur';
 
 interface KnxAddressTreeProps {
   entries: FilterOption[];
@@ -91,6 +93,7 @@ const LeafRow: React.FC<LeafRowProps> = ({
   panelMatched = false, jobActive = false, actions, pinActions = false, reserveNameLine = true,
 }) => {
   const [hovered, setHovered] = useState(false);
+  useClearHoverOnBlur(() => setHovered(false));
   const showActions = checked || hovered || pinActions || mouseSelected;
   const background = mouseLatest
     ? LIST_LATEST_WASH
@@ -166,7 +169,7 @@ const LeafRow: React.FC<LeafRowProps> = ({
             {onLastSeen && (
               <button
                 onClick={e => { e.stopPropagation(); onLastSeen(); }}
-                title="Show last seen values"
+                title="Toggle target"
                 style={{
                   background: 'transparent', border: 'none', cursor: 'pointer',
                   color: 'var(--text-dim)', padding: '0.15rem', borderRadius: '3px',
@@ -177,7 +180,7 @@ const LeafRow: React.FC<LeafRowProps> = ({
                   pointerEvents: showActions ? 'auto' : 'none',
                 }}
               >
-                <Clock size={12} />
+                <Crosshair size={12} />
               </button>
             )}
             {count !== undefined && (
@@ -216,11 +219,17 @@ const GroupNode: React.FC<GroupNodeProps> = ({
 }) => {
   const state = getCheckState(leafAddresses, selected);
   const [hovered, setHovered] = useState(false);
+  const branchRef = useRef<HTMLDivElement>(null);
+  useClearHoverOnBlur(() => {
+    setHovered(false);
+    if (branchRef.current) branchRef.current.style.background = 'transparent';
+  });
   const showActions = pinActions || state !== 'off' || hovered;
 
   return (
     <div>
       <div
+        ref={branchRef}
         data-filter-branch=""
         style={{
           display: 'flex', alignItems: 'center', gap: '0.4rem',
@@ -286,7 +295,8 @@ export const KnxAddressTree: React.FC<KnxAddressTreeProps> = ({
 }) => {
   const reserveNameLine = useMemo(() => anyHasName(entries), [entries]);
 
-  const q = searchQuery.toLowerCase();
+  const searchActive = searchQuery.trim().length > 0;
+  const matchSearch = useMemo(() => makeAnyTextMatcher(searchQuery), [searchQuery]);
   const [openMap, setOpenMap] = useState<Record<string, boolean>>(() => storedOpen(treeId));
   const allCollapsed = openMap[TREE_ALL_COLLAPSED] === true;
   const isOpen = (id: string, fallback: boolean) =>
@@ -339,7 +349,7 @@ export const KnxAddressTree: React.FC<KnxAddressTreeProps> = ({
   // Filter entries by search query (+ optional Verdichten keepLeaf)
   const matchesSearch = (entry: FilterOption) =>
     leafShown(entry)
-    && (!q || entry.address!.toLowerCase().includes(q) || (entry.name ?? '').toLowerCase().includes(q));
+    && (!searchActive || matchSearch(entry.address, entry.name ?? ''));
 
   const toggleLeaf = (domain: string[], address: string, e: React.MouseEvent) => {
     const gesture = checkboxGesture(e);

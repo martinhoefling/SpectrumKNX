@@ -1,10 +1,28 @@
 import { describe, expect, test } from 'vitest';
 import {
   pauseModeForListFollow,
+  pauseModeOnListArrival,
   pauseModeForToggle,
   cachePausedForMode,
   type PauseMode,
 } from './bufferPauseMode';
+
+describe('pauseModeOnListArrival (M7)', () => {
+  test('landing on a following list resumes an auto-pause', () => {
+    expect(pauseModeOnListArrival('auto', true)).toBe('playing');
+  });
+
+  test('landing on a following list keeps playing and a latched manual pause', () => {
+    expect(pauseModeOnListArrival('playing', true)).toBe('playing');
+    expect(pauseModeOnListArrival('manual', true)).toBe('manual');
+  });
+
+  test('landing on a list that does not follow leaves the pause as it is', () => {
+    expect(pauseModeOnListArrival('playing', false)).toBe('playing');
+    expect(pauseModeOnListArrival('auto', false)).toBe('auto');
+    expect(pauseModeOnListArrival('manual', false)).toBe('manual');
+  });
+});
 
 describe('pauseModeForListFollow', () => {
   test('unfollow while playing → auto-pause', () => {

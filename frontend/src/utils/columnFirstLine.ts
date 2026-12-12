@@ -75,6 +75,16 @@ export function columnFirstLine(
   }
 }
 
+function valueLineLabel(
+  modes: ReturnType<typeof buildValueDisplayModes>,
+  mode: ValueDisplayMode | undefined,
+): string {
+  if (mode == null || mode === 'none') return '';
+  const opt = modes.find(m => m.mode === mode);
+  if (!opt) return '';
+  return opt.mode === 'decoded' && opt.unit ? `${opt.label} ${opt.unit}` : opt.label;
+}
+
 function valueFirstLine(row: ColumnLineRow, ctx: ColumnFirstLineContext): string {
   const eff = effectiveTelegramDpt(row, ctx.projectByGa);
   const enriched = enrichTelegramValueDisplay(
@@ -93,8 +103,75 @@ function valueFirstLine(row: ColumnLineRow, ctx: ColumnFirstLineContext): string
     ? [...modes.map(m => m.mode), 'none']
     : [];
   const top = initialExclusiveAssignment(available, 2, ctx.valueFacets)[0];
-  if (top == null || top === 'none') return '';
-  const opt = modes.find(m => m.mode === top);
-  if (!opt) return '';
-  return opt.mode === 'decoded' && opt.unit ? `${opt.label} ${opt.unit}` : opt.label;
+  return valueLineLabel(modes, top);
+}
+
+/**
+ * Both displayed cell-line texts (natural order: address/key/type on top when
+ * not swapped). Used for auto-fit width — swap only changes which line is first,
+ * not which strings exist.
+ */
+export function columnCellLineTexts(
+  row: ColumnLineRow,
+  column: RepeatBlankColumn,
+  ctx: ColumnFirstLineContext,
+  opts?: { typeSuffix?: string },
+): [string, string] {
+  switch (column) {
+    case 'time': {
+      const assignment = clampExclusiveAssignment(DATE_TIME_FACETS_PAIR, ctx.timeFacets);
+      return [
+        formatDateTimeFacet(row.timestamp, assignment[0] ?? 'time', true),
+        formatDateTimeFacet(row.timestamp, assignment[1] ?? 'date', true),
+      ];
+    }
+    case 'delta':
+      return [row.deltaStr ?? '', row.deltaNextStr ?? ''];
+    case 'source':
+      return [
+        row.source_address ?? '',
+        ctx.showSourceName ? (row.source_name ?? '') : '',
+      ];
+    case 'target':
+      return [
+        row.target_address ?? '',
+        ctx.showTargetName ? (row.target_name ?? '') : '',
+      ];
+    case 'type': {
+      const label = (row.simplified_type || row.telegram_type || '').trim();
+      const typeLine = label ? label + (opts?.typeSuffix ?? '') : '';
+      const dir = row.direction === 'Outgoing' ? 'Outgoing' : 'Incoming';
+      return [typeLine, dir];
+    }
+    case 'dpt': {
+      const eff = effectiveTelegramDpt(row, ctx.projectByGa);
+      if (!eff) return ['', ''];
+      return [
+        eff.key,
+        dptDescriptionLabel(eff.name || null, eff.unit || null) ?? '',
+      ];
+    }
+    case 'value': {
+      const eff = effectiveTelegramDpt(row, ctx.projectByGa);
+      const enriched = enrichTelegramValueDisplay(
+        {
+          value_formatted: row.value_formatted,
+          value_numeric: row.value_numeric,
+          value_json: row.value_json ?? null,
+          raw_hex: row.raw_hex,
+          unit: row.unit,
+          raw_data: row.raw_data,
+        },
+        eff?.key ?? null,
+      );
+      const modes = buildValueDisplayModes(enriched.value, enriched.dptKey, {
+        allowDecoded: enriched.allowDecoded,
+      });
+      const available: ValueDisplayMode[] = modes.length > 0
+        ? [...modes.map(m => m.mode), 'none']
+        : [];
+      const [top, bottom] = initialExclusiveAssignment(available, 2, ctx.valueFacets);
+      return [valueLineLabel(modes, top), valueLineLabel(modes, bottom)];
+    }
+  }
 }

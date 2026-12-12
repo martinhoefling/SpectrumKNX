@@ -1,7 +1,10 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
   loadDeltaContextPref,
+  loadHistoryQfDelta,
   saveDeltaContextPref,
+  saveHistoryQfDelta,
+  startupListQfDelta,
   withDeltaContextEnabled,
   withDeltaContextWindow,
   withStoredDeltaContext,
@@ -47,6 +50,23 @@ describe('deltaContextPref (#530)', () => {
     const toggled = withDeltaContextEnabled(edited, false);
     expect(toggled.qfDeltaContextEnabled).toBe(false);
     expect(loadDeltaContextPref()?.qfDeltaContextEnabled).toBe(false);
+  });
+
+  it('keeps History Search\'s window apart from the last-entered one', () => {
+    saveDeltaContextPref({ qfDeltaBeforeMs: 2000, qfDeltaAfterMs: 100, qfDeltaContextEnabled: true });
+    saveHistoryQfDelta({ beforeMs: 40, afterMs: 80, enabled: false });
+    expect(loadHistoryQfDelta()).toEqual({ beforeMs: 40, afterMs: 80, enabled: false });
+    expect(loadDeltaContextPref()).toMatchObject({ qfDeltaBeforeMs: 2000, qfDeltaAfterMs: 100 });
+  });
+
+  it('a monitor URL with qf_* seeds unset lists; a bare monitor URL uses the pref', () => {
+    saveDeltaContextPref({ qfDeltaBeforeMs: 2000, qfDeltaAfterMs: 100, qfDeltaContextEnabled: true });
+    const filters = { ...DEFAULT_FILTERS, qfDeltaBeforeMs: 9, qfDeltaAfterMs: 8, qfDeltaContextEnabled: false };
+    expect(startupListQfDelta({ filters }, '?view=monitor')).toEqual({ beforeMs: 2000, afterMs: 100, enabled: true });
+    expect(startupListQfDelta({ filters }, '?view=monitor&qf_before=9&qf_after=8&delta_off=1')).toEqual({
+      beforeMs: 9, afterMs: 8, enabled: false,
+    });
+    expect(startupListQfDelta(null, '')).toEqual({ beforeMs: 2000, afterMs: 100, enabled: true });
   });
 
   it('sanitizes malformed values', () => {
