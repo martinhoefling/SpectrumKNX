@@ -6,11 +6,11 @@ anyio==4.16.0
 asyncpg==0.32.0
 cffi==2.1.1
 click==8.5.1
-cryptography==50.0.2
-fastapi==0.165.0
+cryptography==51.0.1
+fastapi==0.165.2
 greenlet==3.5.6
 h11==0.16.0
-idna==3.20
+idna==3.21
 ifaddr==0.2.0
 iniconfig==2.3.1
 knx-telegram-store==0.16.0
@@ -26,14 +26,14 @@ pytest==9.2.0
 python-dotenv==1.2.4
 PyYAML==6.0.4
 pyzipper==0.4.0
-SQLAlchemy==2.1.9
+SQLAlchemy==2.1.10
 starlette==1.10.0
 striprtf==0.0.35
 typing-inspection==0.4.5
 typing_extensions==4.16.0
 # IANA zones for the CSV export's date/time columns (#537) where the image has no system tzdata.
 tzdata==2026.6
-uvicorn==0.55.0
+uvicorn==0.56.0
 websockets==17.4
 xknx==4.1.1
 xknxproject==3.12.0
@@ -50,7 +50,7 @@ attrs==26.1.0
 httpx-sse==0.4.3
 jsonschema==4.26.0
 jsonschema-specifications==2025.9.1
-pydantic-settings==2.16.3
+pydantic-settings==2.16.4
 referencing==0.37.0
 rpds-py==2026.9.1
 sse-starlette==3.7.1
