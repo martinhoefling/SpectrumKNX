@@ -545,15 +545,16 @@ test('device and target rows toggle focus, visualize and last seen, and offer a 
   fireEvent.click(filter);
   expect(onFocusFilterChange).toHaveBeenCalledWith([], 'pa');
   expect(onFocusFilterNavigate).not.toHaveBeenCalled();
+  // Alt is exclusive+navigate: sole member turns off, then opens with armed=false.
   fireEvent.click(filter, { altKey: true });
-  expect(onFocusFilterNavigate).toHaveBeenCalledWith('pa', true);
+  expect(onFocusFilterNavigate).toHaveBeenCalledWith('pa', false);
 
   const visualize = source.getByRole('button', { name: 'Visualize this device' });
   expect(visualize).toHaveAttribute('aria-pressed', 'false');
   fireEvent.click(visualize);
   expect(onVisualizedChange).toHaveBeenCalledWith(['1.2.3'], 'pa');
 
-  fireEvent.click(source.getByRole('button', { name: 'Toggle last seen values' }));
+  fireEvent.click(source.getByRole('button', { name: 'Toggle target' }));
   expect(onLastSeenChange).toHaveBeenCalledWith(['1.2.3'], 'pa');
   expect(source.getByRole('button', { name: 'Colour of 1.2.3' }))
     .toHaveAttribute('title', 'Mark telegrams from this device with a colour');
@@ -595,7 +596,7 @@ test('line-view leaves offer the same focus, visualize, last-seen and colour con
   expect(within(leaf).getByRole('button', { name: 'Toggle focus' })).toBeInTheDocument();
   expect(within(leaf).getByRole('button', { name: 'Focus filter this device' })).toBeInTheDocument();
   expect(within(leaf).getByRole('button', { name: 'Visualize this device' })).toBeInTheDocument();
-  expect(within(leaf).getByRole('button', { name: 'Toggle last seen values' })).toBeInTheDocument();
+  expect(within(leaf).getByRole('button', { name: 'Toggle target' })).toBeInTheDocument();
   // Branch over 1.2: group titles, same button kinds.
   const branch = source.getAllByRole('button', { name: 'Colour of these devices' })[0]!
     .closest('[data-filter-branch]') as HTMLElement;
@@ -617,12 +618,12 @@ test('compact target rows offer send-to-GA and last-seen actions (#214)', () => 
   );
 
   clickFlat('source');
-  fireEvent.click(screen.getByTitle('Show last seen values'));
+  fireEvent.click(screen.getByTitle('Toggle target'));
   expect(onQuickLastSeen).toHaveBeenCalledWith('1.2.3', 'pa');
 
   clickFlat('target');
   expect(screen.getAllByTitle('Send to this GA')).toHaveLength(1);
-  fireEvent.click(screen.getByTitle('Show last seen values'));
+  fireEvent.click(screen.getByTitle('Toggle target'));
   expect(onQuickLastSeen).toHaveBeenCalledWith('0/1/2', 'ga');
 });
 
@@ -707,10 +708,10 @@ test('hides the send action on compact rows when writes are disabled', () => {
   );
   clickFlat('source');
   expect(screen.queryByTitle('Send to this GA')).not.toBeInTheDocument();
-  expect(screen.getAllByTitle('Show last seen values')).toHaveLength(1);
+  expect(screen.getAllByTitle('Toggle target')).toHaveLength(1);
   clickFlat('target');
   expect(screen.queryByTitle('Send to this GA')).not.toBeInTheDocument();
-  expect(screen.getAllByTitle('Show last seen values')).toHaveLength(1);
+  expect(screen.getAllByTitle('Toggle target')).toHaveLength(1);
 });
 
 test('opens the quick-send popover from a compact target row', async () => {
@@ -3191,7 +3192,8 @@ test('accordion: open category highlights header, leading chevron, body scrolls'
   const search = within(chrome!).getByPlaceholderText('filter...');
   expect(devicesTab.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(within(body!).queryByPlaceholderText('filter...')).toBeNull();
-  expect(body!.style.overflowY).toBe('auto');
+  // Floating overlay scrollport — native bar never reserves layout gutter.
+  expect(body!.querySelector('.overlay-scroll-port')).toBeTruthy();
   // Content-sized (no flex-grow): unfold max = content height; shrink when taller than pane.
   expect(body!.style.flexGrow).toBe('0');
   expect(body!.style.flexShrink).toBe('1');
@@ -3458,6 +3460,11 @@ test('Source Association Groups render GA branches with the shared target stack 
   const paLeaf = categorySection('source').getByText('1.2.3').closest('[data-filter-leaf]') as HTMLElement;
   expect(within(paLeaf).getByText('1.2.3')).toHaveClass('tt-addr', 'tt-addr-source');
   expect(within(paLeaf).queryByTitle('Send to this GA')).not.toBeInTheDocument();
+  // Filter addresses stay fully visible — no ellipsis shrink.
+  for (const el of [within(gaBranch).getByText('0/1/2'), within(paLeaf).getByText('1.2.3')]) {
+    expect(el.style.textOverflow).not.toBe('ellipsis');
+    expect(el.style.overflow).not.toBe('hidden');
+  }
 });
 
 test('Source Association GAs = set targets ∪ buffer GAs of selected set sources', async () => {
@@ -3783,7 +3790,7 @@ test('location leaves offer focus, visualize, last seen and a colour', async () 
   expect(within(leaf).getByRole('button', { name: 'Toggle focus' })).toBeInTheDocument();
   expect(within(leaf).getByRole('button', { name: 'Focus filter this device' })).toBeInTheDocument();
   expect(within(leaf).getByRole('button', { name: 'Visualize this device' })).toBeInTheDocument();
-  expect(within(leaf).getByRole('button', { name: 'Toggle last seen values' })).toBeInTheDocument();
+  expect(within(leaf).getByRole('button', { name: 'Toggle target' })).toBeInTheDocument();
 });
 
 test('Functions selection stays selected when switching back to Hierarchy', async () => {

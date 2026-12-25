@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import { format } from 'date-fns';
 import { Clock } from 'lucide-react';
 
+import { KeepInWindow } from '../hooks/useFitInWindow';
+import { fitBoxInWindow } from '../utils/fitInWindow';
 import { ThemedDatetimePicker } from './ThemedDatetimePicker';
 import { GOTO_TIME_RECENT_KEY } from '../utils/recentList';
 
@@ -40,11 +42,15 @@ export const GotoTimeControl: React.FC<GotoTimeControlProps> = ({ seedMs, onGoto
     const r = btn.getBoundingClientRect();
     const header = btn.closest('[data-tt-col-header]');
     const hr = header instanceof HTMLElement ? header.getBoundingClientRect() : r;
-    let top = hr.top + (hr.height - FIELD_H) / 2;
-    let left = r.right + 6;
-    if (left + FIELD_W > window.innerWidth - 8) left = Math.max(8, r.left - FIELD_W - 6);
-    if (top < 8) top = 8;
-    setPos({ top, left });
+    const preferTop = hr.top + (hr.height - FIELD_H) / 2;
+    const preferLeft = r.right + 6;
+    const fitted = fitBoxInWindow({
+      top: preferTop,
+      left: preferLeft,
+      width: FIELD_W,
+      height: FIELD_H,
+    });
+    setPos({ top: fitted.top, left: fitted.left });
     setOpen(true);
   };
 
@@ -112,6 +118,7 @@ export const GotoTimeControl: React.FC<GotoTimeControlProps> = ({ seedMs, onGoto
             borderRadius: 5,
           }}
         >
+          <KeepInWindow boxRef={fieldRef} />
           <ThemedDatetimePicker
             value={seed}
             withSeconds

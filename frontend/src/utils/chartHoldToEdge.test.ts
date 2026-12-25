@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type uPlot from 'uplot';
-import { paintHoldToPlotRightEdge } from './chartHoldToEdge';
+import { paintHoldToPlotRightEdge, seriesValueAtCursorX } from './chartHoldToEdge';
 
 vi.mock('uplot', () => ({
   default: { pxRatio: 1 },
@@ -39,6 +39,26 @@ function mockPlot(opts: {
   } as unknown as uPlot;
   return { u, moveTo, lineTo, stroke };
 }
+
+describe('seriesValueAtCursorX', () => {
+  const xs = [1, 2, 3];
+  const ys = [20, 21, 22];
+
+  it('holds the last in-scale sample from that x through the right edge', () => {
+    expect(seriesValueAtCursorX(xs, ys, 3, 1, 10, true)).toBe(22);
+    expect(seriesValueAtCursorX(xs, ys, 9.5, 1, 10, false)).toBe(22);
+  });
+
+  it('uses the sample at the brush handle when the window ends before the newest point', () => {
+    expect(seriesValueAtCursorX(xs, ys, 2.5, 1, 2.5, true)).toBe(21);
+    expect(seriesValueAtCursorX(xs, ys, 2.5, 1, 2.5, false)).toBe(21);
+  });
+
+  it('interpolates a linear segment and floors a stepped one', () => {
+    expect(seriesValueAtCursorX(xs, ys, 1.5, 1, 10, true)).toBe(20);
+    expect(seriesValueAtCursorX(xs, ys, 1.5, 1, 10, false)).toBe(20.5);
+  });
+});
 
 describe('paintHoldToPlotRightEdge', () => {
   it('extends the last in-scale sample to the plot right edge', () => {

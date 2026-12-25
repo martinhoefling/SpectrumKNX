@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { floorDataIdx, nearestDataIdx } from './chartCursor';
+import { cursorFloorDataIdx, floorDataIdx, nearestDataIdx } from './chartCursor';
 
 describe('floorDataIdx', () => {
   const xs = [10, 20, 30, 40];
@@ -46,5 +46,31 @@ describe('nearestDataIdx', () => {
 
   it('gives a tie to the earlier point', () => {
     expect(nearestDataIdx(xs, 25)).toBe(1);
+  });
+});
+
+describe('cursorFloorDataIdx', () => {
+  const u = {
+    data: [
+      [10, 20, 30, 40],
+      [1, 2, null, 4],
+    ],
+  };
+
+  it('floors to the preceding column, not the nearer future one', () => {
+    // 28 is closer to 30 than to 20; nearest would pick 30.
+    expect(cursorFloorDataIdx(u, 1, 2, 28)).toBe(1);
+  });
+
+  it('returns null before the first sample', () => {
+    expect(cursorFloorDataIdx(u, 1, 0, 5)).toBeNull();
+  });
+
+  it('returns null when the floored series value is null', () => {
+    expect(cursorFloorDataIdx(u, 1, 2, 30)).toBeNull();
+  });
+
+  it('floors the x series itself', () => {
+    expect(cursorFloorDataIdx(u, 0, 2, 28)).toBe(1);
   });
 });

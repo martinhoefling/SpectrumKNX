@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { createPortal } from 'react-dom';
 import { Send, ChevronLeft } from 'lucide-react';
 
+import { KeepInWindow } from '../hooks/useFitInWindow';
 import { apiUrl } from '../utils/basePath';
 import { formatDpt, parseDptMain, readTelegram, sendTelegram } from '../utils/knxSend';
 import { buildWriteDptOptions, dptUnit } from '../utils/dpt';
@@ -781,9 +782,19 @@ function SendToGaPopoverPanel({
   /** Boundary for clamping: TT workspace (incl. sidepanel + focus), else viewport. */
   const boundaryRect = (): BoundsRect => {
     const boundaryEl = workspaceEl();
-    return boundaryEl?.getBoundingClientRect() ?? {
+    const raw = boundaryEl?.getBoundingClientRect() ?? {
       top: 0, left: 0, right: window.innerWidth, bottom: window.innerHeight,
       width: window.innerWidth, height: window.innerHeight,
+    };
+    // The workspace can extend past the window. Floaters stay in both.
+    const top = Math.max(raw.top, 0);
+    const left = Math.max(raw.left, 0);
+    const right = Math.min(raw.right, window.innerWidth);
+    const bottom = Math.min(raw.bottom, window.innerHeight);
+    return {
+      top, left, right, bottom,
+      width: Math.max(0, right - left),
+      height: Math.max(0, bottom - top),
     };
   };
 
@@ -1320,6 +1331,7 @@ function SendToGaPopoverPanel({
             boxSizing: 'border-box',
           }}
         >
+          <KeepInWindow boxRef={cardRef} />
           <div
             data-send-popover-drag-handle=""
             onPointerDown={onDragHandlePointerDown}
@@ -1406,6 +1418,7 @@ function SendToGaPopoverPanel({
                       : undefined
                   }
                   iconSize={13}
+                  style={{ gap: '0.15rem' }}
                 />
               </button>
             );

@@ -2,6 +2,8 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties
 import { createPortal } from 'react-dom';
 import { ChevronDown } from 'lucide-react';
 
+import { KeepInWindow } from '../hooks/useFitInWindow';
+import { fitBoxInWindow } from '../utils/fitInWindow';
 import { sanitizeSecondsInput } from '../utils/sendCorrespondence';
 import { selectAllMouseDown, selectInputText } from '../utils/selectInputText';
 import { FieldClearSlot } from './FieldClearButton';
@@ -177,14 +179,21 @@ export function DurationField({
     const menuH = measured > 0 ? measured : estimate;
     const below = r.bottom + 4;
     const above = r.top - 4 - menuH;
-    const top = below + menuH > window.innerHeight - 8 && above >= 8 ? above : below;
+    const preferAbove = below + menuH > window.innerHeight - 8 && above >= 8;
+    const fitted = fitBoxInWindow({
+      top: preferAbove ? above : below,
+      left,
+      width,
+      height: menuH,
+    });
     if (menu) {
-      menu.style.top = `${top}px`;
-      menu.style.left = `${left}px`;
-      menu.style.width = `${width}px`;
+      menu.style.top = `${fitted.top}px`;
+      menu.style.left = `${fitted.left}px`;
+      menu.style.width = `${Math.min(width, fitted.maxWidth)}px`;
+      if (menuH > fitted.maxHeight) menu.style.maxHeight = `${fitted.maxHeight}px`;
       return;
     }
-    setBox({ top, left, width });
+    setBox({ top: fitted.top, left: fitted.left, width: Math.min(width, fitted.maxWidth) });
   };
 
   useLayoutEffect(() => {
@@ -498,6 +507,7 @@ export function DurationField({
           padding: '0.25rem',
         }}
       >
+        <KeepInWindow boxRef={menuRef} />
         {suggestionList.map((label, i) => (
           <button
             type="button"

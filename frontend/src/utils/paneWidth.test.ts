@@ -19,3 +19,8 @@ test('never wider than the maximum or 60% of the window', () => {
 test('the minimum wins on a very narrow window', () => {
   expect(clampPaneWidth(500, 300)).toBe(220);
 });
+
+test('honours a higher content-driven minimum', () => {
+  expect(clampPaneWidth(200, 1500, 280)).toBe(280);
+  expect(clampPaneWidth(400, 1500, 280)).toBe(400);
+});

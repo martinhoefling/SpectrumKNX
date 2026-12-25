@@ -1,7 +1,16 @@
 import { expect, test, beforeEach, vi } from 'vitest';
 import {
+  addView,
+  setActiveTarget,
+  updateView,
+  findView,
+  FIXED_LIST_ID,
+  PROTECTED_LIST_ID,
+} from './monitorViews';
+import {
   saveUiState,
   loadUiState,
+  composeUiSessionState,
   DEFAULT_UI_STATE,
   UI_STORAGE_KEY,
   type UiSessionState,
@@ -13,7 +22,15 @@ beforeEach(() => {
 });
 
 test('round-trip save/load works correctly', () => {
+  let catalog = addView(DEFAULT_UI_STATE.monitorCatalog, 'list');
+  const added = catalog.activeViewId;
+  catalog = setActiveTarget(catalog, added)!;
+  const fixed = findView(catalog, FIXED_LIST_ID)!;
+  catalog = updateView(catalog, FIXED_LIST_ID, {
+    list: { ...fixed.list!, focusFilterGas: ['1/1/1'], targetFocusOn: true },
+  });
   const state: UiSessionState = {
+    monitorCatalog: catalog,
     quickFilter: {
       open: true,
       enabled: true,
@@ -102,7 +119,149 @@ test('sanitize drops invalid fields and fills defaults', () => {
     },
     listFollow: true,
     zoomRange: null,
+    // The legacy quick filter seeds the fixed list.
+    monitorCatalog: {
+      ...DEFAULT_UI_STATE.monitorCatalog,
+      views: DEFAULT_UI_STATE.monitorCatalog.views.map(v => (
+        v.id === FIXED_LIST_ID
+          ? { ...v, list: { ...v.list!, quickFilter: { ...v.list!.quickFilter, enabled: true } } }
+          : v
+      )),
+    },
   });
+});
+
+test('round-trips a v3 catalog and writes version 3', () => {
+  const catalog = addView(DEFAULT_UI_STATE.monitorCatalog, 'visualizer');
+  saveUiState({ ...DEFAULT_UI_STATE, monitorCatalog: catalog });
+  expect(JSON.parse(localStorage.getItem(UI_STORAGE_KEY)!).v).toBe(3);
+  const loaded = loadUiState()!;
+  expect(loaded.monitorCatalog).toEqual(catalog);
+  expect(loaded.monitorCatalog.views.map(v => v.type)).toEqual(['list', 'visualizer', 'list', 'visualizer']);
+});
+
+test('composeUiSessionState keeps Focus chrome and drops catalog mirrors (A2)', () => {
+  const fixed = findView(DEFAULT_UI_STATE.monitorCatalog, FIXED_LIST_ID)!;
+  const catalog = updateView(DEFAULT_UI_STATE.monitorCatalog, FIXED_LIST_ID, {
+    list: {
+      ...fixed.list!,
+      quickFilter: { ...fixed.list!.quickFilter, open: true, enabled: true },
+      focusFilterGas: ['9/9/9'],
+      listFollow: false,
+      listAnchorKey: 'live-anchor',
+      sourceFocusOn: true,
+      targetFocusOn: true,
+    },
+  });
+  const composed = composeUiSessionState({
+    infoBarOpen: true,
+    sendPanelOpen: true,
+    statsSearch: 's',
+    buildingSearch: 'b',
+    lastSeenLimit: 50,
+    lastSeenLive: false,
+    filtersEnabled: false,
+    focusOpen: true,
+    focusTab: 'pa',
+    focusGas: ['1/2/3'],
+    focusDevices: ['1.1.1'],
+    focusGaSearch: 'ga',
+    focusDeviceSearch: 'pa',
+    focusGaCompact: true,
+    focusDeviceCompact: true,
+    focusGaVerdichten: true,
+    focusDeviceVerdichten: true,
+    monitorCatalog: catalog,
+  });
+
+  expect(composed.monitorCatalog).toEqual(catalog);
+  expect(composed.focusOpen).toBe(true);
+  expect(composed.focusGas).toEqual(['1/2/3']);
+  expect(composed.infoBarOpen).toBe(true);
+  expect(composed.sendPanelOpen).toBe(true);
+  expect(composed.statsSearch).toBe('s');
+  expect(composed.buildingSearch).toBe('b');
+  expect(composed.lastSeenLimit).toBe(50);
+  expect(composed.lastSeenLive).toBe(false);
+  expect(composed.filtersEnabled).toBe(false);
+  // Catalog-owned top-level slots stay at defaults — not mirrored from catalog.
+  expect(composed.quickFilter).toEqual(DEFAULT_UI_STATE.quickFilter);
+  expect(composed.listFollow).toBe(DEFAULT_UI_STATE.listFollow);
+  expect(composed.listAnchorKey).toBe(DEFAULT_UI_STATE.listAnchorKey);
+  expect(composed.zoomRange).toBe(DEFAULT_UI_STATE.zoomRange);
+  expect(composed.focusFilterGas).toEqual([]);
+  expect(composed.focusFilterDevices).toEqual([]);
+  expect(composed.sourceFocusOn).toBe(false);
+  expect(composed.targetFocusOn).toBe(false);
+  expect(composed.focusVisualizedGas).toEqual([]);
+  expect(composed.visualizedDevices).toEqual([]);
+  expect(composed.focusLastSeenGas).toEqual([]);
+  expect(composed.focusLastSeenDevices).toEqual([]);
+
+  saveUiState(composed);
+  const loaded = loadUiState()!;
+  expect(findView(loaded.monitorCatalog, FIXED_LIST_ID)!.list!.focusFilterGas).toEqual(['9/9/9']);
+  expect(findView(loaded.monitorCatalog, FIXED_LIST_ID)!.list!.quickFilter.enabled).toBe(true);
+  expect(loaded.quickFilter).toEqual(DEFAULT_UI_STATE.quickFilter);
+  expect(loaded.focusFilterGas).toEqual([]);
+});
+
+test('a v3 payload without a catalog is seeded from the legacy fields', () => {
+  localStorage.setItem(UI_STORAGE_KEY, JSON.stringify({ v: 3, focusFilterGas: ['1/1/1'] }));
+  const catalog = loadUiState()!.monitorCatalog;
+  expect(findView(catalog, FIXED_LIST_ID)!.list!.focusFilterGas).toEqual(['1/1/1']);
+});
+
+test('legacy v2 state loads with a catalog seeded from the old fields', () => {
+  localStorage.setItem(
+    UI_STORAGE_KEY,
+    JSON.stringify({
+      v: 2,
+      listFollow: false,
+      listAnchorKey: 'k',
+      zoomRange: [1, 2],
+      focusFilterGas: ['1/1/1'],
+      focusFilterDevices: ['1.1.1'],
+      sourceFocusOn: true,
+      targetFocusOn: true,
+      focusVisualizedGas: ['2/2/2'],
+      visualizedDevices: ['1.1.2'],
+      focusLastSeenGas: ['3/3/3'],
+      focusLastSeenDevices: ['1.1.3'],
+      quickFilter: { open: true, enabled: true, patterns: { source: { top: '1.1.1', bottom: '' } } },
+    }),
+  );
+  const loaded = loadUiState()!;
+  expect(loaded).not.toBeNull();
+  const catalog = loaded.monitorCatalog;
+  expect(catalog.views.map(v => v.id)).toEqual([FIXED_LIST_ID, 'fixed-visu', PROTECTED_LIST_ID]);
+  expect(catalog.activeViewId).toBe(FIXED_LIST_ID);
+  expect(catalog.activeTargetId).toBe(PROTECTED_LIST_ID);
+  const fixed = findView(catalog, FIXED_LIST_ID)!.list!;
+  expect(fixed.focusFilterGas).toEqual(['1/1/1']);
+  expect(fixed.focusFilterDevices).toEqual(['1.1.1']);
+  expect(fixed.sourceFocusOn).toBe(true);
+  expect(fixed.listFollow).toBe(false);
+  expect(fixed.listAnchorKey).toBe('k');
+  expect(fixed.quickFilter.open).toBe(true);
+  expect(fixed.quickFilter.patterns.source).toEqual({ top: '1.1.1', bottom: '' });
+  const visu = findView(catalog, 'fixed-visu')!.visu!;
+  expect(visu.plot).toEqual(['2/2/2']);
+  expect(visu.visualizedDevices).toEqual(['1.1.2']);
+  expect(visu.zoomRange).toEqual([1, 2]);
+  // Last-seen addresses move into the protected list's Focus-Filter.
+  const prot = findView(catalog, PROTECTED_LIST_ID)!.list!;
+  expect(prot.focusFilterGas).toEqual(['3/3/3']);
+  expect(prot.focusFilterDevices).toEqual(['1.1.3']);
+  // The legacy fields stay readable during the transition.
+  expect(loaded.focusLastSeenGas).toEqual(['3/3/3']);
+});
+
+test('a malformed catalog falls back to a valid one', () => {
+  localStorage.setItem(UI_STORAGE_KEY, JSON.stringify({ v: 3, monitorCatalog: { views: 'nope', activeViewId: 5 } }));
+  const catalog = loadUiState()!.monitorCatalog;
+  expect(catalog.views.map(v => v.id)).toEqual([FIXED_LIST_ID, 'fixed-visu', PROTECTED_LIST_ID]);
+  expect(catalog.activeViewId).toBe(FIXED_LIST_ID);
 });
 
 test('sendPanelOpen defaults to closed when absent from stored state', () => {

@@ -41,9 +41,10 @@ export function moveColumn(order: readonly string[], dragged: string, target: st
   return next;
 }
 
-export function readColumnOrderPref(defaults: readonly string[]): string[] {
+/** `key` overrides the legacy global pref (per-list namespaces, `list.<id>.columnOrder`). */
+export function readColumnOrderPref(defaults: readonly string[], key: string = COLUMN_ORDER_PREF): string[] {
   try {
-    const saved = getPref(COLUMN_ORDER_PREF);
+    const saved = getPref(key);
     if (saved) return normalizeColumnOrder(JSON.parse(saved), defaults);
   } catch {
     // Ignore a malformed stored value
@@ -51,6 +52,6 @@ export function readColumnOrderPref(defaults: readonly string[]): string[] {
   return [...defaults];
 }
 
-export function writeColumnOrderPref(order: readonly string[]): void {
-  setPref(COLUMN_ORDER_PREF, JSON.stringify(order));
+export function writeColumnOrderPref(order: readonly string[], key: string = COLUMN_ORDER_PREF): void {
+  setPref(key, JSON.stringify(order));
 }

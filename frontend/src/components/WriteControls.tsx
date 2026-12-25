@@ -19,10 +19,13 @@ import {
 } from '../utils/dptValues';
 import { boolBtn, primaryBtn } from '../utils/buttonStyles';
 import { focusVisible, useRetainFocusThroughDisabled } from '../hooks/useRetainFocusThroughDisabled';
+import { KeepInWindow } from '../hooks/useFitInWindow';
 import { PORTAL_MENU_Z, useValuehelpField } from '../hooks/useValuehelpField';
+import { fitBoxInWindow } from '../utils/fitInWindow';
 import { selectAllMouseDown, selectInputText } from '../utils/selectInputText';
 import { FIELD_CLEAR_SLOT_PX, FieldClearButton, FieldClearSlot } from './FieldClearButton';
 import { SuggestionList, type SuggestionRow } from './SuggestionList';
+import { makeTextMatcher } from '../utils/quickFilter';
 import { ThemedDatetimePicker } from './ThemedDatetimePicker';
 
 /** Leftmost write/send button in the send column (DOM order; skip Read / sendEnd). */
@@ -162,16 +165,20 @@ const removeRecentValue = (val: string, address?: string | null, dptKey?: string
 
 /** Filter recents by the current input; exact/prefix before infix, MRU within a rank. */
 function filterRecentValues(recents: string[], query: string): string[] {
-  const q = query.trim().toLowerCase();
+  const q = query.trim();
   if (!q) return recents;
+  const match = makeTextMatcher(query);
+  const qLower = q.toLowerCase();
+  const plainLiteral = !qLower.startsWith('regex:') && !q.startsWith('"');
   const rank = (v: string) => {
+    if (!plainLiteral) return 2;
     const s = v.toLowerCase();
-    if (s === q) return 0;
-    if (s.startsWith(q)) return 1;
+    if (s === qLower) return 0;
+    if (s.startsWith(qLower)) return 1;
     return 2;
   };
   return recents
-    .filter(v => v.toLowerCase().includes(q))
+    .filter(v => match(v))
     .sort((a, b) => rank(a) - rank(b));
 }
 
@@ -210,7 +217,7 @@ const valueCell: CSSProperties = {
 const sendCellFill = (count: number): CSSProperties => ({
   display: 'grid',
   gridTemplateColumns: `repeat(${Math.max(count, 1)}, minmax(max-content, 1fr))`,
-  gap: '0.3rem',
+  gap: '0.15rem',
   alignItems: 'center',
   width: '100%',
 });
@@ -219,7 +226,7 @@ const sendCellFill = (count: number): CSSProperties => ({
 const sendCellHug: CSSProperties = {
   display: 'flex',
   flexWrap: 'wrap',
-  gap: '0.3rem',
+  gap: '0.15rem',
   alignItems: 'center',
   width: 'max-content',
 };
@@ -1132,9 +1139,13 @@ function ValueChoiceSelect({
     if (!el) return;
     const r = el.getBoundingClientRect();
     const width = Math.max(r.width, 200);
-    let left = r.left;
-    if (left + width > window.innerWidth - 8) left = Math.max(8, window.innerWidth - width - 8);
-    setBox({ top: r.bottom + 4, left, width });
+    const height = menuRef.current?.offsetHeight ?? 0;
+    const fitted = fitBoxInWindow({ top: r.bottom + 4, left: r.left, width, height });
+    setBox({
+      top: fitted.top,
+      left: fitted.left,
+      width: Math.min(width, fitted.maxWidth),
+    });
   };
 
   useLayoutEffect(() => {
@@ -1243,6 +1254,7 @@ function ValueChoiceSelect({
             borderRadius: 8, boxShadow: 'var(--shadow-lg)', padding: '0.25rem',
           }}
         >
+          <KeepInWindow boxRef={menuRef} />
           {choices.map((choice, i) => (
             <button
               type="button"

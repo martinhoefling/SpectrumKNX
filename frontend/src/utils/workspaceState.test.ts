@@ -13,6 +13,7 @@ import {
   type WorkspaceState,
 } from './workspaceState';
 import { DEFAULT_FILTERS, createFilterSet, filterSetsFromFilters, timeDeltaFromFilters } from '../types/filters';
+import { FIXED_LIST_ID, FIXED_VISU_ID, PROTECTED_LIST_ID } from './monitorViews';
 
 const sampleWorkspace = (): WorkspaceState => {
   const filters = {
@@ -31,6 +32,7 @@ const sampleWorkspace = (): WorkspaceState => {
   return {
     tab: 'live',
     view: 'visualizer',
+    activeViewId: FIXED_VISU_ID,
     filterOpen: false,
     filters,
     filterSets,
@@ -99,10 +101,92 @@ describe('monitor URL encoding', () => {
   });
 
   it('round-trips a workspace through the URL', () => {
-    const ws = sampleWorkspace();
+    // `ls` / `lsm` are legacy inputs: never written, so they do not round-trip.
+    const ws = { ...sampleWorkspace(), lastSeenAddresses: [], lastSeenMode: 'ga' as const };
     const search = buildMonitorSearch(ws);
     expect(search).toContain('view=monitor');
     expect(parseMonitorSearch('?' + search)).toEqual(ws);
+  });
+
+  it('no longer writes ls / lsm', () => {
+    const search = buildMonitorSearch({ ...DEFAULT_WORKSPACE, lastSeenAddresses: ['0/1/2'], lastSeenMode: 'pa' });
+    expect(search).toBe('');
+    const withPlot = new URLSearchParams(buildMonitorSearch({
+      ...DEFAULT_WORKSPACE, plot: ['1/1/1'], lastSeenAddresses: ['0/1/2'], lastSeenMode: 'pa',
+    }));
+    expect(withPlot.has('ls')).toBe(false);
+    expect(withPlot.has('lsm')).toBe(false);
+  });
+
+  it('still reads legacy ls / lsm', () => {
+    const ws = parseMonitorSearch('?view=monitor&panel=lastseen&ls=1.1.1,1.1.2&lsm=pa')!;
+    expect(ws.lastSeenAddresses).toEqual(['1.1.1', '1.1.2']);
+    expect(ws.lastSeenMode).toBe('pa');
+    expect(ws.activeViewId).toBe(PROTECTED_LIST_ID);
+  });
+
+  describe('activeViewId / panel', () => {
+    const panelOf = (ws: Partial<WorkspaceState>) =>
+      new URLSearchParams(buildMonitorSearch({ ...DEFAULT_WORKSPACE, filterOpen: false, ...ws })).get('panel');
+
+    it('omits panel for the fixed list', () => {
+      expect(panelOf({ activeViewId: FIXED_LIST_ID })).toBeNull();
+    });
+
+    it('writes panel=visualizer for the fixed visualization (compat)', () => {
+      expect(panelOf({ activeViewId: FIXED_VISU_ID })).toBe('visualizer');
+      expect(panelOf({ view: 'visualizer' })).toBe('visualizer');
+    });
+
+    it('writes panel=last-seen-values for the protected list', () => {
+      expect(panelOf({ activeViewId: PROTECTED_LIST_ID })).toBe('last-seen-values');
+    });
+
+    it('writes the raw id for custom views', () => {
+      expect(panelOf({ activeViewId: 'my-view-1' })).toBe('my-view-1');
+    });
+
+    it('overlays win over the active view', () => {
+      expect(panelOf({ view: 'statistics', activeViewId: PROTECTED_LIST_ID })).toBe('statistics');
+      expect(panelOf({ view: 'building' })).toBe('building');
+      expect(panelOf({ view: 'database' })).toBe('database');
+    });
+
+    it('parses panel values into activeViewId', () => {
+      const parse = (panel: string) => parseMonitorSearch(`?view=monitor&panel=${panel}`)!;
+      expect(parse('lastseen')).toMatchObject({ activeViewId: PROTECTED_LIST_ID, view: 'none' });
+      expect(parse('last-seen-values')).toMatchObject({ activeViewId: PROTECTED_LIST_ID, view: 'none' });
+      expect(parse('visualizer')).toMatchObject({ activeViewId: FIXED_VISU_ID, view: 'visualizer' });
+      expect(parse('none')).toMatchObject({ activeViewId: FIXED_LIST_ID, view: 'none' });
+      expect(parseMonitorSearch('?view=monitor')!).toMatchObject({ activeViewId: FIXED_LIST_ID, view: 'none' });
+      for (const o of ['statistics', 'building', 'database']) {
+        expect(parse(o)).toMatchObject({ activeViewId: FIXED_LIST_ID, view: o });
+      }
+      expect(parse('abc-123')).toMatchObject({ activeViewId: 'abc-123', view: 'none' });
+    });
+
+    it('round-trips a custom view id and the protected list', () => {
+      for (const id of ['abc-123', PROTECTED_LIST_ID, FIXED_VISU_ID]) {
+        const ws = { ...DEFAULT_WORKSPACE, activeViewId: id, view: id === FIXED_VISU_ID ? 'visualizer' as const : 'none' as const };
+        expect(parseMonitorSearch('?' + buildMonitorSearch(ws))).toEqual(ws);
+      }
+    });
+
+    it('round-trips activeViewId through localStorage and defaults it for old payloads', () => {
+      const ws = { ...DEFAULT_WORKSPACE, activeViewId: 'custom-1' };
+      saveWorkspace(ws);
+      expect(loadWorkspace()).toEqual(ws);
+      localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify({ v: 1, view: 'lastseen' }));
+      expect(loadWorkspace()).toMatchObject({ activeViewId: PROTECTED_LIST_ID, view: 'none' });
+      localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify({ v: 1, view: 'visualizer' }));
+      expect(loadWorkspace()).toMatchObject({ activeViewId: FIXED_VISU_ID, view: 'visualizer' });
+      localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify({ v: 1, tab: 'live' }));
+      expect(loadWorkspace()!.activeViewId).toBe(FIXED_LIST_ID);
+    });
+
+    it('rejects hostile view ids', () => {
+      expect(parseMonitorSearch('?view=monitor&panel=%3Cscript%3E')!.activeViewId).toBe(FIXED_LIST_ID);
+    });
   });
 
   it('encodes only non-default fields', () => {
@@ -159,7 +243,7 @@ describe('monitor URL encoding', () => {
   });
 
   it('sanitizes hostile URL values', () => {
-    const ws = parseMonitorSearch('?view=monitor&tab=evil&panel=evil&dpt=1.001,drop&lsm=zz');
+    const ws = parseMonitorSearch('?view=monitor&tab=evil&panel=%3Cevil%3E&dpt=1.001,drop&lsm=zz');
     const filters = { ...DEFAULT_FILTERS, dpts: ['1.001'] };
     const filterSets = filterSetsFromFilters(filters);
     expect(ws).toEqual({
@@ -353,7 +437,7 @@ describe('browser history', () => {
   });
 
   it('reads a workspace back from the address bar, defaulting for a bare URL', () => {
-    const ws = sampleWorkspace();
+    const ws = { ...sampleWorkspace(), lastSeenAddresses: [], lastSeenMode: 'ga' as const };
     expect(workspaceFromSearch('?' + buildMonitorSearch(ws))).toEqual(ws);
     expect(workspaceFromSearch('')).toEqual(DEFAULT_WORKSPACE);
     // Another view's query (a shared link) is not a monitor workspace.

@@ -100,6 +100,16 @@ test('highlights no address until counts have loaded', () => {
   expect(screen.getByText('0/1/2').style.fontWeight).toBe('');
 });
 
+test('keeps every address fully visible — no ellipsis shrink', () => {
+  renderList();
+  const addr = screen.getByText('0/1/2');
+  expect(addr.style.textOverflow).toBe('');
+  expect(addr.style.overflow).toBe('');
+  expect(addr.style.flexShrink).toBe('0');
+  expect(addr.style.whiteSpace).toBe('nowrap');
+  expect(addr.closest('[data-focus-addr-cluster]')).toBeTruthy();
+});
+
 test('rows take the leaf design of the filter pane: Target classes for group addresses, Source for devices', () => {
   const { unmount } = render(<FocusList {...renderListProps({ focused: ['0/1/2'] })} />);
   expect(screen.getByText('0/1/2')).toHaveClass('tt-addr', 'tt-addr-target');
@@ -202,11 +212,11 @@ test('shows row actions on focused rows and on hover, and quick filter toggles o
   expect(within(actions('0/1/2')).queryByRole('button', { name: 'Toggle focus' })).not.toBeInTheDocument();
   expect(within(actions('0/1/2')).getByRole('button', { name: 'Focus filter' })).toHaveAttribute('aria-pressed', 'false');
   expect(within(actions('0/1/2')).getByRole('button', { name: 'Visualize this GA' })).toHaveAttribute('aria-pressed', 'false');
-  expect(within(actions('0/1/2')).getByRole('button', { name: 'Toggle last seen values' })).toHaveAttribute('aria-pressed', 'false');
+  expect(within(actions('0/1/2')).getByRole('button', { name: 'Toggle target' })).toHaveAttribute('aria-pressed', 'false');
   expect(within(row('1/0/1')).queryByRole('button', { name: 'Toggle focus' })).not.toBeInTheDocument();
   expect(within(row('1/0/1')).getByRole('button', { name: 'Focus filter' })).toBeInTheDocument();
   expect(within(row('1/0/1')).getByRole('button', { name: 'Visualize this GA' })).toBeInTheDocument();
-  expect(within(row('1/0/1')).getByRole('button', { name: 'Toggle last seen values' })).toBeInTheDocument();
+  expect(within(row('1/0/1')).getByRole('button', { name: 'Toggle target' })).toBeInTheDocument();
 
   fireEvent.mouseEnter(row('1/0/1'));
   expect(actions('1/0/1').style.opacity).toBe('1');
@@ -223,7 +233,7 @@ test('shows row actions on focused rows and on hover, and quick filter toggles o
   fireEvent.click(own);
   expect(own).toHaveAttribute('aria-pressed', 'false');
 
-  const seen = within(row('0/1/2')).getByRole('button', { name: 'Toggle last seen values' });
+  const seen = within(row('0/1/2')).getByRole('button', { name: 'Toggle target' });
   expect(seen).toHaveAttribute('aria-pressed', 'false');
   fireEvent.click(seen);
   expect(seen).toHaveAttribute('aria-pressed', 'true');
@@ -231,7 +241,7 @@ test('shows row actions on focused rows and on hover, and quick filter toggles o
   expect(seen).toHaveAttribute('aria-pressed', 'false');
 });
 
-test('Focus icons: plain click is exclusive; Ctrl-click keeps the others; Alt only opens the list', () => {
+test('Focus icons: plain exclusive; Ctrl collects; Alt exclusive+opens list', () => {
   const onNavigateList = vi.fn();
   renderList({ onNavigateList });
   const filter = (address: string) => within(row(address)).getByRole('button', { name: 'Focus filter' });
@@ -260,7 +270,7 @@ test('Focus icons: plain click is exclusive; Ctrl-click keeps the others; Alt on
   expect(onNavigateList).toHaveBeenCalledTimes(1);
 
   expect(filter('2/0/1').getAttribute('title') ?? '').toContain('Ctrl-click keeps the others');
-  expect(filter('2/0/1').getAttribute('title') ?? '').toContain('Alt-click only opens');
+  expect(filter('2/0/1').getAttribute('title') ?? '').toContain('Alt-click is exclusive and opens');
 });
 
 test('keeps a row’s icons visible while one of its toggles is on', () => {
@@ -277,12 +287,12 @@ test('keeps a row’s icons visible while one of its toggles is on', () => {
 
   fireEvent.mouseEnter(row('1/0/1'));
   fireEvent.click(within(row('1/0/1')).getByRole('button', { name: 'Focus filter' }));
-  fireEvent.click(within(row('1/0/1')).getByRole('button', { name: 'Toggle last seen values' }));
+  fireEvent.click(within(row('1/0/1')).getByRole('button', { name: 'Toggle target' }));
   fireEvent.mouseLeave(row('1/0/1'));
   expect(actions('1/0/1').style.opacity).toBe('1');
 
   fireEvent.mouseEnter(row('1/0/1'));
-  fireEvent.click(within(row('1/0/1')).getByRole('button', { name: 'Toggle last seen values' }));
+  fireEvent.click(within(row('1/0/1')).getByRole('button', { name: 'Toggle target' }));
   fireEvent.mouseLeave(row('1/0/1'));
   expect(actions('1/0/1').style.opacity).toBe('0');
   expect(actions('1/0/1').style.pointerEvents).toBe('none');
@@ -594,13 +604,13 @@ test('Verdichten keeps an entry while a toggle on it is on', () => {
   const { rerender } = render(<Harness />);
 
   fireEvent.click(within(row('2/0/1')).getByRole('button', { name: 'Focus filter' }));
-  fireEvent.click(within(row('2/0/1')).getByRole('button', { name: 'Toggle last seen values' }));
+  fireEvent.click(within(row('2/0/1')).getByRole('button', { name: 'Toggle target' }));
   fireEvent.click(screen.getByRole('button', { name: 'Verdichten' }));
   expect(shown()).toEqual(['2/0/1', '3/0/1']);
 
   fireEvent.click(within(row('2/0/1')).getByRole('button', { name: 'Focus filter' }), { ctrlKey: true });
   expect(shown()).toEqual(['2/0/1', '3/0/1']);
-  fireEvent.click(within(row('2/0/1')).getByRole('button', { name: 'Toggle last seen values' }));
+  fireEvent.click(within(row('2/0/1')).getByRole('button', { name: 'Toggle target' }));
   expect(shown()).toEqual(['3/0/1']);
 
   rerender(

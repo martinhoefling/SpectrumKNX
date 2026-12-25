@@ -1,5 +1,5 @@
 import type { Telegram } from '../hooks/useWebSocket';
-import { isSeriesHidden } from './legendVisibility';
+import { isSeriesHiddenInView } from './legendVisibility';
 
 export interface PreviousVisualizationTelegram {
   telegram: Telegram;
@@ -10,10 +10,12 @@ export const findNearestVisibleVisualizationTelegram = (
   telegrams: Telegram[],
   selectedTargets: string[],
   targetMs: number,
+  /** Visualization view whose own hide state applies (default: fixed). */
+  viewId?: string,
 ): Telegram | null => {
   if (telegrams.length === 0 || selectedTargets.length === 0) return null;
 
-  const visibleTargets = new Set(selectedTargets.filter(address => !isSeriesHidden(address)));
+  const visibleTargets = new Set(selectedTargets.filter(address => !isSeriesHiddenInView(address, viewId)));
   if (visibleTargets.size === 0) return null;
 
   let nearest: Telegram | null = null;
@@ -33,10 +35,12 @@ export const findPreviousVisibleVisualizationTelegrams = (
   telegrams: Telegram[],
   selectedTargets: string[],
   targetMs: number,
+  /** Visualization view whose own hide state applies (default: fixed). */
+  viewId?: string,
 ): PreviousVisualizationTelegram[] => {
   if (telegrams.length === 0 || selectedTargets.length === 0) return [];
 
-  const visibleTargets = new Set(selectedTargets.filter(address => !isSeriesHidden(address)));
+  const visibleTargets = new Set(selectedTargets.filter(address => !isSeriesHiddenInView(address, viewId)));
   if (visibleTargets.size === 0) return [];
 
   const byTarget = new Map<string, Telegram[]>();

@@ -97,6 +97,7 @@ function RetainFocusReadButton({
         phase={phase}
         iconDim={disabled ? (muted ? 'muted' : 'disabled') : undefined}
         iconSize={14}
+        style={{ gap: '0.15rem' }}
       />
     </button>
   );
@@ -407,7 +408,7 @@ const WTB_MID_START = 1;
 const WTB_MID_END = 8; // exclusive
 /** Write, read, status, delete, add stay pinned and scroll only vertically. */
 const WTB_RIGHT_START = 8;
-const WTB_COL_GAP = '0.45rem';
+const WTB_COL_GAP = '0.25rem';
 /** Address, DPT, delay, every, value — measured content + small typing buffer. */
 const WTB_BUFFER_COLS = new Set([0, 4, 5, 6, 7]);
 const WTB_INPUT_BUFFER_PX = 10;
@@ -966,7 +967,10 @@ function WriteToBusPanelImpl({
     () => `${leftWidth} minmax(0, 1fr) ${rightWidth}`,
     [leftWidth, rightWidth],
   );
+  // Ignore sub-gutter noise (ceil / rem) so a phantom mid H-bar does not appear
+  // when the mid pane already fits.
   const midMaxScroll = Math.max(0, midContentWidth - midViewportWidth);
+  const midHOverflow = midMaxScroll > SCROLLBAR_GUTTER_PX;
 
   const appliedPanelHeight = useMemo(
     () => resolvePanelHeight(panelHeightPx, heightBounds),
@@ -1918,7 +1922,7 @@ function WriteToBusPanelImpl({
           flexDirection: 'column',
           overflowX: 'hidden',
           overflowY: 'hidden',
-          padding: '0.45rem 0 0 0.85rem',
+          padding: '0.45rem 0 0 0',
           boxSizing: 'border-box',
           // Mid-pane horizontal offset (name … value).
           ['--wtb-mid-x' as string]: `-${midScrollLeftApplied}px`,
@@ -2039,8 +2043,7 @@ function WriteToBusPanelImpl({
               </button>
             </div>
           </div>
-          {/* Match body content inset + V-scrollbar gutter so header/body columns align. */}
-          <span aria-hidden style={{ flexShrink: 0, width: '0.85rem' }} />
+          {/* V-scrollbar gutter so header/body columns align. */}
           <span aria-hidden style={{ flexShrink: 0, width: SCROLLBAR_GUTTER_PX }} />
         </div>
         <div
@@ -2070,7 +2073,7 @@ function WriteToBusPanelImpl({
           width: '100%',
           minWidth: 0,
           whiteSpace: 'nowrap',
-          paddingRight: '0.85rem',
+          paddingRight: 0,
           boxSizing: 'border-box',
         }}
       >
@@ -2097,15 +2100,6 @@ function WriteToBusPanelImpl({
           const everyPlaceholder = 'every';
           const gridRow = rowIndex + 1;
           const rowFlashing = flashRowId === row.id;
-          // Keep the first send row pinned while the rest of the grid scrolls.
-          const stickyFirst: CSSProperties | undefined = rowIndex === 0
-            ? {
-                position: 'sticky',
-                top: 0,
-                zIndex: 5,
-                background: 'linear-gradient(var(--bg-panel), var(--bg-panel)), var(--bg-dark)',
-              }
-            : undefined;
           return (
             <WriteControls
               key={row.id}
@@ -2142,16 +2136,15 @@ function WriteToBusPanelImpl({
                   gridColumn: '1 / -1',
                   gridRow,
                   pointerEvents: 'none',
-                  position: stickyFirst ? 'sticky' : 'relative',
-                  top: stickyFirst ? 0 : undefined,
-                  zIndex: stickyFirst ? 6 : 4,
+                  position: 'relative',
+                  zIndex: 4,
                   alignSelf: 'stretch',
                 }}
               />
               <div
                 data-wtb-col="0"
                 data-wtb-row-id={row.id}
-                style={{ gridColumn: 1, gridRow, width: '100%', minWidth: 0, ...stickyFirst }}
+                style={{ gridColumn: 1, gridRow, width: '100%', minWidth: 0 }}
               >
                 <GaCombobox
                   value={row.address}
@@ -2171,7 +2164,7 @@ function WriteToBusPanelImpl({
                 ref={rowIndex === 0 ? midClipRef : undefined}
                 className="wtb-mid-clip"
                 data-wtb-row-id={row.id}
-                style={{ gridColumn: 2, gridRow, minWidth: 0, overflow: 'hidden', ...stickyFirst }}
+                style={{ gridColumn: 2, gridRow, minWidth: 0, overflow: 'hidden' }}
               >
                 <div
                   ref={rowIndex === 0 ? midInnerRef : undefined}
@@ -2279,7 +2272,6 @@ function WriteToBusPanelImpl({
                   alignItems: 'center',
                   width: '100%',
                   minWidth: 0,
-                  ...stickyFirst,
                 }}
               >
                 {sendSlot}
@@ -2414,15 +2406,14 @@ function WriteToBusPanelImpl({
                 overflowX: 'auto',
                 overflowY: 'hidden',
                 minWidth: 0,
-                height: SCROLLBAR_GUTTER_PX,
-                visibility: midMaxScroll > 0 ? 'visible' : 'hidden',
+                height: midHOverflow ? SCROLLBAR_GUTTER_PX : 0,
+                visibility: midHOverflow ? 'visible' : 'hidden',
               }}
             >
               <div style={{ width: Math.max(midContentWidth, midViewportWidth), height: 1 }} aria-hidden />
             </div>
             <div aria-hidden />
           </div>
-          <span aria-hidden style={{ flexShrink: 0, width: '0.85rem' }} />
           <span aria-hidden style={{ flexShrink: 0, width: SCROLLBAR_GUTTER_PX }} />
         </div>
         </div>

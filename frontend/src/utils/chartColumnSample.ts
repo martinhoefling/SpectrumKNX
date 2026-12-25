@@ -6,10 +6,27 @@ export interface ColumnSample {
   value: number;
 }
 
+export interface EnvelopeColumnOpts {
+  /**
+   * Visible TimeBrush / zoom span. Columns are chosen inside it (plus each
+   * series' last sample at or before the left edge for prior hold). Null keeps
+   * the full sample span.
+   */
+  view?: readonly [number, number] | null;
+  /**
+   * Columns from the previous envelope pass. Kept when still in-range so live
+   * updates do not reshuffle history (false diagonals / morphing lines).
+   */
+  previous?: readonly number[] | null;
+}
+
 interface ExtremeCandidate {
   ts: number;
   deviation: number;
   duration: number;
+  /** True when the new value differs from the series' last sample (pulse peak
+   * / step away from the live hold). Ranked above return-to-baseline. */
+  awayFromEnd: boolean;
 }
 
 function uniqueSorted(times: Iterable<number>): number[] {
@@ -26,78 +43,192 @@ function underCap(times: readonly number[], maxColumns: number): number[] | null
   return null;
 }
 
+/** Last sample at or before `lo` (prior hold into a clipped view). */
+function priorSample(points: readonly ColumnSample[], lo: number): ColumnSample | null {
+  let prior: ColumnSample | null = null;
+  for (const p of points) {
+    if (p.ts > lo) break;
+    prior = p;
+  }
+  return prior;
+}
+
+function clipSeriesToView(
+  series: readonly (readonly ColumnSample[])[],
+  lo: number,
+  hi: number,
+): ColumnSample[][] {
+  return series.map(points => {
+    const prior = priorSample(points, lo);
+    const inView = points.filter(p => p.ts >= lo && p.ts <= hi);
+    if (!prior || (inView.length > 0 && inView[0]!.ts === prior.ts)) return inView;
+    if (prior.ts > hi) return inView;
+    return [prior, ...inView];
+  });
+}
+
 /**
  * Shared x columns for a metric or binary bucket.
- * Under the cap, every distinct time is kept. Above it, `floor(maxColumns / 3)`
- * windows cover the span. Each window edge stays. A min or max that differs
- * from the window's last value takes a remaining slot: largest deviation
- * first, then the longer hold, so a short following edge drops before a long one.
+ * Under the cap, every distinct time is kept. Above it: brush-window edges,
+ * per-series value-change times (preferred — avoids false diagonals when a
+ * foreign GA extends the end), then min/max extremes. `previous` columns that
+ * still fall in-range stick across live updates.
  */
 export function envelopeColumnTimes(
   series: readonly (readonly ColumnSample[])[],
   anchorTimes: readonly number[],
   maxColumns: number,
   endTime: number,
+  opts?: EnvelopeColumnOpts,
 ): number[] {
+  const view = opts?.view ?? null;
+  const lo = view?.[0] ?? -Infinity;
+  const hi = view?.[1] ?? Infinity;
+  const end = Number.isFinite(hi) ? Math.min(endTime, hi) : endTime;
+
+  const clipped = view ? clipSeriesToView(series, lo, hi) : series.map(p => p.slice());
+  const anchors = anchorTimes.filter(ts => ts >= lo && ts <= hi);
+  // Prior-hold samples may sit just before `lo`; keep them so forward-fill into
+  // the window is correct. Everything else stays inside the view span.
+  const priorHold = new Set<number>();
+  if (view) {
+    for (const points of clipped) {
+      const first = points[0];
+      if (first && first.ts < lo) priorHold.add(first.ts);
+    }
+  }
   const all = uniqueSorted([
-    ...anchorTimes,
-    ...series.flatMap(points => points.map(p => p.ts)),
-    endTime,
-  ]);
+    ...anchors,
+    ...clipped.flatMap(points => points.map(p => p.ts)),
+    end,
+  ].filter(ts => ts <= hi && (ts >= lo || priorHold.has(ts))));
+
+  if (all.length === 0) return [];
   const fitted = underCap(all, maxColumns);
   if (fitted) return fitted;
+
+  // Sticky: keep prior columns still in this span (incl. prior-hold), then fill.
+  const previous = (opts?.previous ?? []).filter(ts => (
+    Number.isFinite(ts) && ts <= hi && (ts >= lo || priorHold.has(ts))
+  ));
+  if (previous.length > 0) {
+    const sticky = uniqueSorted([...previous, all[0]!, all[all.length - 1]!, end]);
+    const stickySet = new Set(sticky);
+    const extras = all.filter(ts => !stickySet.has(ts));
+    let merged = uniqueSorted([...sticky, ...extras]);
+    if (merged.length <= maxColumns) return merged;
+    // Prefer sticky history: thin only the new extras first, then sticky middle.
+    const roomForNew = Math.max(0, maxColumns - sticky.length);
+    const keptNew = roomForNew >= 2
+      ? thinSortedTimestamps(extras, roomForNew)
+      : extras.slice(0, roomForNew);
+    merged = uniqueSorted([...sticky, ...keptNew]);
+    if (merged.length <= maxColumns) return merged;
+    const first = merged[0]!;
+    const last = merged[merged.length - 1]!;
+    const middle = merged.filter(ts => ts !== first && ts !== last);
+    const keptMid = thinSortedTimestamps(middle, Math.max(0, maxColumns - 2));
+    const stickyMid = keptMid.filter(ts => stickySet.has(ts));
+    const otherMid = keptMid.filter(ts => !stickySet.has(ts));
+    const orderedMid = [...stickyMid, ...otherMid].slice(0, Math.max(0, maxColumns - 2));
+    return uniqueSorted([first, ...orderedMid, last]);
+  }
 
   const windowCount = Math.max(2, Math.floor(maxColumns / 3));
   const edges = thinSortedTimestamps(all, windowCount);
   const edgeSet = new Set(edges);
-  const candidates: ExtremeCandidate[] = [];
 
-  for (const points of series) {
-    if (points.length === 0) continue;
-    let i = 0;
-    for (let w = 0; w < edges.length; w++) {
-      const right = edges[w]!;
-      const start = i;
-      while (i < points.length && points[i]!.ts <= right) i++;
-      if (start === i) continue;
-      const last = points[i - 1]!;
-      let min = points[start]!;
-      let max = points[start]!;
-      for (let j = start; j < i; j++) {
-        const p = points[j]!;
-        if (p.value < min.value) min = p;
-        if (p.value > max.value) max = p;
-      }
-      const consider = (p: ColumnSample) => {
-        if (p.value === last.value || edgeSet.has(p.ts)) return;
-        let end = right;
-        for (let j = start; j < i; j++) {
-          const q = points[j]!;
-          if (q.ts > p.ts && q.value !== p.value) {
-            end = q.ts;
-            break;
-          }
+  // Value changes first — dropping these is what creates a false diagonal into
+  // the live-edge hold when another GA only extends endTime.
+  const changeCandidates: ExtremeCandidate[] = [];
+  for (const points of clipped) {
+    if (points.length < 2) continue;
+    const seriesEnd = points[points.length - 1]!.value;
+    for (let i = 1; i < points.length; i++) {
+      const prev = points[i - 1]!;
+      const p = points[i]!;
+      if (p.value === prev.value || edgeSet.has(p.ts)) continue;
+      let holdEnd = end;
+      for (let j = i + 1; j < points.length; j++) {
+        if (points[j]!.value !== p.value) {
+          holdEnd = points[j]!.ts;
+          break;
         }
-        candidates.push({
-          ts: p.ts,
-          deviation: Math.abs(p.value - last.value),
-          duration: end - p.ts,
-        });
-      };
-      consider(min);
-      if (max.ts !== min.ts) consider(max);
+      }
+      changeCandidates.push({
+        ts: p.ts,
+        deviation: Math.abs(p.value - prev.value),
+        duration: Math.max(0, holdEnd - p.ts),
+        awayFromEnd: p.value !== seriesEnd,
+      });
     }
   }
+  changeCandidates.sort((a, b) => (
+    b.deviation - a.deviation
+    || Number(b.awayFromEnd) - Number(a.awayFromEnd)
+    || b.duration - a.duration
+    || a.ts - b.ts
+  ));
 
-  candidates.sort((a, b) => b.deviation - a.deviation || b.duration - a.duration || a.ts - b.ts);
   const chosen = new Set(edges);
   let room = maxColumns - chosen.size;
-  for (const candidate of candidates) {
+  for (const candidate of changeCandidates) {
     if (room <= 0) break;
     if (chosen.has(candidate.ts)) continue;
+    if (candidate.ts < lo || candidate.ts > hi) continue;
     chosen.add(candidate.ts);
     room--;
   }
+
+  // Remaining slots: classic per-window min/max vs last.
+  if (room > 0) {
+    const candidates: ExtremeCandidate[] = [];
+    for (const points of clipped) {
+      if (points.length === 0) continue;
+      let i = 0;
+      for (let w = 0; w < edges.length; w++) {
+        const right = edges[w]!;
+        const start = i;
+        while (i < points.length && points[i]!.ts <= right) i++;
+        if (start === i) continue;
+        const last = points[i - 1]!;
+        let min = points[start]!;
+        let max = points[start]!;
+        for (let j = start; j < i; j++) {
+          const p = points[j]!;
+          if (p.value < min.value) min = p;
+          if (p.value > max.value) max = p;
+        }
+        const consider = (p: ColumnSample) => {
+          if (p.value === last.value || chosen.has(p.ts)) return;
+          let holdEnd = right;
+          for (let j = start; j < i; j++) {
+            const q = points[j]!;
+            if (q.ts > p.ts && q.value !== p.value) {
+              holdEnd = q.ts;
+              break;
+            }
+          }
+          candidates.push({
+            ts: p.ts,
+            deviation: Math.abs(p.value - last.value),
+            duration: holdEnd - p.ts,
+            awayFromEnd: true,
+          });
+        };
+        consider(min);
+        if (max.ts !== min.ts) consider(max);
+      }
+    }
+    candidates.sort((a, b) => b.deviation - a.deviation || b.duration - a.duration || a.ts - b.ts);
+    for (const candidate of candidates) {
+      if (room <= 0) break;
+      if (chosen.has(candidate.ts)) continue;
+      chosen.add(candidate.ts);
+      room--;
+    }
+  }
+
   return [...chosen].sort((a, b) => a - b);
 }
 

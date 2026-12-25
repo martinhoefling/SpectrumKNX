@@ -1,18 +1,18 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown } from 'lucide-react';
 import type { ChartGroupBy } from '../utils/chartGrouping';
 import { CHART_GROUP_OPTIONS } from '../utils/chartGrouping';
+import { fitBoxInWindow } from '../utils/fitInWindow';
+import { KeepInWindow } from '../hooks/useFitInWindow';
 import type { GroupFoldOpts } from './ChartSectionLabel';
 
-function placeMenu(anchor: DOMRect): { top: number; left: number; width: number } {
+function placeMenu(anchor: DOMRect, measuredHeight = 0): { top: number; left: number; width: number } {
   const width = Math.max(anchor.width, 152);
   const est = CHART_GROUP_OPTIONS.length * 30 + 10;
-  let top = anchor.bottom + 4;
-  if (top + est > window.innerHeight - 8) top = Math.max(8, anchor.top - 4 - est);
-  let left = anchor.left;
-  if (left + width > window.innerWidth - 8) left = Math.max(8, window.innerWidth - 8 - width);
-  return { top, left, width };
+  const height = measuredHeight > 0 ? measuredHeight : est;
+  const fitted = fitBoxInWindow({ top: anchor.bottom + 4, left: anchor.left, width, height });
+  return { top: fitted.top, left: fitted.left, width: Math.min(width, fitted.maxWidth) };
 }
 
 /** Grouping dropdown: one in the visualizer header, and one per chart header. */
@@ -83,6 +83,19 @@ export function ChartGroupSelect({
     releaseShieldSoon();
   };
 
+  useLayoutEffect(() => {
+    if (!open) return;
+    const anchor = rootRef.current?.getBoundingClientRect();
+    if (!anchor) return;
+    const measured = listRef.current?.offsetHeight ?? 0;
+    if (measured <= 0) return;
+    setBox(prev => {
+      const next = placeMenu(anchor, measured);
+      if (prev && prev.top === next.top && prev.left === next.left && prev.width === next.width) return prev;
+      return next;
+    });
+  }, [open]);
+
   useEffect(() => () => {
     shieldRef.current?.();
     shieldRef.current = null;
@@ -140,6 +153,7 @@ export function ChartGroupSelect({
       className="chart-group-menu"
       style={{ top: box.top, left: box.left, width: box.width }}
     >
+      <KeepInWindow boxRef={listRef} />
       {CHART_GROUP_OPTIONS.map((opt, i) => (
         <button
           key={opt.value}

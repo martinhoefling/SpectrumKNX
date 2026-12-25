@@ -34,6 +34,7 @@ export function ChartGroupedShell({
   onGroupByChange,
   locked,
   onToggleLock,
+  headerExtra,
   onFoldPeers,
   foldSync,
   sections,
@@ -46,6 +47,8 @@ export function ChartGroupedShell({
   onGroupByChange?: (next: ChartGroupBy, opts?: GroupFoldOpts) => void;
   locked?: boolean;
   onToggleLock?: () => void;
+  /** Sits in the header, to the right of the lock (chart share). */
+  headerExtra?: ReactNode;
   onFoldPeers?: (collapsed: boolean, deep?: boolean) => void;
   foldSync?: number;
   sections: ChartSection[];
@@ -148,12 +151,13 @@ export function ChartGroupedShell({
           groupLabel={groupLabel}
           collapsed={collapsed}
           onToggle={toggleCollapsed}
-          trailing={(onGroupByChange || onToggleLock) ? (
+          trailing={(onGroupByChange || onToggleLock || headerExtra) ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
               {onGroupByChange && (
                 <ChartGroupSelect value={groupBy} onChange={onGroupByChange} />
               )}
               {onToggleLock && <ChartLockButton locked={!!locked} onToggle={onToggleLock} />}
+              {headerExtra}
             </div>
           ) : undefined}
         />

@@ -2,6 +2,7 @@ import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Ke
 import { ChevronDown } from 'lucide-react';
 
 import { useValuehelpField } from '../hooks/useValuehelpField';
+import { makeTextMatcher } from '../utils/quickFilter';
 import { loadRecentList, pushRecentList, removeRecentList } from '../utils/recentList';
 import { selectAllMouseDown, selectInputText } from '../utils/selectInputText';
 import { FIELD_CLEAR_SLOT_PX, FieldClearButton, FieldClearSlot } from './FieldClearButton';
@@ -22,16 +23,20 @@ type Props = {
 };
 
 function filterRecents(recents: string[], query: string): string[] {
+  const match = makeTextMatcher(query);
   const q = query.trim().toLowerCase();
-  if (!q) return recents;
+  const plainLiteral = q.length > 0
+    && !q.startsWith('regex:')
+    && !query.trim().startsWith('"');
   const rank = (v: string) => {
+    if (!plainLiteral) return 2;
     const s = v.toLowerCase();
     if (s === q) return 0;
     if (s.startsWith(q)) return 1;
     return 2;
   };
   return recents
-    .filter(v => v.toLowerCase().includes(q))
+    .filter(v => match(v))
     .sort((a, b) => rank(a) - rank(b));
 }
 

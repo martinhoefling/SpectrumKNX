@@ -40,6 +40,8 @@ const renderSearch = (props: Partial<React.ComponentProps<typeof HistorySearch>>
     projectLoaded: true,
     selectedVisualizationTargets: [],
     onVisualizationTargetsChange: vi.fn(),
+    qfDelta: { beforeMs: 0, afterMs: 0, enabled: true },
+    onQfDeltaChange: vi.fn(),
     // Auto-loads on mount, unfiltered, so all three telegrams are in memory.
     initialView: { plot: [], filters: DEFAULT_FILTERS, range: { kind: 'relative', seconds: 3600 }, embed: false },
     ...props,

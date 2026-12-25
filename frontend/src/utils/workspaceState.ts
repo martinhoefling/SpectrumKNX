@@ -18,6 +18,7 @@ import {
 } from '../types/filters';
 import { compressAddressQuery, decodeAddressList, MONITOR_URL_BUDGET } from './addressListUrl';
 import { getBasePath } from './basePath';
+import { FIXED_LIST_ID, FIXED_VISU_ID, PROTECTED_LIST_ID } from './monitorViews';
 import {
   MAX_INDEXED_FILTER_SETS,
   parseIndexedFilterSets,
@@ -49,9 +50,26 @@ export { MONITOR_URL_BUDGET };
 export type WorkspaceTab = 'live' | 'history' | 'import';
 export type WorkspaceView = 'none' | 'visualizer' | 'lastseen' | 'statistics' | 'building' | 'database';
 
+/** `panel=` value written for the protected "Last Seen Values" list. */
+export const PROTECTED_LIST_PANEL = 'last-seen-values';
+
+/** Overlays that replace the monitor body; they are not catalog views. */
+const OVERLAY_VIEWS: WorkspaceView[] = ['statistics', 'building', 'database'];
+
+/** Catalog view ids accepted from a URL (guards against hostile `panel=` values). */
+const VIEW_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
 export interface WorkspaceState {
   tab: WorkspaceTab;
+  /**
+   * Overlay / legacy panel marker: `statistics | building | database` replace
+   * the monitor body. `visualizer` mirrors `activeViewId === FIXED_VISU_ID`
+   * (kept for compatibility); `lastseen` is only an input — it normalises to
+   * `none` with `activeViewId = PROTECTED_LIST_ID`.
+   */
   view: WorkspaceView;
+  /** The monitor ear shown: a catalog view id (`fixed-list` by default). */
+  activeViewId: string;
   filterOpen: boolean;
   /**
    * Active set's filters (kept in sync with `filterSets` / `activeFilterSetId`
@@ -68,6 +86,11 @@ export interface WorkspaceState {
   timeDelta: TimeDeltaContextMax;
   /** Group addresses selected for visualization. */
   plot: string[];
+  /**
+   * Legacy `ls` / `lsm` (and old stored workspaces). Read for migration only:
+   * the app seeds the protected list's Focus-Filter from them. No longer
+   * written to the URL.
+   */
   lastSeenAddresses: string[];
   lastSeenMode: 'ga' | 'pa';
 }
@@ -75,6 +98,7 @@ export interface WorkspaceState {
 export const DEFAULT_WORKSPACE: WorkspaceState = {
   tab: 'live',
   view: 'none',
+  activeViewId: FIXED_LIST_ID,
   filterOpen: true,
   filters: DEFAULT_FILTERS,
   filterSets: defaultFilterSets(),
@@ -203,6 +227,27 @@ function sanitizeTimeDelta(
   return timeDeltaFromFilters(fallbackFilters);
 }
 
+/**
+ * Reconciles the overlay marker with the catalog view id. `view === 'visualizer'`
+ * is kept in step with `activeViewId === FIXED_VISU_ID`; the legacy `lastseen`
+ * marker becomes the protected list.
+ */
+function sanitizeView(rawView: unknown, rawActive: unknown): { view: WorkspaceView; activeViewId: string } {
+  let view: WorkspaceView = VIEWS.includes(rawView as WorkspaceView) ? (rawView as WorkspaceView) : 'none';
+  let activeViewId = typeof rawActive === 'string' && VIEW_ID_RE.test(rawActive) ? rawActive : '';
+  if (view === 'lastseen') {
+    view = 'none';
+    activeViewId = PROTECTED_LIST_ID;
+  } else if (view === 'visualizer') {
+    activeViewId = FIXED_VISU_ID;
+  } else if (!activeViewId) {
+    activeViewId = FIXED_LIST_ID;
+  } else if (view === 'none' && activeViewId === FIXED_VISU_ID) {
+    view = 'visualizer';
+  }
+  return { view, activeViewId };
+}
+
 /** Validates a stored/parsed candidate field-by-field, defaulting the rest. */
 function sanitize(p: Partial<WorkspaceState> & { filterSets?: unknown; activeFilterSetId?: unknown }): WorkspaceState {
   const strings = (v: unknown): string[] =>
@@ -217,9 +262,11 @@ function sanitize(p: Partial<WorkspaceState> & { filterSets?: unknown; activeFil
     (p as { timeDelta?: unknown }).timeDelta,
     filters,
   );
+  const { view, activeViewId } = sanitizeView(p.view, p.activeViewId);
   return withPrunedFilters({
     tab: TABS.includes(p.tab as WorkspaceTab) ? (p.tab as WorkspaceTab) : 'live',
-    view: VIEWS.includes(p.view as WorkspaceView) ? (p.view as WorkspaceView) : 'none',
+    view,
+    activeViewId,
     filterOpen: typeof p.filterOpen === 'boolean' ? p.filterOpen : true,
     filters,
     filterSets,
@@ -252,11 +299,30 @@ const withPrunedFilters = (ws: WorkspaceState): WorkspaceState => {
 // Filter params reuse the share-link vocabulary from viewUrl.ts (#150) so the
 // two URL formats stay consistent.
 
+/**
+ * The `panel=` value for a workspace, or null for the default list ear.
+ * Overlays win; then the catalog view (`visualizer` for the fixed
+ * visualization, `last-seen-values` for the protected list, the raw id for
+ * additional ears).
+ */
+function panelParam(state: WorkspaceState): string | null {
+  if (OVERLAY_VIEWS.includes(state.view)) return state.view;
+  const id = state.activeViewId ?? FIXED_LIST_ID;
+  if (id === FIXED_VISU_ID) return 'visualizer';
+  if (id === PROTECTED_LIST_ID) return PROTECTED_LIST_PANEL;
+  if (id !== FIXED_LIST_ID) return id;
+  // Callers that only set the legacy marker.
+  if (state.view === 'visualizer') return 'visualizer';
+  if (state.view === 'lastseen') return PROTECTED_LIST_PANEL;
+  return null;
+}
+
 /** Builds the query string for a workspace; empty when everything is default. */
 export function buildMonitorSearch(state: WorkspaceState): string {
   const p = new URLSearchParams();
   if (state.tab !== 'live') p.set('tab', state.tab);
-  if (state.view !== 'none') p.set('panel', state.view);
+  const panel = panelParam(state);
+  if (panel) p.set('panel', panel);
   if (!state.filterOpen) p.set('fp', '0');
   // Keep the active set's filters field as the source of truth for encoding
   // (callers often patch `filters` alone on a DEFAULT_WORKSPACE spread).
@@ -276,8 +342,8 @@ export function buildMonitorSearch(state: WorkspaceState): string {
   }
   // `rel_st` is no longer written — within a set filters combine with AND (#275).
   if (state.plot.length > 0) p.set('plot', state.plot.join(','));
-  if (state.lastSeenAddresses.length > 0) p.set('ls', state.lastSeenAddresses.join(','));
-  if (state.lastSeenMode !== 'ga') p.set('lsm', state.lastSeenMode);
+  // `ls` / `lsm` are no longer written: the protected list keeps its own
+  // Focus-Filter in the UI state. They are still read by `parseMonitorSearch`.
   if ([...p.keys()].length === 0) return '';
   p.set('view', 'monitor');
   // Literal lists until the query would exceed what Node accepts on reload.
@@ -301,9 +367,16 @@ export function parseMonitorSearch(search: string): WorkspaceState | null {
     && factive < filterSets.length
     ? filterSets[factive]!.id
     : undefined;
+  const panel = p.get('panel') ?? '';
+  const isOverlay = OVERLAY_VIEWS.includes(panel as WorkspaceView);
   return sanitize({
     tab: p.get('tab') as WorkspaceTab,
-    view: p.get('panel') as WorkspaceView,
+    // Overlays and `visualizer` stay on `view`; `lastseen` / `last-seen-values`
+    // select the protected list; any other id selects that catalog view.
+    view: isOverlay || panel === 'visualizer' ? (panel as WorkspaceView) : 'none',
+    activeViewId: panel === 'lastseen' || panel === PROTECTED_LIST_PANEL
+      ? PROTECTED_LIST_ID
+      : isOverlay || panel === 'visualizer' || panel === 'none' ? undefined : panel,
     filterOpen: p.get('fp') !== '0',
     filters: legacyFilters,
     filterSets,

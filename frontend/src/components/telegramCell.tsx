@@ -1,5 +1,6 @@
 import React, { createContext, useContext } from 'react';
-import { Clock, LineChart, List, Search } from 'lucide-react';
+import { Crosshair, LineChart, List, Search } from 'lucide-react';
+import { TARGET_TOGGLE_LABEL, targetToggleTitle, useMonitorTargetName } from './monitorTargetContext';
 import {
   focusIconGesture,
   focusIconTitle,
@@ -35,7 +36,7 @@ function listed(list: readonly string[] | undefined, address: string): boolean {
 }
 
 /**
- * Filter / visualize / last-seen cluster used by FocusList rows.
+ * Filter / visualize / target cluster used by FocusList rows.
  * Focusing a row is the checkbox. Send-to-GA sits next to the GA via
  * SendToGaPopover (FocusList / TT / Filter).
  */
@@ -59,6 +60,7 @@ export function AddressActions(opts: {
   canSend?: boolean;
 }): React.ReactNode {
   const shared = useContext(AddressActionContext);
+  const targetName = useMonitorTargetName();
   const { mode, address, inline = false } = opts;
   const mine = (gas?: readonly string[], devices?: readonly string[]) => (
     mode === 'ga' ? listed(gas, address) : listed(devices, address)
@@ -103,20 +105,20 @@ export function AddressActions(opts: {
       </button>
       <button
         type="button"
-        className={`quick-last-seen-btn ${lastSeenOn ? 'active' : ''}`}
+        className={`quick-target-btn ${lastSeenOn ? 'active' : ''}`}
         aria-pressed={lastSeenOn}
-        aria-label="Toggle last seen values"
+        aria-label={TARGET_TOGGLE_LABEL}
         onClick={e => fire(e, onLastSeen)}
-        title={tip('Toggle last seen values', 'Last Seen')}
+        title={tip(TARGET_TOGGLE_LABEL, targetName)}
       >
-        <Clock size={12} />
+        <Crosshair size={12} />
       </button>
     </span>
   );
 }
 
 /**
- * Focus / focus-filter / visualize / last-seen toggles and the colour swatch on a
+ * Focus / focus-filter / visualize / target toggles and the colour swatch on a
  * side-panel source (device) or target (GA) leaf, or on a branch over many leaves.
  * Each button is omitted when its handler is absent. The colour swatch cycles
  * the shared palette; Ctrl/Cmd-click clears it.
@@ -139,6 +141,7 @@ export function LeafQuickActions(opts: {
   onClearColor?: (address: string) => void;
 }): React.ReactNode {
   const { mode, address, group = false } = opts;
+  const targetName = useMonitorTargetName();
   const focusOn = opts.focusOn ?? false;
   const focusFilterOn = opts.focusFilterOn ?? false;
   const visualizeOn = opts.visualizeOn ?? false;
@@ -206,13 +209,13 @@ export function LeafQuickActions(opts: {
       {opts.onLastSeen && (
         <button
           type="button"
-          className={`quick-last-seen-btn ${lastSeenOn ? 'active' : ''}`}
+          className={`quick-target-btn ${lastSeenOn ? 'active' : ''}`}
           aria-pressed={lastSeenOn}
-          aria-label="Toggle last seen values"
+          aria-label={TARGET_TOGGLE_LABEL}
           onClick={e => { e.stopPropagation(); invokeToggle(e, opts.onLastSeen, address, mode); }}
-          title={toggleTitle('Toggle last seen values', 'Last Seen')}
+          title={targetToggleTitle(targetName)}
         >
-          <Clock size={12} />
+          <Crosshair size={12} />
         </button>
       )}
       {opts.onColor && (

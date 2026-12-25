@@ -525,6 +525,8 @@ export function useTelegramCache(maxSize: number, restoreFromCache = true): Tele
   const runLoad = useCallback(
     async (work: (helpers: { releaseSpinner: () => void }) => Promise<void>) => {
       setActiveLoads(n => n + 1);
+      // Clear a prior failure so a retry can re-anchor the Δt clock on a new error.
+      setLoadError(null);
       let spinnerHeld = true;
       const releaseSpinner = () => {
         if (!spinnerHeld) return;

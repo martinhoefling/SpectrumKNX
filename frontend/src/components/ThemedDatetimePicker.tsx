@@ -15,6 +15,8 @@ import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Play, X } from 'luci
 
 import { FieldClearSlot } from './FieldClearButton';
 
+import { KeepInWindow } from '../hooks/useFitInWindow';
+import { fitBoxInWindow } from '../utils/fitInWindow';
 import { loadRecentList, pushRecentList, removeRecentList } from '../utils/recentList';
 import { DateTimeInline, DatetimeValueDisplay, formatDatetimeDisplayLabel } from './TelegramWhenJump';
 
@@ -462,13 +464,13 @@ export function ThemedDatetimePicker({
       if (!el) return;
       const r = el.getBoundingClientRect();
       const width = mode === 'time' ? 160 : mode === 'date' ? 240 : 360;
-      let left = r.left;
-      if (left + width > window.innerWidth - 8) left = Math.max(8, window.innerWidth - width - 8);
-      let top = r.bottom + 4;
       const recentH = recentKey && recents.length > 0 ? Math.min(140, 28 + recents.length * 28) : 0;
       const estH = (mode === 'time' ? 160 : 320) + recentH;
-      if (top + estH > window.innerHeight - 8) top = Math.max(8, r.top - estH - 4);
-      setPos({ top, left });
+      const height = cardRef.current?.offsetHeight || estH;
+      const fitted = fitBoxInWindow({ top: r.bottom + 4, left: r.left, width, height });
+      setPos(prev => (
+        prev && prev.top === fitted.top && prev.left === fitted.left ? prev : { top: fitted.top, left: fitted.left }
+      ));
     };
     place();
     window.addEventListener('scroll', place, true);
@@ -477,7 +479,7 @@ export function ThemedDatetimePicker({
       window.removeEventListener('scroll', place, true);
       window.removeEventListener('resize', place);
     };
-  }, [open, mode, recentKey, recents.length]);
+  }, [open, mode, recentKey, recents.length, pos]);
 
   useEffect(() => {
     if (!open) return;
@@ -1134,6 +1136,7 @@ export function ThemedDatetimePicker({
           style={{ ...popoverPanel, top: pos.top, left: pos.left, ...panelStyle }}
           onMouseDown={keepFieldFocus}
         >
+          <KeepInWindow boxRef={cardRef} />
           <div style={{ display: 'flex', gap: '0.65rem', alignItems: 'stretch' }}>
             {mode !== 'time' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>

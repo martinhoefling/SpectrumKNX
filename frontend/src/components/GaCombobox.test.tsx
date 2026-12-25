@@ -141,6 +141,42 @@ test('input size follows placeholder or value, not the browser default of 20', (
   expect(screen.getByRole('combobox')).toHaveAttribute('size', '8');
 });
 
+test('input grows with the shell instead of clipping at Nch', () => {
+  render(
+    <div style={{ width: 320 }}>
+      <GaCombobox
+        display="name"
+        value="CNT_MOS_BWM55_Tagmodus"
+        onChange={() => {}}
+        options={OPTIONS}
+        placeholder="Group name"
+        width="100%"
+      />
+    </div>,
+  );
+  const input = screen.getByRole('combobox');
+  expect(input).toHaveAttribute('size', String('CNT_MOS_BWM55_Tagmodus'.length));
+  expect(input.style.width).toBe('100%');
+  expect(input.style.flex).toMatch(/1/);
+});
+
+test('group names are left-aligned and ellipsize on the right when overflowing', () => {
+  render(
+    <GaCombobox
+      display="name"
+      value="CNT_MOS_BWM55_Tagmodus"
+      onChange={() => {}}
+      options={OPTIONS}
+      placeholder="Group name"
+      width="100%"
+    />,
+  );
+  const input = screen.getByRole('combobox');
+  expect(input.style.textAlign).toBe('left');
+  expect(input.style.textOverflow).toBe('ellipsis');
+  expect(input.style.overflow).toBe('hidden');
+});
+
 test('suggestion list is portaled to document.body so it does not expand the field wrap', () => {
   const { container } = render(
     <GaCombobox value="" onChange={() => {}} options={OPTIONS} recentAddresses={['12/0/0']} />,
